@@ -345,7 +345,6 @@ def fetch_market_data():
             pass
         return default_px
 
-    # 台股 0050：使用與 Trend Chart 完全一致的周線步進引擎
     tw_full_s = yf.Ticker("0050.TW").history(period="12y", auto_adjust=True)["Close"].dropna()
     tw_w_full = _compute_weekly_df_from_series(tw_full_s, 0.65, 0.35)
     tw_10y, tw_turns = build_10y_weekly_turns_from_wdf(tw_w_full)
@@ -365,7 +364,6 @@ def fetch_market_data():
         "max_1d_chg": tw_max_chg,
     }
 
-    # 美股：QQQ 12年周線引擎 + 00662.TW 最新分割後股價
     qqq_full_s = yf.Ticker("QQQ").history(period="12y", auto_adjust=True)["Close"].dropna()
     qqq_w_full = _compute_weekly_df_from_series(qqq_full_s, 0.50, 0.50)
     qqq_10y, qqq_turns = build_10y_weekly_turns_from_wdf(qqq_w_full)
@@ -405,8 +403,8 @@ def fetch_market_data():
         "tw_10y": tw_10y,
         "qqq_10y": qqq_10y,
         "turns_map": {
-            "美股 QQQ (對應 00662/00670L)": ("QQQ", qqq_10y, qqq_turns, "USD"),
-            "台股 0050 (對應 0050/00685L)": ("0050.TW", tw_10y, tw_turns, "TWD"),
+            "美股 QQQ (對應 00662/00670L)": ("QQQ", qqq_10y, qqq_turns, "USD", us_info["score"]),
+            "台股 0050 (對應 0050/00685L)": ("0050.TW", tw_10y, tw_turns, "TWD", tw_info["score"]),
         }
     }
 
@@ -503,7 +501,7 @@ with col_t:
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
         <span class="lab-sub">雙週期共振 · 單次上限 ±10%</span>
-        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 卡片與 Trend Chart 同步</span>
+        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 固定門檻</span>
     </div>
     """)
 with col_b:
@@ -520,7 +518,7 @@ if data["TW"].get("is_locked"):
     )
 if data["US"].get("split_detected"):
     split_notes.append(
-        f"00662.TW 近期 1 拆 5 分割（最新市價 NT${data['US']['price']:.2f}），美股池 Z 值、積分與正二步進已統一改由 QQQ 還原周線序列計算並與 Trend Chart 連動。"
+        f"00662.TW 近期 1 拆 5 分割（最新市價 NT${data['US']['price']:.2f}），美股池 Z 值、積分與正二步進已統一改由 QQQ 還原周線序列計算。"
     )
 if split_notes:
     render_html(
@@ -565,7 +563,6 @@ tw_sug_pct   = POOL_TARGET["TW"] * 100.0
 us_sug_pct   = POOL_TARGET["US"] * 100.0
 bond_sug_pct = POOL_TARGET["BOND"] * 100.0
 
-# 直接採用與 Trend Chart 同一套周線步進序列的最新一週數值，確保完全連動
 tw_prev_2x = data["TW"]["prev_t2x"]
 tw_step_2x = data["TW"]["prev_t2x"] if data["TW"].get("is_locked") else data["TW"]["t2x"]
 tw_ideal_2x = data["TW"]["raw_t2x"]
@@ -789,7 +786,7 @@ with st.expander("📋 查看方案 A 本週精確買賣股數建議", expanded=
             a1 = f"買進 {ds1:,} 股" if ds1 >= 0 else f"賣出 {abs(ds1):,} 股"
             a2 = f"買進 {ds2:,} 股" if ds2 >= 0 else f"賣出 {abs(ds2):,} 股"
             st.warning(
-                f"🔔 **{name}**（Trend Chart 步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，終極理想 {ideal_2x*100:.0f}%）：\n"
+                f"🔔 **{name}**（步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，終極理想 {ideal_2x*100:.0f}%）：\n"
                 f"- 往目標庫存調整：原型 {a1} ｜ 正二 {a2}"
             )
         else:
@@ -922,12 +919,12 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-# ================= 過去十年周線輪轉互動式趨勢圖 =================
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬明細（S≥+2.0 收割 ／ S≤-1.0 賣債買正二）", expanded=True):
+# ================= 過去十年周線輪轉 Trend Chart + 下方每週 S 值走勢子圖 =================
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（S≥+2.0 收割 ／ S≤-1.0 賣債買正二）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
-            "選擇要查看的標的近十年周線轉折：",
+            "選擇要查看的標的近十年周線轉折與 S 值：",
             list(data["turns_map"].keys()),
             horizontal=True
         )
@@ -938,10 +935,20 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
             index=0
         )
 
-    sym_code, q10y, turns, ccy = data["turns_map"][selected_target]
+    sym_code, q10y, turns, ccy, cur_s_val = data["turns_map"][selected_target]
     px_prefix = "$" if ccy == "USD" else "NT$"
+    st.metric(f"{sym_code} 最新一週綜合積分 S", f"{cur_s_val:+.2f}")
 
-    fig = go.Figure()
+    fig = make_subplots(
+        rows=2, cols=1,
+        shared_xaxes=True,
+        row_heights=[0.62, 0.38],
+        vertical_spacing=0.07,
+        subplot_titles=(
+            f"{sym_code} — 10-Year Weekly Price, ±10% Step & 00865B (±5%)",
+            f"{sym_code} — 過去十年每週 S 值走勢（+2.0 收割 ／ -1.0 賣債買正二）"
+        )
+    )
 
     shapes = []
     if len(q10y) > 1:
@@ -958,7 +965,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
                 else:
                     fill_c = "rgba(245, 158, 11, 0.11)"
                 shapes.append(dict(
-                    type="rect", xref="x", yref="paper",
+                    type="rect", xref="x", yref="y domain",
                     x0=seg_start, x1=seg_end, y0=0, y1=1,
                     fillcolor=fill_c, line=dict(width=0), layer="below"
                 ))
@@ -973,26 +980,32 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
         q10y["bond_w"].map(lambda v: f"{v*100:.0f}%")
     ], axis=-1)
 
-    fig.add_trace(go.Scatter(
-        x=q10y.index, y=q10y["px"],
-        mode="lines", name="Weekly Close (週收盤)",
-        line=dict(color="#F8FAFC", width=2.1),
-        customdata=hover_custom,
-        hovertemplate=(
-            "<b>%{x|%Y-%m-%d}</b><br>"
-            "週收盤價: " + px_prefix + "%{y:.2f}<br>"
-            "20週 Z值: %{customdata[0]} ｜ 20月 Z值: %{customdata[1]}<br>"
-            "綜合積分 S: <b>%{customdata[2]}</b><br>"
-            "正二步進: <b>%{customdata[3]}</b> ｜ 00865B 水位: <b>%{customdata[4]}</b>"
-            "<extra></extra>"
-        )
-    ))
-    fig.add_trace(go.Scatter(
-        x=q10y.index, y=q10y["ma20w"],
-        mode="lines", name="20W MA (20週均線)",
-        line=dict(color="#94A3B8", width=1.2, dash="dash"),
-        hovertemplate="20週均線: " + px_prefix + "%{y:.2f}<extra></extra>"
-    ))
+    fig.add_trace(
+        go.Scatter(
+            x=q10y.index, y=q10y["px"],
+            mode="lines", name="Weekly Close (週收盤)",
+            line=dict(color="#F8FAFC", width=2.1),
+            customdata=hover_custom,
+            hovertemplate=(
+                "<b>%{x|%Y-%m-%d}</b><br>"
+                "週收盤價: " + px_prefix + "%{y:.2f}<br>"
+                "20週 Z值: %{customdata[0]} ｜ 20月 Z值: %{customdata[1]}<br>"
+                "綜合積分 S: <b>%{customdata[2]}</b><br>"
+                "正二步進: <b>%{customdata[3]}</b> ｜ 00865B 水位: <b>%{customdata[4]}</b>"
+                "<extra></extra>"
+            )
+        ),
+        row=1, col=1
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=q10y.index, y=q10y["ma20w"],
+            mode="lines", name="20W MA (20週均線)",
+            line=dict(color="#94A3B8", width=1.2, dash="dash"),
+            hovertemplate="20週均線: " + px_prefix + "%{y:.2f}<extra></extra>"
+        ),
+        row=1, col=1
+    )
 
     up_turns = turns[turns["t2x"] > turns["prev_t2x"]]
     dn_turns = turns[turns["t2x"] < turns["prev_t2x"]]
@@ -1009,48 +1022,86 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
                 sub_t["ten_yr_ret"],
                 sub_t["curr_yr_ann"],
             ], axis=-1)
-            fig.add_trace(go.Scatter(
-                x=sub_t.index, y=sub_t["px"],
-                mode="markers", name=label_grp,
-                marker=dict(color=m_col, symbol=m_sym, size=8.5, line=dict(color="#FFFFFF", width=0.9)),
-                customdata=t_custom,
-                hovertemplate=(
-                    "<b>【正二轉折】%{x|%Y-%m-%d}</b><br>"
-                    "轉折價: " + px_prefix + "%{y:.2f} ｜ 積分 S: %{customdata[0]}<br>"
-                    "目標變化: <b>%{customdata[1]} → %{customdata[2]}</b><br>"
-                    "十年累積(250萬起): %{customdata[3]} ｜ 年化: %{customdata[4]}"
-                    "<extra></extra>"
-                )
-            ))
+            fig.add_trace(
+                go.Scatter(
+                    x=sub_t.index, y=sub_t["px"],
+                    mode="markers", name=label_grp,
+                    marker=dict(color=m_col, symbol=m_sym, size=8.5, line=dict(color="#FFFFFF", width=0.9)),
+                    customdata=t_custom,
+                    hovertemplate=(
+                        "<b>【正二轉折】%{x|%Y-%m-%d}</b><br>"
+                        "轉折價: " + px_prefix + "%{y:.2f} ｜ 積分 S: %{customdata[0]}<br>"
+                        "目標變化: <b>%{customdata[1]} → %{customdata[2]}</b><br>"
+                        "十年累積(250萬起): %{customdata[3]} ｜ 年化: %{customdata[4]}"
+                        "<extra></extra>"
+                    )
+                ),
+                row=1, col=1
+            )
 
     b_harvest = q10y[q10y["bond_act"] == "HARVEST_5"]
     b_buy2x = q10y[q10y["bond_act"] == "BUY_2X_5"]
 
     if len(b_harvest) > 0:
-        fig.add_trace(go.Scatter(
-            x=b_harvest.index, y=b_harvest["px"],
-            mode="markers", name="00865B 收割 (S≥+2.0 轉5%)",
-            marker=dict(color="#3B82F6", symbol="diamond", size=8.5, line=dict(color="#FFFFFF", width=0.9)),
-            customdata=b_harvest["bond_w"].map(lambda v: f"{v*100:.0f}%"),
-            hovertemplate=(
-                "<b>【00865B 收割 +5%】%{x|%Y-%m-%d}</b><br>"
-                "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位升至 <b>%{customdata}</b>"
-                "<extra></extra>"
-            )
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=b_harvest.index, y=b_harvest["px"],
+                mode="markers", name="00865B 收割 (S≥+2.0 轉5%)",
+                marker=dict(color="#3B82F6", symbol="diamond", size=8.5, line=dict(color="#FFFFFF", width=0.9)),
+                customdata=b_harvest["bond_w"].map(lambda v: f"{v*100:.0f}%"),
+                hovertemplate=(
+                    "<b>【00865B 收割 +5%】%{x|%Y-%m-%d}</b><br>"
+                    "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位升至 <b>%{customdata}</b>"
+                    "<extra></extra>"
+                )
+            ),
+            row=1, col=1
+        )
 
     if len(b_buy2x) > 0:
-        fig.add_trace(go.Scatter(
-            x=b_buy2x.index, y=b_buy2x["px"],
-            mode="markers", name="00865B 賣債買正二 (S≤-1.0 轉5%)",
-            marker=dict(color="#FACC15", symbol="diamond", size=8.5, line=dict(color="#0F172A", width=0.9)),
-            customdata=b_buy2x["bond_w"].map(lambda v: f"{v*100:.0f}%"),
-            hovertemplate=(
-                "<b>【00865B 賣債買正二 -5%】%{x|%Y-%m-%d}</b><br>"
-                "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位降至 <b>%{customdata}</b>"
-                "<extra></extra>"
-            )
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=b_buy2x.index, y=b_buy2x["px"],
+                mode="markers", name="00865B 賣債買正二 (S≤-1.0 轉5%)",
+                marker=dict(color="#FACC15", symbol="diamond", size=8.5, line=dict(color="#0F172A", width=0.9)),
+                customdata=b_buy2x["bond_w"].map(lambda v: f"{v*100:.0f}%"),
+                hovertemplate=(
+                    "<b>【00865B 賣債買正二 -5%】%{x|%Y-%m-%d}</b><br>"
+                    "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位降至 <b>%{customdata}</b>"
+                    "<extra></extra>"
+                )
+            ),
+            row=1, col=1
+        )
+
+    # 下方子圖：每週 S 值走勢與固定收割／低檔門檻參考線
+    fig.add_trace(
+        go.Scatter(
+            x=q10y.index, y=q10y["score"],
+            mode="lines", name="每週綜合積分 S",
+            line=dict(color="#38BDF8", width=2.0),
+            hovertemplate="<b>%{x|%Y-%m-%d}</b><br>每週 S 值: <b>%{y:+.2f}</b><extra></extra>"
+        ),
+        row=2, col=1
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=q10y.index, y=[HARVEST_S_TH] * len(q10y),
+            mode="lines", name="收割門檻 (S=+2.0)",
+            line=dict(color="#F87171", width=1.1, dash="dot"),
+            hovertemplate="收割門檻: +2.00<extra></extra>"
+        ),
+        row=2, col=1
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=q10y.index, y=[DIP_S_TH] * len(q10y),
+            mode="lines", name="賣債買正二門檻 (S=-1.0)",
+            line=dict(color="#60A5FA", width=1.1, dash="dot"),
+            hovertemplate="賣債買正二門檻: -1.00<extra></extra>"
+        ),
+        row=2, col=1
+    )
 
     end_dt = q10y.index[-1]
     if zoom_range == "近 5 年走勢":
@@ -1063,30 +1114,33 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
         start_dt = q10y.index[0]
 
     fig.update_layout(
-        title=dict(
-            text=f"{sym_code} — 10-Year Weekly Trend, ±10% Step & 00865B (±5%)",
-            font=dict(size=15, color="#F8FAFC"), x=0.5, xanchor="center", y=0.97
-        ),
         paper_bgcolor="#111827",
         plot_bgcolor="#0F172A",
         font=dict(color="#CBD5E1"),
-        height=510,
-        margin=dict(l=45, r=20, t=78, b=35),
+        height=680,
+        margin=dict(l=50, r=20, t=78, b=35),
         shapes=shapes,
         hovermode="x unified",
         legend=dict(
             orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5,
             bgcolor="rgba(30,41,59,0.85)", font=dict(size=11)
         ),
-        xaxis=dict(
+        xaxis2=dict(
             range=[start_dt, end_dt],
             gridcolor="rgba(51,65,85,0.5)",
-            rangeslider=dict(visible=True, thickness=0.07, bgcolor="#1E293B"),
+            rangeslider=dict(visible=True, thickness=0.06, bgcolor="#1E293B"),
             type="date"
         ),
         yaxis=dict(
             title=f"Price ({ccy})",
             gridcolor="rgba(51,65,85,0.5)",
+            fixedrange=False
+        ),
+        yaxis2=dict(
+            title="S 值",
+            gridcolor="rgba(51,65,85,0.5)",
+            zeroline=True,
+            zerolinecolor="rgba(148,163,184,0.45)",
             fixedrange=False
         )
     )
@@ -1115,7 +1169,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與轉折點報酬�
                 "對應操作方向": action_hint,
             })
         st.dataframe(pd.DataFrame(rows_disp), use_container_width=True, hide_index=True)
-        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；藍色菱形為 S≥+2.0 時 00865B 收割 +5%（上限 20%），亮黃色菱形為 S≤-1.0 時 00865B 賣債買正二 -5%（保留 5% 底倉）。")
+        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；下方子圖呈現每週 S 值與 +2.0 / -1.0 參考門檻。")
     else:
         st.info("近十年內未發生目標切換。")
 
