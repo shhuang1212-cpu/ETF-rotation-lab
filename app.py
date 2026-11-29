@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 近3年(156週)分位數七區", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · Z7=70% · 收割max(2.0,P92)", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -146,7 +146,7 @@ INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
 def build_3y_percentile_7zone_series(s_series, p05_s, p15_s, p35_s, p65_s, p85_s, p95_s, consec_below_series):
-    """近 3 年（156 週）實際分位數（5% / 15% / 35% / 65% / 85% / 95%）切七區 ＋ 雙週步進"""
+    """近 3 年（156 週）實際分位數（5% / 15% / 35% / 65% / 85% / 95%）切七區（Z7 改為 70% 正二）"""
     raw_list = []
     zone_codes = []
     zone_labels = []
@@ -188,9 +188,9 @@ def build_3y_percentile_7zone_series(s_series, p05_s, p15_s, p35_s, p65_s, p85_s
             zone_codes.append("Z6")
             zone_labels.append("Z6 強勢多頭主升段 (P85~P95 · 理想 100% 2x)")
         else:
-            raw_list.append(0.50)
+            raw_list.append(0.70)
             zone_codes.append("Z7")
-            zone_labels.append("Z7 極端過熱降溫區 (≥P95 · 理想 50% 2x)")
+            zone_labels.append("Z7 極端過熱降溫區 (≥P95 · 理想 70% 2x)")
 
     stepped = []
     biweekly_flags = []
@@ -249,10 +249,11 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     w_df["p50"] = _roll_q(0.50)
     w_df["p65"] = _roll_q(0.65)
     w_df["p85"] = _roll_q(0.85)
-    w_df["p90"] = _roll_q(0.90)
+    w_df["p92"] = _roll_q(0.92)
     w_df["p95"] = _roll_q(0.95)
 
-    w_df["harv_th"] = np.minimum(2.2, w_df["p90"])
+    # 短債高檔收割改為 max(2.0, P92)，避免過早把複利資金抽離股票池
+    w_df["harv_th"] = np.maximum(2.0, w_df["p92"])
     w_df["dip_th"]  = np.minimum(-0.8, w_df["p10"])
 
     raw_list, stepped_list, z_codes, z_lbls, bw_flags = build_3y_percentile_7zone_series(
@@ -468,6 +469,7 @@ def fetch_market_data():
         "p50": float(tw_last["p50"]),
         "p65": float(tw_last["p65"]),
         "p85": float(tw_last["p85"]),
+        "p92": float(tw_last["p92"]),
         "p95": float(tw_last["p95"]),
         "zone_code": str(tw_last["zone_code"]),
         "zone_lbl": str(tw_last["zone_lbl"]),
@@ -510,6 +512,7 @@ def fetch_market_data():
         "p50": float(us_last["p50"]),
         "p65": float(us_last["p65"]),
         "p85": float(us_last["p85"]),
+        "p92": float(us_last["p92"]),
         "p95": float(us_last["p95"]),
         "zone_code": str(us_last["zone_code"]),
         "zone_lbl": str(us_last["zone_lbl"]),
@@ -631,15 +634,15 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">近3年(156週)分位數七區 · 雙週同步</span>
-        <span class="lab-badge">方案 A：P5/P15/P35/P65/P85/P95 切七區 · 雙週±20% · 00865B聯動</span>
+        <span class="lab-sub">Z7=70% · 收割 max(2.0, P92)</span>
+        <span class="lab-badge">方案 A：近3年分位數七區 · 雙週±20% · 00865B護利聯動</span>
     </div>
     """)
 with col_b:
     if st.button("🔄 更新報價", use_container_width=True):
         st.cache_data.clear()
 
-with st.spinner("正在抓取五檔最新還原權息報價與近 3 年(156 週)分位數七區訊號..."):
+with st.spinner("正在抓取五檔最新還原權息報價與分位數七區訊號..."):
     data = fetch_market_data()
 
 split_notes = []
@@ -653,7 +656,7 @@ if data["US"].get("split_detected"):
     )
 if split_notes:
     render_html(
-        '<div class="split-alert">🛡️ <b>股票分割防護與近 3 年分位數七區已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
+        '<div class="split-alert">🛡️ <b>股票分割防護與分位數七區已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
     )
 
 tw_p1, tw_p2 = data["TW"]["price"], data["p_685l"]
@@ -859,13 +862,13 @@ cadence_tag = "本週為雙週同步執行週" if exec_cadence_ok else "本週�
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【近 3 年分位數七區（{cadence_tag}）今日狀態：已觸發同步調整】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【Z7=70% · 收割 max(2.0,P92)（{cadence_tag}）今日狀態：已觸發同步調整】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【近 3 年分位數七區（{cadence_tag}）今日狀態：維持現狀】股票池與 00865B 短債皆無需動作 → 安心蓋牌過生活！'
+        f'🟢 【Z7=70% · 收割 max(2.0,P92)（{cadence_tag}）今日狀態：維持現狀】股票池與 00865B 短債皆無需動作 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -882,10 +885,10 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 近 3 年（156 週）實際分位數七區 ＋ 00865B 雙週同步規則</b></div>
-        <div>1️⃣ <b>七區動態分位數（P5 / P15 / P35 / P65 / P85 / P95）</b>：Z1(≤P5) <b>100%</b> ｜ Z2(≤P15或破20週線2週) <b>0%</b> ｜ Z3(P15~P35) <b>20%</b> ｜ Z4(P35~P65) <b>50%</b> ｜ Z5(P65~P85) <b>80%</b> ｜ Z6(P85~P95) <b>100%</b> ｜ Z7(≥P95) <b>50%</b>。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 近 3 年（156 週）分位數七區（Z7=70% · 收割 max(2.0, P92)）</b></div>
+        <div>1️⃣ <b>七區動態分位數（P5 / P15 / P35 / P65 / P85 / P95）</b>：Z1(≤P5) <b>100%</b> ｜ Z2(≤P15或破20週線2週) <b>0%</b> ｜ Z3(P15~P35) <b>20%</b> ｜ Z4(P35~P65) <b>50%</b> ｜ Z5(P65~P85) <b>80%</b> ｜ Z6(P85~P95) <b>100%</b> ｜ Z7(≥P95) <b>70%</b>。</div>
         <div>2️⃣ <b>低耗損步進與死區</b>：採<b>每兩週同步檢視一次</b>，需連續確認 2 週且目標差達 <b>≥ 15%</b> 才執行 <b>±20%</b> 步進。</div>
-        <div>3️⃣ <b>00865B 短債聯動</b>：雙週執行日達高檔收割門檻（min(2.2, P90)）且未滿 20% 時正二轉 <b>5%</b> 入短債；達低檔門檻（min(-0.8, P10)）且高於 5% 底倉時賣 <b>5%</b> 短債買正二。</div>
+        <div>3️⃣ <b>00865B 短債聯動</b>：雙週執行日達高檔收割門檻 <b>max(2.0, P92)</b> 且未滿 20% 時正二轉 <b>5%</b> 入短債；達低檔門檻（min(-0.8, P10)）且高於 5% 底倉時賣 <b>5%</b> 短債買正二。</div>
         <div style="color:#94A3B8; margin-top:4px;">
             💡 <b>紀律提醒</b>：生活緊急預備金與投資／槓桿資金獨立切分；照條件執行、不猜高低點，調完就安心蓋牌過生活。
         </div>
@@ -893,7 +896,7 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（近 3 年分位數七區 · 雙週同步）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（Z7=70% · 收割 max(2.0, P92)）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
@@ -963,7 +966,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
             "1. 總資產（★ 5σ 質押提醒 ／ ◆ 6σ 極端質押）",
             "2. 台股資產（0050 + 00685L）",
             "3. 美股資產（00662 + 00670L）",
-            "4. 短債資產（00865B · 雙週同步收割/轉正二）"
+            "4. 短債資產（00865B · 收割 max(2.0,P92)）"
         ),
         horizontal_spacing=0.08,
         vertical_spacing=0.14
@@ -1056,7 +1059,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（近 3 年 156 週分位數七區）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（Z7=70% · 收割 max(2.0,P92)）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
@@ -1091,7 +1094,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
         vertical_spacing=0.07,
         subplot_titles=(
             f"{sym_code} — 10-Year Weekly Price, Bi-weekly ±20% Step & 00865B (±5%)",
-            f"{sym_code} — 過去十年每週 S 值走勢（近 3 年 156 週分位數七區：P5 / P15 / P35 / P65 / P85 / P95）"
+            f"{sym_code} — 過去十年每週 S 值走勢（近 3 年 156 週分位數七區 · Z7=70%）"
         )
     )
 
@@ -1221,7 +1224,6 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
             row=1, col=1
         )
 
-    # 下方子圖：每週綜合積分 S + 近 3 年中位數 P50 + 六條分位數七區切線
     fig.add_trace(
         go.Scatter(
             x=q10y.index, y=q10y["score"],
@@ -1327,7 +1329,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
                 "對應操作方向": action_hint,
             })
         st.dataframe(pd.DataFrame(rows_disp), use_container_width=True, hide_index=True)
-        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；下方子圖呈現近 3 年（156 週）分位數七區邊界。")
+        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；下方子圖呈現近 3 年（156 週）分位數七區邊界（Z7=70%）。")
     else:
         st.info("近十年內未發生目標切換。")
 
