@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值＋斜率切區", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -138,47 +138,34 @@ BOND_CAP = 0.20
 BOND_FLOOR = 0.05
 VOL_WIN_1Y_DAYS = 252
 S_WIN_5Y_WEEKS = 260
-SLOPE_NORM_TH = 0.22
 
 INIT_TW_TWD   = 1_000_000.0
 INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
-def get_5y_slope_target_2x(s_val, mu_5y, sd_5y, slope_val):
-    """以過去五年 S 值滾動均值與標準差界定主區間，並用每週斜率 ΔS 切割動能區域"""
-    if pd.isna(s_val) or pd.isna(mu_5y) or pd.isna(sd_5y) or pd.isna(slope_val):
+def get_5y_zone_target_2x(s_val, mu_5y, sd_5y, z_20w):
+    """以過去五年 S 值滾動均值與標準差對應原定義區域，不加斜率跳動"""
+    if pd.isna(s_val) or pd.isna(mu_5y) or pd.isna(sd_5y) or pd.isna(z_20w):
         return 0.50, "資料暖機區 (理想 1.5x)"
 
     safe_sd = max(0.25, float(sd_5y))
-    norm_slp = float(slope_val) / safe_sd
-    hi_trim = float(mu_5y) + 2.2 * safe_sd
+    hi_trim = float(mu_5y) + 2.4 * safe_sd
     hi_bull = float(mu_5y) + 0.4 * safe_sd
     lo_bear = float(mu_5y) - 0.4 * safe_sd
+    sc = float(s_val)
 
-    if float(s_val) >= hi_trim:
-        base_t = 0.50
-        zone_lbl = "5年高檔過熱降溫區"
-    elif float(s_val) >= hi_bull:
-        base_t = 1.00
-        zone_lbl = "5年多頭主升區"
-    elif float(s_val) <= lo_bear:
-        base_t = 0.00
-        zone_lbl = "5年空頭防禦區"
+    if sc >= hi_trim:
+        return 0.50, "極度過熱降溫 (5年高檔 · 理想 1.5x)"
+    elif sc >= hi_bull:
+        if z_20w < -1.0:
+            return 0.50, "多頭急殺煞車 (Z20週<-1.0 · 理想 1.5x)"
+        return 1.00, "強勢多頭主升段 (5年多區 · 理想 2.0x)"
+    elif sc <= lo_bear:
+        if z_20w > 0.2:
+            return 0.50, "底部週線V轉反攻 (Z20週>+0.2 · 理想 1.5x)"
+        return 0.00, "空頭主跌防禦區 (5年空區 · 理想 1.0x)"
     else:
-        base_t = 0.50
-        zone_lbl = "5年均值緩衝區"
-
-    if norm_slp >= SLOPE_NORM_TH and float(s_val) < hi_trim:
-        adj_t = min(1.00, base_t + 0.50)
-        slp_tag = f"斜率急升({norm_slp:+.2f}σ/週)"
-    elif norm_slp <= -SLOPE_NORM_TH:
-        adj_t = max(0.00, base_t - 0.50)
-        slp_tag = f"斜率急跌({norm_slp:+.2f}σ/週)"
-    else:
-        adj_t = base_t
-        slp_tag = f"斜率平緩({norm_slp:+.2f}σ/週)"
-
-    return adj_t, f"{zone_lbl}·{slp_tag}(理想{adj_t*100:.0f}%)"
+        return 0.50, "多空緩衝過渡區 (5年均值帶 · 理想 1.5x)"
 
 def apply_step_cap(raw_targets, max_step=0.10):
     stepped = []
@@ -210,17 +197,15 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
 
     mu_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).mean().fillna(w_df["score"].expanding().mean()).fillna(0.0)
     sd_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).std(ddof=1).fillna(w_df["score"].expanding().std(ddof=1)).fillna(1.0).clip(lower=0.25)
-    slope = w_df["score"].diff().fillna(0.0)
 
     w_df["mu_5y"] = mu_5y
     w_df["sd_5y"] = sd_5y
-    w_df["slope"] = slope
     w_df["harv_th"] = mu_5y + 2.0 * sd_5y
     w_df["dip_th"]  = mu_5y - 1.0 * sd_5y
 
     raw_list = [
-        get_5y_slope_target_2x(sc, m5y, s5y, slp)[0]
-        for sc, m5y, s5y, slp in zip(w_df["score"], w_df["mu_5y"], w_df["sd_5y"], w_df["slope"])
+        get_5y_zone_target_2x(sc, m5y, s5y, zw)[0]
+        for sc, m5y, s5y, zw in zip(w_df["score"], w_df["mu_5y"], w_df["sd_5y"], w_df["z20w"])
     ]
     w_df["raw_t2x"] = raw_list
     w_df["t2x"] = apply_step_cap(raw_list, MAX_STEP_2X)
@@ -400,7 +385,6 @@ def fetch_market_data():
         "score": float(tw_last["score"]),
         "mu_5y": float(tw_last["mu_5y"]),
         "sd_5y": float(tw_last["sd_5y"]),
-        "slope": float(tw_last["slope"]),
         "harv_th": float(tw_last["harv_th"]),
         "dip_th": float(tw_last["dip_th"]),
         "prev_t2x": float(tw_last["prev_t2x"]),
@@ -434,7 +418,6 @@ def fetch_market_data():
         "score": float(us_last["score"]),
         "mu_5y": float(us_last["mu_5y"]),
         "sd_5y": float(us_last["sd_5y"]),
-        "slope": float(us_last["slope"]),
         "harv_th": float(us_last["harv_th"]),
         "dip_th": float(us_last["dip_th"]),
         "prev_t2x": float(us_last["prev_t2x"]),
@@ -551,15 +534,15 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">五年動態 S 值＋斜率切區 · 單次上限 ±10%</span>
-        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 5年滾動＋ΔS斜率</span>
+        <span class="lab-sub">五年動態 S 值 · 單次上限 ±10%</span>
+        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 5年滾動基準</span>
     </div>
     """)
 with col_b:
     if st.button("🔄 更新報價", use_container_width=True):
         st.cache_data.clear()
 
-with st.spinner("正在抓取五檔最新還原權息報價與五年動態＋斜率訊號..."):
+with st.spinner("正在抓取五檔最新還原權息報價與五年動態 S 值訊號..."):
     data = fetch_market_data()
 
 split_notes = []
@@ -573,7 +556,7 @@ if data["US"].get("split_detected"):
     )
 if split_notes:
     render_html(
-        '<div class="split-alert">🛡️ <b>股票分割防護與五年動態引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
+        '<div class="split-alert">🛡️ <b>股票分割防護與五年動態 S 值已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
     )
 
 tw_p1, tw_p2 = data["TW"]["price"], data["p_685l"]
@@ -672,28 +655,28 @@ real_lev  = total_exp / net_asset
 cards = [
     {
         "title": "台股核心池 (40%)",
-        "sub": f"市值 {(tw_v1+tw_v2)/10000:.1f}萬 · S={tw_score:+.2f} (5年μ={data['TW']['mu_5y']:+.2f}, ΔS={data['TW']['slope']:+.2f})",
+        "sub": f"市值 {(tw_v1+tw_v2)/10000:.1f}萬 · S={tw_score:+.2f} (5年μ={data['TW']['mu_5y']:+.2f}, σ={data['TW']['sd_5y']:.2f})",
         "cur": tw_cur_pct, "sug": tw_sug_pct,
         "z1_lbl": "週/台", "z1_val": data["TW"]["z_20w"], "z1_unit": "σ",
         "z2_lbl": "月/台", "z2_val": data["TW"]["z_20m"], "z2_unit": "σ",
         "color": "#FACC15" if data["TW"].get("is_locked") else ("#34D399" if abs(tw_cur_pct - tw_sug_pct) <= 10 else "#FBBF24"),
         "mix": mix_visual_html(
-            "池內 原型 vs. 正二 (5年動態＋斜率)",
+            "池內 原型 vs. 正二 (5年動態S值)",
             tw_c1_in, tw_c2_in, tw_t1_in, tw_t2_in,
-            f"步進路徑：{tw_c2_in:.0f}% → <b>{tw_t2_in:.0f}%</b>（動態目標 {tw_ideal_2x*100:.0f}%）"
+            f"步進路徑：{tw_c2_in:.0f}% → <b>{tw_t2_in:.0f}%</b>（區域目標 {tw_ideal_2x*100:.0f}%）"
         )
     },
     {
         "title": "美股核心池 (40%)",
-        "sub": f"市值 {(us_v1+us_v2)/10000:.1f}萬 · S={us_score:+.2f} (5年μ={data['US']['mu_5y']:+.2f}, ΔS={data['US']['slope']:+.2f})",
+        "sub": f"市值 {(us_v1+us_v2)/10000:.1f}萬 · S={us_score:+.2f} (5年μ={data['US']['mu_5y']:+.2f}, σ={data['US']['sd_5y']:.2f})",
         "cur": us_cur_pct, "sug": us_sug_pct,
         "z1_lbl": "週/美", "z1_val": data["US"]["z_20w"], "z1_unit": "σ",
         "z2_lbl": "月/美", "z2_val": data["US"]["z_20m"], "z2_unit": "σ",
         "color": "#38BDF8" if data["US"].get("split_detected") else "#34D399",
         "mix": mix_visual_html(
-            "池內 原型 vs. 正二 (5年動態＋斜率)",
+            "池內 原型 vs. 正二 (5年動態S值)",
             us_c1_in, us_c2_in, us_t1_in, us_t2_in,
-            f"步進路徑：{us_c2_in:.0f}% → <b>{us_t2_in:.0f}%</b>（動態目標 {us_ideal_2x*100:.0f}%）"
+            f"步進路徑：{us_c2_in:.0f}% → <b>{us_t2_in:.0f}%</b>（區域目標 {us_ideal_2x*100:.0f}%）"
         )
     },
     {
@@ -776,13 +759,13 @@ if abs(us_prev_2x - us_step_2x) > 1e-6:
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【五年動態 S 值＋斜率切區 今日狀態：已觸發步進調整】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【五年動態 S 值 今日狀態：已觸發步進調整】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【五年動態 S 值＋斜率切區 今日狀態：維持現狀】池內正二與 00865B 緩衝池皆無需動作 → 安心蓋牌過生活！'
+        f'🟢 【五年動態 S 值 今日狀態：維持現狀】池內正二與 00865B 緩衝池皆無需動作 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -799,8 +782,8 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值＋斜率切區規則（5年滾動 μ/σ ＋ 每週斜率 ΔS ＋ 00865B 聯動）</b></div>
-        <div>1️⃣ <b>五年滾動區間＋斜率切區</b>：以過去五年（約 260 週）S 值均值與標準差動態劃分區間，並搭配每週斜率變化（ΔS）調整動能方向，單次正二步進上限 <b>±10%</b>。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值規則（5年滾動 μ/σ ＋ 原定義區域 ＋ 00865B 聯動）</b></div>
+        <div>1️⃣ <b>五年動態區域控倉</b>：以過去五年（約 260 週）S 值均值與標準差對齊原本定義的區域策略，每週單次正二步進調整上限 <b>±10%</b>。</div>
         <div>2️⃣ <b>高檔收割入短債（S ≥ μ<sub>5年</sub> + 2.0σ<sub>5年</sub>，上限 20%）</b>：達五年高檔收割門檻且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
         <div>3️⃣ <b>低檔賣債買正二（S ≤ μ<sub>5年</sub> - 1.0σ<sub>5年</sub>，保留 5% 底倉）</b>：達五年低檔門檻且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
         <div style="color:#94A3B8; margin-top:4px;">
@@ -810,7 +793,7 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值＋斜率切區）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
@@ -841,11 +824,11 @@ with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值
             a1 = f"買進 {ds1:,} 股" if ds1 >= 0 else f"賣出 {abs(ds1):,} 股"
             a2 = f"買進 {ds2:,} 股" if ds2 >= 0 else f"賣出 {abs(ds2):,} 股"
             st.warning(
-                f"🔔 **{name}**（步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，五年動態＋斜率目標 {ideal_2x*100:.0f}%）：\n"
+                f"🔔 **{name}**（步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，五年動態區域目標 {ideal_2x*100:.0f}%）：\n"
                 f"- 往目標庫存調整：原型 {a1} ｜ 正二 {a2}"
             )
         else:
-            st.success(f"✅ **{name}（步進維持 {step_2x*100:.0f}%，五年動態＋斜率目標 {ideal_2x*100:.0f}%）**：維持現狀不需換股")
+            st.success(f"✅ **{name}（步進維持 {step_2x*100:.0f}%，五年動態區域目標 {ideal_2x*100:.0f}%）**：維持現狀不需換股")
 
     _pool_action("台股核心池 (0050/00685L)", s_0050, tw_p1, tw_v1, s_685l, tw_p2, tw_v2, tw_prev_2x, tw_step_2x, tw_ideal_2x, locked=data["TW"].get("is_locked", False))
     _pool_action("美股核心池 (00662/00670L)", s_662, us_p1, us_v1, s_670l, us_p2, us_v2, us_prev_2x, us_step_2x, us_ideal_2x, locked=False)
@@ -975,7 +958,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
     )
 
 # ================= 過去十年周線輪轉 Trend Chart + 下方每週 S 值走勢子圖 =================
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態＋斜率切區）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態 S 值）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
@@ -1031,7 +1014,6 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
         q10y["z20w"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "N/A"),
         q10y["z20m"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "N/A"),
         q10y["score"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "N/A"),
-        q10y["slope"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "N/A"),
         q10y["t2x"].map(lambda v: f"原型 {(1-v)*100:.0f}% / 正二 {v*100:.0f}%"),
         q10y["bond_w"].map(lambda v: f"{v*100:.0f}%")
     ], axis=-1)
@@ -1046,8 +1028,8 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
                 "<b>%{x|%Y-%m-%d}</b><br>"
                 "週收盤價: " + px_prefix + "%{y:.2f}<br>"
                 "20週 Z值: %{customdata[0]} ｜ 20月 Z值: %{customdata[1]}<br>"
-                "綜合積分 S: <b>%{customdata[2]}</b> ｜ 斜率 ΔS: <b>%{customdata[3]}</b><br>"
-                "正二步進: <b>%{customdata[4]}</b> ｜ 00865B 水位: <b>%{customdata[5]}</b>"
+                "綜合積分 S: <b>%{customdata[2]}</b><br>"
+                "正二步進: <b>%{customdata[3]}</b> ｜ 00865B 水位: <b>%{customdata[4]}</b>"
                 "<extra></extra>"
             )
         ),
@@ -1210,15 +1192,14 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
             prev_lbl = f"{r['prev_t2x']*100:.0f}% 2x"
             curr_lbl = f"{r['t2x']*100:.0f}% 2x"
             if delta_pct < 0:
-                action_hint = f"減碼正二 10% → 轉入原型（5年動態＋斜率目標 {r['raw_t2x']*100:.0f}% 2x）"
+                action_hint = f"減碼正二 10% → 轉入原型（5年區域目標 {r['raw_t2x']*100:.0f}% 2x）"
             else:
-                action_hint = f"加碼正二 10% ← 原型轉入（5年動態＋斜率目標 {r['raw_t2x']*100:.0f}% 2x）"
+                action_hint = f"加碼正二 10% ← 原型轉入（5年區域目標 {r['raw_t2x']*100:.0f}% 2x）"
 
             rows_disp.append({
                 "轉折日期": dt.strftime("%Y-%m-%d"),
                 "週收盤價": f"{px_prefix}{r['px']:.2f}",
                 "綜合積分 S": f"{r['score']:+.2f}",
-                "週斜率 ΔS": f"{r['slope']:+.2f}",
                 "單次目標變化 (±10%)": f"{prev_lbl} → {curr_lbl}",
                 "十年累積報酬": r["ten_yr_ret"],
                 "當年年化報酬": r["curr_yr_ann"],
