@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 折衷解法A(雙週±20%·死區15%)", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · 折衷解法A(雙週同步·含00865B優化)", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -146,7 +146,7 @@ INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
 def build_hybrid_a_series(s_series, mu_series, sd_series, consec_below_series):
-    """折衷解法 A：跌破20週線滿2週 + 1.25σ判別 + 雙週執行(idx%2==0) + 單次±20%步進 + 偏離死區≥15%"""
+    """折衷解法 A：跌破20週線滿2週 + 1.25σ判別 + 雙週同步執行 + 單次±20%步進 + 偏離死區≥15%"""
     raw_list = []
     zone_labels = []
 
@@ -222,8 +222,9 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     mu_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).mean().fillna(w_df["score"].expanding().mean()).fillna(0.0)
     sd_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).std(ddof=1).fillna(w_df["score"].expanding().std(ddof=1)).fillna(1.0).clip(lower=0.25)
 
-    harv_th = np.maximum(2.0, mu_5y + 1.8 * sd_5y)
-    dip_th  = np.minimum(-1.0, mu_5y - 1.0 * sd_5y)
+    # 雙週同步短債門檻優化：讓高檔收割 (+5%) 與低檔轉正二 (-5%) 都能在多空循環有效觸發
+    harv_th = np.minimum(2.2, mu_5y + 1.5 * sd_5y)
+    dip_th  = np.minimum(-0.8, mu_5y - 1.0 * sd_5y)
 
     w_df["mu_5y"] = mu_5y
     w_df["sd_5y"] = sd_5y
@@ -590,15 +591,15 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">折衷解法 A · 雙週±20% · 偏離≥15%</span>
-        <span class="lab-badge">方案 A：20週線滿2週＋1.25σ · 雙週執行 · 低耗損高複利</span>
+        <span class="lab-sub">折衷解法 A · 雙週同步 · 00865B 門檻優化</span>
+        <span class="lab-badge">方案 A：每2週同步檢視 · ±20%步進(死區15%) · 00865B 5%收割/轉正二</span>
     </div>
     """)
 with col_b:
     if st.button("🔄 更新報價", use_container_width=True):
         st.cache_data.clear()
 
-with st.spinner("正在抓取五檔最新還原權息報價與折衷解法 A 訊號..."):
+with st.spinner("正在抓取五檔最新還原權息報價與雙週同步訊號..."):
     data = fetch_market_data()
 
 split_notes = []
@@ -612,7 +613,7 @@ if data["US"].get("split_detected"):
     )
 if split_notes:
     render_html(
-        '<div class="split-alert">🛡️ <b>股票分割防護與折衷解法 A 引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
+        '<div class="split-alert">🛡️ <b>股票分割防護與雙週同步引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
     )
 
 tw_p1, tw_p2 = data["TW"]["price"], data["p_685l"]
@@ -744,9 +745,9 @@ cards = [
         "z2_lbl": "美/S", "z2_val": us_score, "z2_unit": "",
         "color": "#34D399" if bond_cur_pct <= 20.5 else "#F87171",
         "mix": mix_visual_html(
-            "00865B 水位（占總資產）",
+            "00865B 水位（雙週同步檢視）",
             0.0, 0.0, 0.0, 0.0,
-            f"本週短債目標：{bond_cur_pct:.1f}% → <b>{all_tb_pct:.1f}%</b>（上限 20%）",
+            f"本週短債目標：{bond_cur_pct:.1f}% → <b>{all_tb_pct:.1f}%</b>（上限 20%／底倉 5%）",
             cur_bond_pct=bond_cur_pct, tgt_bond_pct=all_tb_pct, show_bond=True
         )
     },
@@ -813,18 +814,18 @@ if not data["TW"].get("is_locked") and abs(tw_prev_2x - tw_step_2x) > 1e-6:
 if abs(us_prev_2x - us_step_2x) > 1e-6:
     triggered_reasons.append(f"美股池步進 {us_prev_2x*100:.0f}%→{us_step_2x*100:.0f}%")
 
-cadence_tag = "本週為雙週執行週" if exec_cadence_ok else "本週為雙週休兵週（免交易）"
+cadence_tag = "本週為雙週同步執行週" if exec_cadence_ok else "本週為雙週休兵週（免交易）"
 
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【折衷解法 A（{cadence_tag}）今日狀態：已達偏離≥15%並觸發 ±20% 步進】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【折衷解法 A（{cadence_tag}）今日狀態：已觸發同步調整】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【折衷解法 A（{cadence_tag}）今日狀態：維持現狀】未達偏離死區或雙週執行條件，省去零碎換手 → 安心蓋牌過生活！'
+        f'🟢 【折衷解法 A（{cadence_tag}）今日狀態：維持現狀】股票池與 00865B 短債皆無需動作 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -841,10 +842,10 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 折衷解法 A 規則（20週線滿2週＋1.25σ · 雙週執行 · 單次±20% · 偏離≥15%）</b></div>
-        <div>1️⃣ <b>低耗損步進引擎</b>：連續跌破 20 週線滿 2 週或 S ≤ μ<sub>5年</sub> - 1.25σ<sub>5年</sub> 轉防禦；採<b>每兩週檢視一次</b>，目標差達 <b>≥ 15%</b> 才執行 <b>±20%</b> 步進。</div>
-        <div>2️⃣ <b>高檔收割入短債（S ≥ max(2.0, μ<sub>5年</sub> + 1.8σ<sub>5年</sub>)，上限 20%）</b>：雙週執行日達標且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
-        <div>3️⃣ <b>低檔賣債買正二（S ≤ min(-1.0, μ<sub>5年</sub> - 1.0σ<sub>5年</sub>)，保留 5% 底倉）</b>：雙週執行日達標且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 折衷解法 A ＋ 00865B 雙週同步規則</b></div>
+        <div>1️⃣ <b>低耗損步進引擎</b>：連續跌破 20 週線滿 2 週或 S ≤ μ<sub>5年</sub> - 1.25σ<sub>5年</sub> 轉防禦；<b>每兩週同步檢視一次</b>，目標差達 <b>≥ 15%</b> 才執行 <b>±20%</b> 步進。</div>
+        <div>2️⃣ <b>高檔收割入短債（S ≥ min(2.2, μ<sub>5年</sub> + 1.5σ<sub>5年</sub>)，上限 20%）</b>：雙週執行日達標且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
+        <div>3️⃣ <b>低檔賣債買正二（S ≤ min(-0.8, μ<sub>5年</sub> - 1.0σ<sub>5年</sub>)，保留 5% 底倉）</b>：雙週執行日達標且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
         <div style="color:#94A3B8; margin-top:4px;">
             💡 <b>紀律提醒</b>：生活緊急預備金與投資／槓桿資金獨立切分；照條件執行、不猜高低點，調完就安心蓋牌過生活。
         </div>
@@ -852,7 +853,7 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（折衷解法 A · 雙週±20%·死區15%）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（折衷解法 A · 雙週同步）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
@@ -870,7 +871,7 @@ with st.expander("📋 查看本週精確買賣股數建議（折衷解法 A · 
             f"- **賣出 00865B 約 {sell_865b_sh:,} 股**（約 NT$ {move_amt:,.0f}），平均轉入：**買進 00685L 約 {buy_685l_sh:,} 股 ＋ 買進 00670L 約 {buy_670l_sh:,} 股**。"
         )
     else:
-        st.success(f"✅ **【00865B 短債緩衝池】**：目前占總資產 **{bond_cur_pct:.1f}%**（上限 20%），本週未觸發收割或賣債買正二條件。")
+        st.success(f"✅ **【00865B 短債緩衝池】**：目前占總資產 **{bond_cur_pct:.1f}%**（上限 20%／底倉 5%），本週未觸發雙週收割或賣債買正二條件。")
 
     def _pool_action(name, s1, p1, v1, s2, p2, v2, prev_2x, step_2x, ideal_2x, locked=False):
         if locked:
@@ -922,7 +923,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
             "1. 總資產（★ 5σ 質押提醒 ／ ◆ 6σ 極端質押）",
             "2. 台股資產（0050 + 00685L）",
             "3. 美股資產（00662 + 00670L）",
-            "4. 短債資產（00865B）"
+            "4. 短債資產（00865B · 雙週同步收割/轉正二）"
         ),
         horizontal_spacing=0.08,
         vertical_spacing=0.14
@@ -1015,7 +1016,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（折衷解法 A · 雙週±20%·死區15%）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（雙週同步 · 含 00865B 收割/轉正二）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
@@ -1032,7 +1033,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
 
     sym_code, q10y, turns, ccy, cur_s_val = data["turns_map"][selected_target]
     px_prefix = "$" if ccy == "USD" else "NT$"
-    st.metric(f"{sym_code} 最新一週綜合積分 S（近10年總轉折次數：{len(turns)} 次）", f"{cur_s_val:+.2f}")
+    st.metric(f"{sym_code} 最新一週綜合積分 S（近10年股票轉折：{len(turns)} 次）", f"{cur_s_val:+.2f}")
 
     fig = make_subplots(
         rows=2, cols=1,
@@ -1041,7 +1042,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
         vertical_spacing=0.07,
         subplot_titles=(
             f"{sym_code} — 10-Year Weekly Price, Bi-weekly ±20% Step & 00865B (±5%)",
-            f"{sym_code} — 過去十年每週 S 值走勢（含 5 年動態收割／低檔門檻）"
+            f"{sym_code} — 過去十年每週 S 值走勢（含 00865B 雙週同步收割／低檔門檻）"
         )
     )
 
@@ -1145,7 +1146,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
                 marker=dict(color="#3B82F6", symbol="diamond", size=8.5, line=dict(color="#FFFFFF", width=0.9)),
                 customdata=b_harvest["bond_w"].map(lambda v: f"{v*100:.0f}%"),
                 hovertemplate=(
-                    "<b>【00865B 收割 +5%】%{x|%Y-%m-%d}</b><br>"
+                    "<b>【雙週 00865B 收割 +5%】%{x|%Y-%m-%d}</b><br>"
                     "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位升至 <b>%{customdata}</b>"
                     "<extra></extra>"
                 )
@@ -1161,7 +1162,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
                 marker=dict(color="#FACC15", symbol="diamond", size=8.5, line=dict(color="#0F172A", width=0.9)),
                 customdata=b_buy2x["bond_w"].map(lambda v: f"{v*100:.0f}%"),
                 hovertemplate=(
-                    "<b>【00865B 賣債買正二 -5%】%{x|%Y-%m-%d}</b><br>"
+                    "<b>【雙週 00865B 賣債買正二 -5%】%{x|%Y-%m-%d}</b><br>"
                     "當週股價: " + px_prefix + "%{y:.2f} ｜ 短債水位降至 <b>%{customdata}</b>"
                     "<extra></extra>"
                 )
@@ -1181,7 +1182,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
     fig.add_trace(
         go.Scatter(
             x=q10y.index, y=q10y["harv_th"],
-            mode="lines", name="5年動態收割門檻",
+            mode="lines", name="短債收割門檻 (min 2.2)",
             line=dict(color="#F87171", width=1.1, dash="dot"),
             hovertemplate="收割門檻: %{y:+.2f}<extra></extra>"
         ),
@@ -1190,7 +1191,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
     fig.add_trace(
         go.Scatter(
             x=q10y.index, y=q10y["dip_th"],
-            mode="lines", name="5年動態低檔門檻",
+            mode="lines", name="短債低檔門檻 (min -0.8)",
             line=dict(color="#60A5FA", width=1.1, dash="dot"),
             hovertemplate="低檔門檻: %{y:+.2f}<extra></extra>"
         ),
@@ -1264,7 +1265,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
                 "對應操作方向": action_hint,
             })
         st.dataframe(pd.DataFrame(rows_disp), use_container_width=True, hide_index=True)
-        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；下方子圖呈現每週 S 值與 5 年動態門檻。")
+        st.caption(f"註：以十年圖第一天（{q10y.index[0].strftime('%Y-%m-%d')}，收盤價 {px_prefix}{q10y['px'].iloc[0]:.2f}）投入 250 萬為起點計算至各轉折點；下方子圖呈現每週 S 值與 00865B 雙週同步門檻。")
     else:
         st.info("近十年內未發生目標切換。")
 
