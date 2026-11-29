@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值(修復版)", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -144,7 +144,6 @@ INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
 def get_5y_zone_target_2x(s_val, mu_5y, sd_5y, z_20w):
-    """以過去五年 S 值滾動均值與標準差對應原定義區域，不加斜率跳動"""
     if pd.isna(s_val) or pd.isna(mu_5y) or pd.isna(sd_5y) or pd.isna(z_20w):
         return 0.50, "資料暖機區 (理想 1.5x)"
 
@@ -198,10 +197,14 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     mu_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).mean().fillna(w_df["score"].expanding().mean()).fillna(0.0)
     sd_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).std(ddof=1).fillna(w_df["score"].expanding().std(ddof=1)).fillna(1.0).clip(lower=0.25)
 
+    # 合理動態門檻：高檔收割取 max(2.0, mu+1.8sd) 避免過度提前抽乾正二；低檔買正二取 min(-1.0, mu-1.0sd) 保留深跌子彈
+    harv_th = np.maximum(2.0, mu_5y + 1.8 * sd_5y)
+    dip_th  = np.minimum(-1.0, mu_5y - 1.0 * sd_5y)
+
     w_df["mu_5y"] = mu_5y
     w_df["sd_5y"] = sd_5y
-    w_df["harv_th"] = mu_5y + 2.0 * sd_5y
-    w_df["dip_th"]  = mu_5y - 1.0 * sd_5y
+    w_df["harv_th"] = harv_th
+    w_df["dip_th"]  = dip_th
 
     raw_list = [
         get_5y_zone_target_2x(sc, m5y, s5y, zw)[0]
@@ -269,12 +272,16 @@ def build_weekly_asset_paths(tw_w10y, us_w10y, init_tw_wan=100.0, init_us_wan=10
     d_idx = pd.date_range(common_idx[0], common_idx[-1], freq="B")
     tw_px_d = tw_w10y["px"].reindex(d_idx).ffill().bfill()
     us_px_d = us_w10y["px"].reindex(d_idx).ffill().bfill()
-    tw_sc_d = tw_w10y["score"].reindex(d_idx).ffill().fillna(0.0)
-    us_sc_d = us_w10y["score"].reindex(d_idx).ffill().fillna(0.0)
-    tw_h_d  = tw_w10y["harv_th"].reindex(d_idx).ffill().fillna(2.0)
-    us_h_d  = us_w10y["harv_th"].reindex(d_idx).ffill().fillna(2.0)
-    tw_l_d  = tw_w10y["dip_th"].reindex(d_idx).ffill().fillna(-1.0)
-    us_l_d  = us_w10y["dip_th"].reindex(d_idx).ffill().fillna(-1.0)
+
+    # 每週五結算日的池內正二目標比例與 S 值門檻（避免每日重複抽乾正二）
+    tw_fri_map = {
+        dt: (float(r["t2x"]), float(r["score"]), float(r["harv_th"]), float(r["dip_th"]))
+        for dt, r in tw_w10y.iterrows()
+    }
+    us_fri_map = {
+        dt: (float(r["t2x"]), float(r["score"]), float(r["harv_th"]), float(r["dip_th"]))
+        for dt, r in us_w10y.iterrows()
+    }
 
     r_tw_1x = tw_px_d.pct_change().fillna(0.0)
     r_us_1x = us_px_d.pct_change().fillna(0.0)
@@ -297,29 +304,47 @@ def build_weekly_asset_paths(tw_w10y, us_w10y, init_tw_wan=100.0, init_us_wan=10
             us_2 *= (1.0 + float(r_us_2x.iloc[idx_i]))
             bond_v *= (1.0 + float(r_bond))
 
-        sc_tw = float(tw_sc_d.iloc[idx_i])
-        sc_us = float(us_sc_d.iloc[idx_i])
-        harv_hit = (sc_tw >= float(tw_h_d.iloc[idx_i])) or (sc_us >= float(us_h_d.iloc[idx_i]))
-        dip_hit  = (sc_tw <= float(tw_l_d.iloc[idx_i])) or (sc_us <= float(us_l_d.iloc[idx_i]))
+        # 修復 Bug：於每週五同步執行「池內原型 vs 正二 (t2x) 步進調倉」與「短債緩衝聯動」
+        if dt.weekday() == 4:
+            if dt in tw_fri_map:
+                t2x_tw, sc_tw, h_tw, l_tw = tw_fri_map[dt]
+                pt_tw = tw_1 + tw_2
+                if pt_tw > 0:
+                    tw_2 = pt_tw * t2x_tw
+                    tw_1 = pt_tw * (1.0 - t2x_tw)
+            else:
+                sc_tw, h_tw, l_tw = 0.0, 2.0, -1.0
 
-        tot = tw_1 + tw_2 + us_1 + us_2 + bond_v
-        cur_b = (bond_v / tot) if tot > 0 else 0.0
+            if dt in us_fri_map:
+                t2x_us, sc_us, h_us, l_us = us_fri_map[dt]
+                pt_us = us_1 + us_2
+                if pt_us > 0:
+                    us_2 = pt_us * t2x_us
+                    us_1 = pt_us * (1.0 - t2x_us)
+            else:
+                sc_us, h_us, l_us = 0.0, 2.0, -1.0
 
-        if harv_hit and cur_b < BOND_CAP - 1e-6:
-            step = min(BOND_STEP, BOND_CAP - cur_b)
-            amt = min((tw_2 + us_2) * 0.4, step * tot)
-            if amt > 0 and (tw_2 + us_2) > 0:
-                share_tw = tw_2 / (tw_2 + us_2)
-                tw_2 -= amt * share_tw
-                us_2 -= amt * (1.0 - share_tw)
-                bond_v += amt
-        elif dip_hit and cur_b > BOND_FLOOR + 1e-6:
-            step = min(BOND_STEP, cur_b - BOND_FLOOR)
-            amt = min(bond_v, step * tot)
-            if amt > 0:
-                bond_v -= amt
-                tw_2 += amt * 0.5
-                us_2 += amt * 0.5
+            harv_hit = (sc_tw >= h_tw) or (sc_us >= h_us)
+            dip_hit  = (sc_tw <= l_tw) or (sc_us <= l_us)
+
+            tot = tw_1 + tw_2 + us_1 + us_2 + bond_v
+            cur_b = (bond_v / tot) if tot > 0 else 0.0
+
+            if harv_hit and cur_b < BOND_CAP - 1e-6:
+                step = min(BOND_STEP, BOND_CAP - cur_b)
+                amt = min((tw_2 + us_2) * 0.4, step * tot)
+                if amt > 0 and (tw_2 + us_2) > 0:
+                    share_tw = tw_2 / (tw_2 + us_2)
+                    tw_2 -= amt * share_tw
+                    us_2 -= amt * (1.0 - share_tw)
+                    bond_v += amt
+            elif dip_hit and cur_b > BOND_FLOOR + 1e-6:
+                step = min(BOND_STEP, cur_b - BOND_FLOOR)
+                amt = min(bond_v, step * tot)
+                if amt > 0:
+                    bond_v -= amt
+                    tw_2 += amt * 0.5
+                    us_2 += amt * 0.5
 
         d_recs.append({
             "date": dt,
@@ -534,8 +559,8 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">五年動態 S 值 · 單次上限 ±10%</span>
-        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 5年滾動基準</span>
+        <span class="lab-sub">五年動態 S 值 · 週五同步步進修復版</span>
+        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 5年滾動＋週五調倉</span>
     </div>
     """)
 with col_b:
@@ -749,7 +774,7 @@ triggered_reasons = []
 if plan_a_mode == "HARVEST_TO_865B":
     triggered_reasons.append(f"5年高檔收割：正二轉 +{plan_a_step_ratio*100:.1f}% 至 00865B（上限 20%）")
 elif plan_a_mode == "DIP_BUY_2X":
-    triggered_reasons.append(f"5年低檔訊號：賣 {plan_a_step_ratio*100:.1f}% 00865B 買 00685L/00670L 正二")
+    triggered_reasons.append(f"5年護債低檔訊號：賣 {plan_a_step_ratio*100:.1f}% 00865B 買 00685L/00670L 正二")
 
 if not data["TW"].get("is_locked") and abs(tw_prev_2x - tw_step_2x) > 1e-6:
     triggered_reasons.append(f"台股池步進 {tw_prev_2x*100:.0f}%→{tw_step_2x*100:.0f}%")
@@ -759,13 +784,13 @@ if abs(us_prev_2x - us_step_2x) > 1e-6:
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【五年動態 S 值 今日狀態：已觸發步進調整】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【五年動態 S 值(修復版) 今日狀態：已觸發步進調整】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【五年動態 S 值 今日狀態：維持現狀】池內正二與 00865B 緩衝池皆無需動作 → 安心蓋牌過生活！'
+        f'🟢 【五年動態 S 值(修復版) 今日狀態：維持現狀】池內正二與 00865B 緩衝池皆無需動作 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -782,10 +807,10 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值規則（5年滾動 μ/σ ＋ 原定義區域 ＋ 00865B 聯動）</b></div>
-        <div>1️⃣ <b>五年動態區域控倉</b>：以過去五年（約 260 週）S 值均值與標準差對齊原本定義的區域策略，每週單次正二步進調整上限 <b>±10%</b>。</div>
-        <div>2️⃣ <b>高檔收割入短債（S ≥ μ<sub>5年</sub> + 2.0σ<sub>5年</sub>，上限 20%）</b>：達五年高檔收割門檻且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
-        <div>3️⃣ <b>低檔賣債買正二（S ≤ μ<sub>5年</sub> - 1.0σ<sub>5年</sub>，保留 5% 底倉）</b>：達五年低檔門檻且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值規則（週五同步步進修復版）</b></div>
+        <div>1️⃣ <b>五年動態區域控倉</b>：每週五依過去五年 S 值均值與標準差計算各池目標正二比例，單次步進上限 <b>±10%</b>，多頭主升段完整補回正二曝險。</div>
+        <div>2️⃣ <b>高檔收割入短債（S ≥ max(2.0, μ<sub>5年</sub> + 1.8σ<sub>5年</sub>)，上限 20%）</b>：每週五檢視達標且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
+        <div>3️⃣ <b>低檔賣債買正二（S ≤ min(-1.0, μ<sub>5年</sub> - 1.0σ<sub>5年</sub>)，保留 5% 底倉）</b>：每週五檢視達標且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
         <div style="color:#94A3B8; margin-top:4px;">
             💡 <b>紀律提醒</b>：生活緊急預備金與投資／槓桿資金獨立切分；照條件執行、不猜高低點，調完就安心蓋牌過生活。
         </div>
@@ -793,7 +818,7 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值 · 修復版）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
@@ -833,7 +858,6 @@ with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值
     _pool_action("台股核心池 (0050/00685L)", s_0050, tw_p1, tw_v1, s_685l, tw_p2, tw_v2, tw_prev_2x, tw_step_2x, tw_ideal_2x, locked=data["TW"].get("is_locked", False))
     _pool_action("美股核心池 (00662/00670L)", s_662, us_p1, us_v1, s_670l, us_p2, us_v2, us_prev_2x, us_step_2x, us_ideal_2x, locked=False)
 
-# ================= 四張每週資產變化圖（含 1.總資產 1年日波動 5σ 與 6σ 質押提醒點位） =================
 with st.expander("📊 過去十年每週資產變化四張圖（含過去一年日波動 5σ／6σ 質押提醒）", expanded=True):
     col_in1, col_in2, col_in3 = st.columns(3)
     sim_tw_wan   = col_in1.number_input("台股初始資金 (萬元)", min_value=0.0, value=100.0, step=10.0, key="sim_tw_10y")
@@ -957,8 +981,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-# ================= 過去十年周線輪轉 Trend Chart + 下方每週 S 值走勢子圖 =================
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態 S 值）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態 S 值 · 修復版）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
@@ -1124,18 +1147,18 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
     fig.add_trace(
         go.Scatter(
             x=q10y.index, y=q10y["harv_th"],
-            mode="lines", name="5年收割門檻 (μ5y+2σ)",
+            mode="lines", name="5年動態收割門檻",
             line=dict(color="#F87171", width=1.1, dash="dot"),
-            hovertemplate="5年收割門檻: %{y:+.2f}<extra></extra>"
+            hovertemplate="收割門檻: %{y:+.2f}<extra></extra>"
         ),
         row=2, col=1
     )
     fig.add_trace(
         go.Scatter(
             x=q10y.index, y=q10y["dip_th"],
-            mode="lines", name="5年低檔門檻 (μ5y-1σ)",
+            mode="lines", name="5年動態低檔門檻",
             line=dict(color="#60A5FA", width=1.1, dash="dot"),
-            hovertemplate="5年低檔門檻: %{y:+.2f}<extra></extra>"
+            hovertemplate="低檔門檻: %{y:+.2f}<extra></extra>"
         ),
         row=2, col=1
     )
