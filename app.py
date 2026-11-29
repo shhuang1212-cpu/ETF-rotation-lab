@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值(修復版)", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · 五年動態S值(抗過度交易)", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -133,6 +133,7 @@ render_html("""
 
 POOL_TARGET = {"TW": 0.40, "US": 0.40, "BOND": 0.20}
 MAX_STEP_2X = 0.10
+DWELL_WEEKS = 3
 BOND_STEP = 0.05
 BOND_CAP = 0.20
 BOND_FLOOR = 0.05
@@ -143,43 +144,77 @@ INIT_TW_TWD   = 1_000_000.0
 INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
-def get_5y_zone_target_2x(s_val, mu_5y, sd_5y, z_20w):
-    if pd.isna(s_val) or pd.isna(mu_5y) or pd.isna(sd_5y) or pd.isna(z_20w):
-        return 0.50, "資料暖機區 (理想 1.5x)"
+def build_hysteresis_and_stepped_2x(s_series, mu_series, sd_series, z20w_series, max_step=0.10, dwell_weeks=3):
+    """加入遲滯緩衝帶與連續確認週數，減少邊界反覆跳動造成的過度交易"""
+    regime = "MID"
+    raw_list = []
+    zone_labels = []
 
-    safe_sd = max(0.25, float(sd_5y))
-    hi_trim = float(mu_5y) + 2.4 * safe_sd
-    hi_bull = float(mu_5y) + 0.4 * safe_sd
-    lo_bear = float(mu_5y) - 0.4 * safe_sd
-    sc = float(s_val)
+    for sc, m5, s5, zw in zip(s_series, mu_series, sd_series, z20w_series):
+        if pd.isna(sc) or pd.isna(m5) or pd.isna(s5) or pd.isna(zw):
+            raw_list.append(0.50)
+            zone_labels.append("資料暖機區 (理想 1.5x)")
+            continue
 
-    if sc >= hi_trim:
-        return 0.50, "極度過熱降溫 (5年高檔 · 理想 1.5x)"
-    elif sc >= hi_bull:
-        if z_20w < -1.0:
-            return 0.50, "多頭急殺煞車 (Z20週<-1.0 · 理想 1.5x)"
-        return 1.00, "強勢多頭主升段 (5年多區 · 理想 2.0x)"
-    elif sc <= lo_bear:
-        if z_20w > 0.2:
-            return 0.50, "底部週線V轉反攻 (Z20週>+0.2 · 理想 1.5x)"
-        return 0.00, "空頭主跌防禦區 (5年空區 · 理想 1.0x)"
-    else:
-        return 0.50, "多空緩衝過渡區 (5年均值帶 · 理想 1.5x)"
+        sc_f = float(sc)
+        m5_f = float(m5)
+        s5_f = max(0.25, float(s5))
+        zw_f = float(zw)
 
-def apply_step_cap(raw_targets, max_step=0.10):
-    stepped = []
-    cur = None
-    for raw in raw_targets:
-        if cur is None:
-            cur = float(raw)
+        if sc_f >= m5_f + 2.4 * s5_f:
+            regime = "TRIM"
         else:
-            diff = float(raw) - cur
-            if abs(diff) <= max_step + 1e-9:
-                cur = float(raw)
+            if regime == "BULL":
+                if sc_f < m5_f + 0.25 * s5_f:
+                    regime = "BEAR" if sc_f <= m5_f - 0.55 * s5_f else "MID"
+            elif regime == "BEAR":
+                if sc_f > m5_f - 0.25 * s5_f:
+                    regime = "BULL" if sc_f >= m5_f + 0.55 * s5_f else "MID"
             else:
-                cur = round(cur + np.sign(diff) * max_step, 2)
+                if sc_f >= m5_f + 0.55 * s5_f:
+                    regime = "BULL"
+                elif sc_f <= m5_f - 0.55 * s5_f:
+                    regime = "BEAR"
+
+        if regime == "TRIM":
+            raw_list.append(0.50)
+            zone_labels.append("極度過熱降溫 (遲滯區 · 理想 1.5x)")
+        elif regime == "BULL":
+            if zw_f < -1.15:
+                raw_list.append(0.50)
+                zone_labels.append("多頭急殺煞車 (Z20週<-1.15 · 理想 1.5x)")
+            else:
+                raw_list.append(1.00)
+                zone_labels.append("強勢多頭主升段 (遲滯多區 · 理想 2.0x)")
+        elif regime == "BEAR":
+            if zw_f > 0.35:
+                raw_list.append(0.50)
+                zone_labels.append("底部週線V轉反攻 (Z20週>+0.35 · 理想 1.5x)")
+            else:
+                raw_list.append(0.00)
+                zone_labels.append("空頭主跌防禦區 (遲滯空區 · 理想 1.0x)")
+        else:
+            raw_list.append(0.50)
+            zone_labels.append("多空緩衝過渡區 (遲滯中軸 · 理想 1.5x)")
+
+    stepped = []
+    cur = 0.50
+    streak = 0
+    last_cand = 0.50
+    for r_t in raw_list:
+        if abs(r_t - last_cand) < 1e-6:
+            streak += 1
+        else:
+            last_cand = r_t
+            streak = 1
+
+        if abs(r_t - cur) > 1e-6 and streak >= dwell_weeks:
+            diff = r_t - cur
+            cur = r_t if abs(diff) <= max_step + 1e-9 else round(cur + np.sign(diff) * max_step, 2)
+            streak = 0
         stepped.append(cur)
-    return stepped
+
+    return raw_list, stepped, zone_labels
 
 def _compute_weekly_df_from_series(px_series, w_week, w_month):
     s = px_series.dropna().copy()
@@ -197,7 +232,6 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     mu_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).mean().fillna(w_df["score"].expanding().mean()).fillna(0.0)
     sd_5y = w_df["score"].rolling(S_WIN_5Y_WEEKS, min_periods=20).std(ddof=1).fillna(w_df["score"].expanding().std(ddof=1)).fillna(1.0).clip(lower=0.25)
 
-    # 合理動態門檻：高檔收割取 max(2.0, mu+1.8sd) 避免過度提前抽乾正二；低檔買正二取 min(-1.0, mu-1.0sd) 保留深跌子彈
     harv_th = np.maximum(2.0, mu_5y + 1.8 * sd_5y)
     dip_th  = np.minimum(-1.0, mu_5y - 1.0 * sd_5y)
 
@@ -206,12 +240,13 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     w_df["harv_th"] = harv_th
     w_df["dip_th"]  = dip_th
 
-    raw_list = [
-        get_5y_zone_target_2x(sc, m5y, s5y, zw)[0]
-        for sc, m5y, s5y, zw in zip(w_df["score"], w_df["mu_5y"], w_df["sd_5y"], w_df["z20w"])
-    ]
+    raw_list, stepped_list, z_lbls = build_hysteresis_and_stepped_2x(
+        w_df["score"], w_df["mu_5y"], w_df["sd_5y"], w_df["z20w"],
+        max_step=MAX_STEP_2X, dwell_weeks=DWELL_WEEKS
+    )
     w_df["raw_t2x"] = raw_list
-    w_df["t2x"] = apply_step_cap(raw_list, MAX_STEP_2X)
+    w_df["t2x"] = stepped_list
+    w_df["zone_lbl"] = z_lbls
 
     cur_bw = 0.20
     bw_list = []
@@ -273,7 +308,6 @@ def build_weekly_asset_paths(tw_w10y, us_w10y, init_tw_wan=100.0, init_us_wan=10
     tw_px_d = tw_w10y["px"].reindex(d_idx).ffill().bfill()
     us_px_d = us_w10y["px"].reindex(d_idx).ffill().bfill()
 
-    # 每週五結算日的池內正二目標比例與 S 值門檻（避免每日重複抽乾正二）
     tw_fri_map = {
         dt: (float(r["t2x"]), float(r["score"]), float(r["harv_th"]), float(r["dip_th"]))
         for dt, r in tw_w10y.iterrows()
@@ -304,7 +338,6 @@ def build_weekly_asset_paths(tw_w10y, us_w10y, init_tw_wan=100.0, init_us_wan=10
             us_2 *= (1.0 + float(r_us_2x.iloc[idx_i]))
             bond_v *= (1.0 + float(r_bond))
 
-        # 修復 Bug：於每週五同步執行「池內原型 vs 正二 (t2x) 步進調倉」與「短債緩衝聯動」
         if dt.weekday() == 4:
             if dt in tw_fri_map:
                 t2x_tw, sc_tw, h_tw, l_tw = tw_fri_map[dt]
@@ -559,15 +592,15 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">五年動態 S 值 · 週五同步步進修復版</span>
-        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 5年滾動＋週五調倉</span>
+        <span class="lab-sub">五年動態 S 值 · 遲滯帶＋3週確認減噪</span>
+        <span class="lab-badge">方案 A：台股100萬 / 美股100萬 / 短債50萬 · 低頻穩健步進</span>
     </div>
     """)
 with col_b:
     if st.button("🔄 更新報價", use_container_width=True):
         st.cache_data.clear()
 
-with st.spinner("正在抓取五檔最新還原權息報價與五年動態 S 值訊號..."):
+with st.spinner("正在抓取五檔最新還原權息報價與減噪五年動態訊號..."):
     data = fetch_market_data()
 
 split_notes = []
@@ -581,7 +614,7 @@ if data["US"].get("split_detected"):
     )
 if split_notes:
     render_html(
-        '<div class="split-alert">🛡️ <b>股票分割防護與五年動態 S 值已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
+        '<div class="split-alert">🛡️ <b>股票分割防護與減噪五年動態引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
     )
 
 tw_p1, tw_p2 = data["TW"]["price"], data["p_685l"]
@@ -686,7 +719,7 @@ cards = [
         "z2_lbl": "月/台", "z2_val": data["TW"]["z_20m"], "z2_unit": "σ",
         "color": "#FACC15" if data["TW"].get("is_locked") else ("#34D399" if abs(tw_cur_pct - tw_sug_pct) <= 10 else "#FBBF24"),
         "mix": mix_visual_html(
-            "池內 原型 vs. 正二 (5年動態S值)",
+            "池內 原型 vs. 正二 (遲滯＋3週確認)",
             tw_c1_in, tw_c2_in, tw_t1_in, tw_t2_in,
             f"步進路徑：{tw_c2_in:.0f}% → <b>{tw_t2_in:.0f}%</b>（區域目標 {tw_ideal_2x*100:.0f}%）"
         )
@@ -699,7 +732,7 @@ cards = [
         "z2_lbl": "月/美", "z2_val": data["US"]["z_20m"], "z2_unit": "σ",
         "color": "#38BDF8" if data["US"].get("split_detected") else "#34D399",
         "mix": mix_visual_html(
-            "池內 原型 vs. 正二 (5年動態S值)",
+            "池內 原型 vs. 正二 (遲滯＋3週確認)",
             us_c1_in, us_c2_in, us_t1_in, us_t2_in,
             f"步進路徑：{us_c2_in:.0f}% → <b>{us_t2_in:.0f}%</b>（區域目標 {us_ideal_2x*100:.0f}%）"
         )
@@ -784,13 +817,13 @@ if abs(us_prev_2x - us_step_2x) > 1e-6:
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【五年動態 S 值(修復版) 今日狀態：已觸發步進調整】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【五年動態 S 值(抗過度交易) 今日狀態：已確認觸發步進】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【五年動態 S 值(修復版) 今日狀態：維持現狀】池內正二與 00865B 緩衝池皆無需動作 → 安心蓋牌過生活！'
+        f'🟢 【五年動態 S 值(抗過度交易) 今日狀態：維持現狀】未達連續確認或緩衝帶門檻，無需頻繁進出 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -807,8 +840,8 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值規則（週五同步步進修復版）</b></div>
-        <div>1️⃣ <b>五年動態區域控倉</b>：每週五依過去五年 S 值均值與標準差計算各池目標正二比例，單次步進上限 <b>±10%</b>，多頭主升段完整補回正二曝險。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 五年動態 S 值規則（遲滯緩衝帶 ＋ 連續 3 週確認 ＋ ±10% 步進）</b></div>
+        <div>1️⃣ <b>抗過度交易濾網</b>：加入緩衝遲滯帶並要求連續 <b>3 週</b> 同方向訊號才執行 <b>±10%</b> 正二步進，大幅減少邊界來回進出。</div>
         <div>2️⃣ <b>高檔收割入短債（S ≥ max(2.0, μ<sub>5年</sub> + 1.8σ<sub>5年</sub>)，上限 20%）</b>：每週五檢視達標且 00865B 未滿 20% 時，正二轉 <b>5%</b> 進 00865B 鎖利。</div>
         <div>3️⃣ <b>低檔賣債買正二（S ≤ min(-1.0, μ<sub>5年</sub> - 1.0σ<sub>5年</sub>)，保留 5% 底倉）</b>：每週五檢視達標且 00865B 高於 5% 底倉時，賣出 <b>5%</b> 00865B 買進 <b>00685L / 00670L 正二</b>。</div>
         <div style="color:#94A3B8; margin-top:4px;">
@@ -818,7 +851,7 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值 · 修復版）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值 · 抗過度交易）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
@@ -849,11 +882,11 @@ with st.expander("📋 查看本週精確買賣股數建議（五年動態 S 值
             a1 = f"買進 {ds1:,} 股" if ds1 >= 0 else f"賣出 {abs(ds1):,} 股"
             a2 = f"買進 {ds2:,} 股" if ds2 >= 0 else f"賣出 {abs(ds2):,} 股"
             st.warning(
-                f"🔔 **{name}**（步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，五年動態區域目標 {ideal_2x*100:.0f}%）：\n"
+                f"🔔 **{name}**（已連續確認步進 **{prev_2x*100:.0f}% → {step_2x*100:.0f}%**，五年動態目標 {ideal_2x*100:.0f}%）：\n"
                 f"- 往目標庫存調整：原型 {a1} ｜ 正二 {a2}"
             )
         else:
-            st.success(f"✅ **{name}（步進維持 {step_2x*100:.0f}%，五年動態區域目標 {ideal_2x*100:.0f}%）**：維持現狀不需換股")
+            st.success(f"✅ **{name}（步進維持 {step_2x*100:.0f}%，五年動態目標 {ideal_2x*100:.0f}%）**：維持現狀不需換股")
 
     _pool_action("台股核心池 (0050/00685L)", s_0050, tw_p1, tw_v1, s_685l, tw_p2, tw_v2, tw_prev_2x, tw_step_2x, tw_ideal_2x, locked=data["TW"].get("is_locked", False))
     _pool_action("美股核心池 (00662/00670L)", s_662, us_p1, us_v1, s_670l, us_p2, us_v2, us_prev_2x, us_step_2x, us_ideal_2x, locked=False)
@@ -981,7 +1014,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態 S 值 · 修復版）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（五年動態 S 值 · 抗過度交易）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
