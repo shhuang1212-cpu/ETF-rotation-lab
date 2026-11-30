@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="ETF 持股輪動 LAB · 大師精簡趨勢＋低耗損護債", page_icon="📊", layout="wide")
+st.set_page_config(page_title="ETF 持股輪動 LAB · 台美股短債差異化", page_icon="📊", layout="wide")
 
 def render_html(html_str: str):
     st.markdown(textwrap.dedent(html_str).strip(), unsafe_allow_html=True)
@@ -137,8 +137,13 @@ DEADBAND_2X = 0.20
 BOND_STEP = 0.05
 BOND_CAP = 0.20
 BOND_FLOOR = 0.05
-BOND_HARV_S = 2.20
-BOND_DIP_S = -1.20
+
+# 台股與美股 00865B 短債差異化門檻
+TW_BOND_HARV_S = 2.20
+TW_BOND_DIP_S  = -1.20
+US_BOND_HARV_S = 1.95
+US_BOND_DIP_S  = -1.00
+
 VOL_WIN_1Y_DAYS = 252
 
 INIT_TW_TWD   = 1_000_000.0
@@ -146,7 +151,6 @@ INIT_US_TWD   = 1_000_000.0
 INIT_BOND_TWD =   500_000.0
 
 def build_master_trend_series(s_series, consec_below_series):
-    """大師精簡趨勢：S>=0.35且未連破20週線2週 -> 100% 2x；連破20週線>=2週或S<=-1.0 -> 0% 2x；其餘 -> 50% 2x；雙週執行＋死區20%＋步進±20%"""
     raw_list = []
     zone_codes = []
     zone_labels = []
@@ -189,7 +193,7 @@ def build_master_trend_series(s_series, consec_below_series):
 
     return raw_list, stepped, zone_codes, zone_labels, biweekly_flags
 
-def _compute_weekly_df_from_series(px_series, w_week, w_month):
+def _compute_weekly_df_from_series(px_series, w_week, w_month, harv_s, dip_s):
     s = px_series.dropna().copy()
     s.index = s.index.tz_localize(None)
     w_s = s.resample("W-FRI").last().dropna()
@@ -210,8 +214,8 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
         consec_list.append(cnt)
     w_df["consec_below_20w"] = consec_list
 
-    w_df["harv_th"] = float(BOND_HARV_S)
-    w_df["dip_th"]  = float(BOND_DIP_S)
+    w_df["harv_th"] = float(harv_s)
+    w_df["dip_th"]  = float(dip_s)
 
     raw_list, stepped_list, z_codes, z_lbls, bw_flags = build_master_trend_series(
         w_df["score"], w_df["consec_below_20w"]
@@ -226,10 +230,10 @@ def _compute_weekly_df_from_series(px_series, w_week, w_month):
     bw_list = []
     act_list = []
     for sc, exec_ok in zip(w_df["score"], w_df["is_biweekly_exec"]):
-        if exec_ok and pd.notna(sc) and sc >= BOND_HARV_S and cur_bw < BOND_CAP - 1e-6:
+        if exec_ok and pd.notna(sc) and sc >= float(harv_s) and cur_bw < BOND_CAP - 1e-6:
             cur_bw = min(BOND_CAP, round(cur_bw + BOND_STEP, 4))
             act_list.append("HARVEST_5")
-        elif exec_ok and pd.notna(sc) and sc <= BOND_DIP_S and cur_bw > BOND_FLOOR + 1e-6:
+        elif exec_ok and pd.notna(sc) and sc <= float(dip_s) and cur_bw > BOND_FLOOR + 1e-6:
             cur_bw = max(BOND_FLOOR, round(cur_bw - BOND_STEP, 4))
             act_list.append("BUY_2X_5")
         else:
@@ -335,8 +339,8 @@ def build_weekly_asset_paths(tw_w10y, us_w10y, init_tw_wan=100.0, init_us_wan=10
                 sc_us = 0.0
 
             if exec_tw or exec_us:
-                harv_hit = (sc_tw >= BOND_HARV_S) or (sc_us >= BOND_HARV_S)
-                dip_hit  = (sc_tw <= BOND_DIP_S) or (sc_us <= BOND_DIP_S)
+                harv_hit = (sc_tw >= TW_BOND_HARV_S) or (sc_us >= US_BOND_HARV_S)
+                dip_hit  = (sc_tw <= TW_BOND_DIP_S) or (sc_us <= US_BOND_DIP_S)
 
                 tot = tw_1 + tw_2 + us_1 + us_2 + bond_v
                 cur_b = (bond_v / tot) if tot > 0 else 0.0
@@ -408,7 +412,7 @@ def fetch_market_data():
         return default_px
 
     tw_full_s = yf.Ticker("0050.TW").history(period="12y", auto_adjust=True)["Close"].dropna()
-    tw_w_full = _compute_weekly_df_from_series(tw_full_s, 0.65, 0.35)
+    tw_w_full = _compute_weekly_df_from_series(tw_full_s, 0.65, 0.35, TW_BOND_HARV_S, TW_BOND_DIP_S)
     tw_10y, tw_turns = build_10y_weekly_turns_from_wdf(tw_w_full)
 
     tw_last = tw_w_full.iloc[-1]
@@ -433,7 +437,7 @@ def fetch_market_data():
     }
 
     qqq_full_s = yf.Ticker("QQQ").history(period="12y", auto_adjust=True)["Close"].dropna()
-    qqq_w_full = _compute_weekly_df_from_series(qqq_full_s, 0.50, 0.50)
+    qqq_w_full = _compute_weekly_df_from_series(qqq_full_s, 0.50, 0.50, US_BOND_HARV_S, US_BOND_DIP_S)
     qqq_10y, qqq_turns = build_10y_weekly_turns_from_wdf(qqq_w_full)
 
     us_p = qqq_full_s.copy()
@@ -441,7 +445,7 @@ def fetch_market_data():
     us_p.index = us_p.index.tz_localize(None).normalize()
     fx.index = fx.index.tz_localize(None).normalize()
     synth_twd = (us_p * fx.reindex(us_p.index).ffill()).dropna()
-    us_w_full = _compute_weekly_df_from_series(synth_twd, 0.50, 0.50)
+    us_w_full = _compute_weekly_df_from_series(synth_twd, 0.50, 0.50, US_BOND_HARV_S, US_BOND_DIP_S)
 
     local_662_s = yf.Ticker("00662.TW").history(period="1y", auto_adjust=True)["Close"].dropna()
     p_662_cur = float(local_662_s.iloc[-1]) if len(local_662_s) > 0 else float(qqq_full_s.iloc[-1])
@@ -574,15 +578,15 @@ with col_t:
     render_html("""
     <div class="lab-header">
         <span class="lab-title">ETF 持股輪動 LAB</span>
-        <span class="lab-sub">大師精簡趨勢 · 雙週±20% · 死區20%</span>
-        <span class="lab-badge">方案 A：順勢留正二 · 破20週線2週防禦 · 00865B 嚴格高收割/低轉正二</span>
+        <span class="lab-sub">台美股短債差異化 · 雙週±20%·死區20%</span>
+        <span class="lab-badge">台債 +2.2/-1.2 · 美債 +1.95/-1.0 · 雙週同步</span>
     </div>
     """)
 with col_b:
     if st.button("🔄 更新報價", use_container_width=True):
         st.cache_data.clear()
 
-with st.spinner("正在抓取五檔最新還原權息報價與大師精簡趨勢訊號..."):
+with st.spinner("正在抓取五檔最新還原權息報價與台美股差異化短債訊號..."):
     data = fetch_market_data()
 
 split_notes = []
@@ -596,7 +600,7 @@ if data["US"].get("split_detected"):
     )
 if split_notes:
     render_html(
-        '<div class="split-alert">🛡️ <b>股票分割防護與大師精簡趨勢引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
+        '<div class="split-alert">🛡️ <b>股票分割防護與台美股短債差異化引擎已啟用</b>：' + " ｜ ".join(split_notes) + "</div>"
     )
 
 tw_p1, tw_p2 = data["TW"]["price"], data["p_685l"]
@@ -660,10 +664,10 @@ us_score = data["US"]["score"]
 cur_bond_ratio = (bond_v / grand_tot) if grand_tot > 0 else 0.0
 
 exec_cadence_ok = data["TW"]["is_biweekly_exec"] or data["US"]["is_biweekly_exec"]
-tw_harv_hit = exec_cadence_ok and (not data["TW"].get("is_locked")) and (tw_score >= BOND_HARV_S)
-us_harv_hit = exec_cadence_ok and (us_score >= BOND_HARV_S)
-tw_dip_hit  = exec_cadence_ok and (not data["TW"].get("is_locked")) and (tw_score <= BOND_DIP_S)
-us_dip_hit  = exec_cadence_ok and (us_score <= BOND_DIP_S)
+tw_harv_hit = exec_cadence_ok and (not data["TW"].get("is_locked")) and (tw_score >= TW_BOND_HARV_S)
+us_harv_hit = exec_cadence_ok and (us_score >= US_BOND_HARV_S)
+tw_dip_hit  = exec_cadence_ok and (not data["TW"].get("is_locked")) and (tw_score <= TW_BOND_DIP_S)
+us_dip_hit  = exec_cadence_ok and (us_score <= US_BOND_DIP_S)
 
 plan_a_mode = "HOLD"
 plan_a_step_ratio = 0.0
@@ -696,7 +700,7 @@ real_lev  = total_exp / net_asset
 cards = [
     {
         "title": "台股核心池 (40%)",
-        "sub": f"市值 {(tw_v1+tw_v2)/10000:.1f}萬 · S={tw_score:+.2f} (破20週線 {data['TW']['consec_below_20w']} 週)",
+        "sub": f"市值 {(tw_v1+tw_v2)/10000:.1f}萬 · S={tw_score:+.2f} (債門檻 +{TW_BOND_HARV_S:.1f}/{TW_BOND_DIP_S:.1f})",
         "cur": tw_cur_pct, "sug": tw_sug_pct,
         "z1_lbl": "週/台", "z1_val": data["TW"]["z_20w"], "z1_unit": "σ",
         "z2_lbl": "月/台", "z2_val": data["TW"]["z_20m"], "z2_unit": "σ",
@@ -709,7 +713,7 @@ cards = [
     },
     {
         "title": "美股核心池 (40%)",
-        "sub": f"市值 {(us_v1+us_v2)/10000:.1f}萬 · S={us_score:+.2f} (破20週線 {data['US']['consec_below_20w']} 週)",
+        "sub": f"市值 {(us_v1+us_v2)/10000:.1f}萬 · S={us_score:+.2f} (債門檻 +{US_BOND_HARV_S:.2f}/{US_BOND_DIP_S:.1f})",
         "cur": us_cur_pct, "sug": us_sug_pct,
         "z1_lbl": "週/美", "z1_val": data["US"]["z_20w"], "z1_unit": "σ",
         "z2_lbl": "月/美", "z2_val": data["US"]["z_20m"], "z2_unit": "σ",
@@ -788,9 +792,9 @@ under_text  = "、".join(under_pools) if under_pools else "目前已達目標水
 
 triggered_reasons = []
 if plan_a_mode == "HARVEST_TO_865B":
-    triggered_reasons.append(f"真過熱收割(S≥+{BOND_HARV_S:.1f})：正二轉 +{plan_a_step_ratio*100:.1f}% 至 00865B（上限 20%）")
+    triggered_reasons.append(f"雙週高檔收割：正二轉 +{plan_a_step_ratio*100:.1f}% 至 00865B（上限 20%）")
 elif plan_a_mode == "DIP_BUY_2X":
-    triggered_reasons.append(f"真超跌轉正二(S≤{BOND_DIP_S:.1f})：賣 {plan_a_step_ratio*100:.1f}% 00865B 買 00685L/00670L 正二")
+    triggered_reasons.append(f"雙週低檔訊號：賣 {plan_a_step_ratio*100:.1f}% 00865B 買 00685L/00670L 正二")
 
 if not data["TW"].get("is_locked") and abs(tw_prev_2x - tw_step_2x) > 1e-6:
     triggered_reasons.append(f"台股池步進 {tw_prev_2x*100:.0f}%→{tw_step_2x*100:.0f}%")
@@ -802,13 +806,13 @@ cadence_tag = "本週為雙週同步執行週" if exec_cadence_ok else "本週�
 if triggered_reasons:
     status_banner = (
         f'<div class="trigger-banner-on">'
-        f'🔔 【大師精簡趨勢（{cadence_tag}）今日狀態：已達死區並觸發步進】{" ｜ ".join(triggered_reasons)}'
+        f'🔔 【台美股短債差異化（{cadence_tag}）今日狀態：已觸發同步調整】{" ｜ ".join(triggered_reasons)}'
         f'</div>'
     )
 else:
     status_banner = (
         f'<div class="trigger-banner-off">'
-        f'🟢 【大師精簡趨勢（{cadence_tag}）今日狀態：維持現狀】未達雙週步進或死區門檻，避免頻繁換手 → 安心蓋牌過生活！'
+        f'🟢 【台美股短債差異化（{cadence_tag}）今日狀態：維持現狀】股票池與 00865B 短債皆無需動作 → 安心蓋牌過生活！'
         f'</div>'
     )
 
@@ -825,10 +829,10 @@ render_html(f"""
     <div class="guide-box">
         <div>📉 <b>高於目標（偏重）</b>：{over_text}</div>
         <div>📈 <b>低於目標（餘裕）</b>：{under_text}</div>
-        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 大師精簡趨勢 ＋ 低耗損護債規則</b></div>
-        <div>1️⃣ <b>三階趨勢控倉</b>：S ≥ +0.35 且未連破 20 週線 2 週 → <b>100% 正二</b>；連破 20 週線 ≥ 2 週或 S ≤ -1.00 → <b>0% 正二</b>；其餘 → <b>50% 正二</b>。</div>
-        <div>2️⃣ <b>雙週執行 ＋ 死區 20% ＋ 步進 ±20%</b>：每兩週五檢視一次，新舊目標差距達 <b>≥ 20%</b> 才執行 <b>±20%</b> 步進，減少零碎耗損。</div>
-        <div>3️⃣ <b>00865B 節制護債</b>：僅在真過熱（S ≥ +{BOND_HARV_S:.1f}）且未滿 20% 時正二轉 <b>5%</b> 入短債；真超跌（S ≤ {BOND_DIP_S:.1f}）且高於 5% 底倉時賣 <b>5%</b> 短債買正二。</div>
+        <div style="margin-top:6px; color:#E2E8F0;"><b>📌 台美股短債差異化 ＋ 雙週 ±20% 規則</b></div>
+        <div>1️⃣ <b>三階趨勢與雙週步進</b>：S ≥ +0.35 且未連破 20 週線 2 週 → <b>100% 正二</b>；連破 20 週線 ≥ 2 週或 S ≤ -1.00 → <b>0% 正二</b>；其餘 → <b>50% 正二</b>。雙週五檢視，目標差 <b>≥ 20%</b> 才執行 <b>±20%</b> 步進。</div>
+        <div>2️⃣ <b>台股短債門檻（0050 / 00685L）</b>：高檔收割 <b>S ≥ +{TW_BOND_HARV_S:.2f}</b>（+5% 入債，上限 20%）；低檔轉正二 <b>S ≤ {TW_BOND_DIP_S:.2f}</b>（-5% 賣債買正二，留 5% 底倉）。</div>
+        <div>3️⃣ <b>美股短債門檻（00662 / 00670L）</b>：高檔收割 <b>S ≥ +{US_BOND_HARV_S:.2f}</b>（+5% 入債，上限 20%）；低檔轉正二 <b>S ≤ {US_BOND_DIP_S:.2f}</b>（-5% 賣債買正二，留 5% 底倉）。</div>
         <div style="color:#94A3B8; margin-top:4px;">
             💡 <b>紀律提醒</b>：生活緊急預備金與投資／槓桿資金獨立切分；照條件執行、不猜高低點，調完就安心蓋牌過生活。
         </div>
@@ -836,12 +840,12 @@ render_html(f"""
 </div>
 """)
 
-with st.expander("📋 查看本週精確買賣股數建議（大師精簡趨勢 · 雙週±20%·死區20%）", expanded=True):
+with st.expander("📋 查看本週精確買賣股數建議（台美股短債差異化 · 雙週同步）", expanded=True):
     if plan_a_mode == "HARVEST_TO_865B" and grand_tot > 0 and bond_p > 0:
         move_amt = plan_a_step_ratio * grand_tot
         buy_865b_sh = int(move_amt // bond_p)
         st.warning(
-            f"💰 **【雙週高檔收割 5% → 00865B】**（S ≥ +{BOND_HARV_S:.1f} 且 00865B 目前 {bond_cur_pct:.1f}% < 20%）：\n"
+            f"💰 **【雙週高檔收割 5% → 00865B】**（台股≥+{TW_BOND_HARV_S:.2f} 或美股≥+{US_BOND_HARV_S:.2f} 且 00865B 目前 {bond_cur_pct:.1f}% < 20%）：\n"
             f"- 建議將約 **NT$ {move_amt:,.0f}**（總資產 {plan_a_step_ratio*100:.1f}%）正二獲利轉入短債 → **買進 00865B 約 {buy_865b_sh:,} 股**。"
         )
     elif plan_a_mode == "DIP_BUY_2X" and grand_tot > 0 and bond_p > 0:
@@ -850,7 +854,7 @@ with st.expander("📋 查看本週精確買賣股數建議（大師精簡趨勢
         buy_685l_sh = int((move_amt * 0.5) // tw_p2) if tw_p2 > 0 else 0
         buy_670l_sh = int((move_amt * 0.5) // us_p2) if us_p2 > 0 else 0
         st.info(
-            f"⚡ **【雙週賣短債買正二 5% ← 00865B】**（S ≤ {BOND_DIP_S:.1f}，保留 5% 短債底倉）：\n"
+            f"⚡ **【雙週賣短債買正二 5% ← 00865B】**（台股≤{TW_BOND_DIP_S:.2f} 或美股≤{US_BOND_DIP_S:.2f}，保留 5% 短債底倉）：\n"
             f"- **賣出 00865B 約 {sell_865b_sh:,} 股**（約 NT$ {move_amt:,.0f}），平均轉入：**買進 00685L 約 {buy_685l_sh:,} 股 ＋ 買進 00670L 約 {buy_670l_sh:,} 股**。"
         )
     else:
@@ -906,7 +910,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
             "1. 總資產（★ 5σ 質押提醒 ／ ◆ 6σ 極端質押）",
             "2. 台股資產（0050 + 00685L）",
             "3. 美股資產（00662 + 00670L）",
-            "4. 短債資產（00865B · 節制護債版）"
+            "4. 短債資產（00865B · 台美股差異化）"
         ),
         horizontal_spacing=0.08,
         vertical_spacing=0.14
@@ -999,7 +1003,7 @@ with st.expander("📊 過去十年每週資產變化四張圖（含過去一年
         f"註：以總資產日變化率近 {VOL_WIN_1Y_DAYS} 個交易日（過去一年）標準差計算；黃星（★）為單日跌幅跌破 -5σ 的「可質押提醒」，紅菱（◆）為單日跌幅跌破 -6σ 的「極端質押點位」。"
     )
 
-with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（大師精簡趨勢版）", expanded=True):
+with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S 值走勢（台美股短債差異化版）", expanded=True):
     col_sel1, col_sel2 = st.columns([3, 2])
     with col_sel1:
         selected_target = st.radio(
@@ -1017,11 +1021,14 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
     sym_code, q10y, turns, ccy, target_info = data["turns_map"][selected_target]
     px_prefix = "$" if ccy == "USD" else "NT$"
     cur_s_val = float(target_info["score"])
+    cur_h_th  = float(target_info["harv_th"])
+    cur_d_th  = float(target_info["dip_th"])
 
-    km1, km2, km3 = st.columns(3)
+    km1, km2, km3, km4 = st.columns(4)
     km1.metric(f"{sym_code} 最新 S 值（{target_info['zone_code']}）", f"{cur_s_val:+.2f}")
-    km2.metric("近 10 年正二轉折次數", f"{len(turns)} 次")
-    km3.metric("連續跌破 20 週線", f"{int(target_info['consec_below_20w'])} 週")
+    km2.metric("高檔收割線", f"+{cur_h_th:.2f}")
+    km3.metric("低檔轉正二線", f"{cur_d_th:.2f}")
+    km4.metric("近 10 年正二轉折", f"{len(turns)} 次")
 
     fig = make_subplots(
         rows=2, cols=1,
@@ -1030,7 +1037,7 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
         vertical_spacing=0.07,
         subplot_titles=(
             f"{sym_code} — 10-Year Weekly Price, Bi-weekly ±20% Step & 00865B (±5%)",
-            f"{sym_code} — 過去十年每週 S 值走勢（多頭 +0.35 ／ 防禦 -1.00 ／ 護債 +{BOND_HARV_S:.1f} / {BOND_DIP_S:.1f}）"
+            f"{sym_code} — 過去十年每週 S 值走勢（收割 +{cur_h_th:.2f} / 多頭 +0.35 / 防禦 -1.00 / 轉正二 {cur_d_th:.2f}）"
         )
     )
 
@@ -1171,10 +1178,10 @@ with st.expander("📈 過去十年周線輪轉 Trend Chart 與下方每週 S �
     )
 
     for y_lvl, l_name, l_col, l_dash in [
-        (BOND_HARV_S, f"高檔收割線 (+{BOND_HARV_S:.1f})", "#FB7185", "dash"),
-        (0.35,        "多頭主升線 (+0.35)",                 "#34D399", "dot"),
-        (-1.00,       "空頭防禦線 (-1.00)",                "#F59E0B", "dot"),
-        (BOND_DIP_S,  f"低檔轉正二線 ({BOND_DIP_S:.1f})",    "#60A5FA", "dash"),
+        (cur_h_th, f"高檔收割線 (+{cur_h_th:.2f})", "#FB7185", "dash"),
+        (0.35,     "多頭主升線 (+0.35)",              "#34D399", "dot"),
+        (-1.00,    "空頭防禦線 (-1.00)",             "#F59E0B", "dot"),
+        (cur_d_th, f"低檔轉正二線 ({cur_d_th:.2f})", "#60A5FA", "dash"),
     ]:
         fig.add_trace(
             go.Scatter(
