@@ -96,7 +96,8 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    weekly["is_month_end"] = weekly.index.to_period("M") != weekly.index.to_series().shift(-1).dt.to_period("M")
+    # 修正 Bug：加 7 天若跨月，才是真正的「該月最後一週」，避免最後一筆資料誤判
+    weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
