@@ -53,6 +53,10 @@ with st.sidebar:
     dca_1x_th = st.slider("存原型下緣 S >", 0.0, 1.2, 0.50, 0.1)
     dca_boost_th = st.slider("加碼 3 萬正二 S ≤", -1.5, 0.0, -0.80, 0.1)
 
+    st.divider()
+    st.header("👁️ 圖表顯示選項")
+    show_regular_dca = st.checkbox("顯示一般月存股點 (2萬原型/正二/短債)", value=True)
+
 # ==========================================
 # 3. 資料下載與指標計算 (快取)
 # ==========================================
@@ -100,7 +104,7 @@ def fetch_and_prepare_data(start_str, end_str):
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (同步紀錄每週實際執行訊號供繪圖)
+# 4. 回測引擎 (同步紀錄換倉與每月存股買入點)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -137,6 +141,8 @@ def run_backtest(df, mode="optimized", params=None):
         ev = {
             "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
             "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
+            "tw_dca_bond": False, "tw_dca_1x": False, "tw_dca_2x": False, "tw_dca_boost": False,
+            "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
         # --- 模組 A：每月最後一週存股 ---
@@ -153,12 +159,17 @@ def run_backtest(df, mode="optimized", params=None):
                     mu, sd = row[f"{prefix}_ma20w"], row[f"{prefix}_sd20w"]
                     if mu <= p_ref <= mu + sd:
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000; bought_stock = True
+                        ev[f"{prefix}_dca_1x"] = True
                     elif mu - sd <= p_ref < mu:
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000; bought_stock = True
+                        ev[f"{prefix}_dca_2x"] = True
                     elif p_ref < mu - sd:
                         buy_asset(a2, 30_000, row[a2]); total_invested += 30_000; bought_stock = True
+                        ev[f"{prefix}_dca_boost"] = True
                 if not bought_stock:
                     buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000
+                    ev["tw_dca_bond"] = True
+                    ev["us_dca_bond"] = True
 
             elif mode == "optimized":
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
@@ -167,14 +178,19 @@ def run_backtest(df, mode="optimized", params=None):
                     mu = row[f"{prefix}_ma20w"]
                     if s > params["dca_bond"]:
                         buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000
+                        ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
+                        ev[f"{prefix}_dca_1x"] = True
                     elif params["dca_boost"] < s <= params["dca_1x"]:
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
+                        ev[f"{prefix}_dca_2x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu:
                         buy_asset(a2, 30_000, row[a2]); total_invested += 30_000
+                        ev[f"{prefix}_dca_boost"] = True
                     else:
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
+                        ev[f"{prefix}_dca_2x"] = True
 
         val = {k: shares[k] * row[k] for k in shares}
         total_eq = sum(val.values())
@@ -291,9 +307,9 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 # ==========================================
-# 5. 專屬雙子圖繪製函式
+# 5. 專屬雙子圖繪製函式 (含每月存股買入點標記)
 # ==========================================
-def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params):
+def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, show_reg_dca=True):
     s_col = f"{prefix}_S"
     ma_col = f"{prefix}_ma20w"
 
@@ -303,7 +319,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         vertical_spacing=0.09,
         row_heights=[0.66, 0.34],
         subplot_titles=(
-            f"{title_symbol} — Weekly Price, Bi-weekly ±5% Step & 00865B (±5%)",
+            f"{title_symbol} — Weekly Price, Rebalancing & Monthly DCA Signals",
             f"{title_symbol} — 每週 S 值走勢（收割 +{params['harvest']:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
         )
     )
@@ -342,7 +358,39 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         line=dict(color="#94a3b8", width=1.2, dash="dash")
     ), row=1, col=1)
 
-    # 上圖：實際執行策略標記
+    # 上圖：一般月存股買入點 (可透過側邊欄開關)
+    if show_reg_dca:
+        dca_1x_mask = df_events[f"{prefix}_dca_1x"]
+        dca_2x_mask = df_events[f"{prefix}_dca_2x"]
+        dca_bond_mask = df_events[f"{prefix}_dca_bond"]
+
+        fig.add_trace(go.Scatter(
+            x=dates[dca_1x_mask], y=df_price.loc[dca_1x_mask, price_col],
+            mode="markers", name="月存 2萬原型",
+            marker=dict(symbol="circle-open", size=7, color="#cbd5e1", line=dict(width=1.5))
+        ), row=1, col=1)
+
+        fig.add_trace(go.Scatter(
+            x=dates[dca_2x_mask], y=df_price.loc[dca_2x_mask, price_col],
+            mode="markers", name="月存 2萬正二",
+            marker=dict(symbol="circle", size=6, color="#2dd4bf")
+        ), row=1, col=1)
+
+        fig.add_trace(go.Scatter(
+            x=dates[dca_bond_mask], y=df_price.loc[dca_bond_mask, price_col],
+            mode="markers", name="月存 2萬短債",
+            marker=dict(symbol="square", size=6, color="#93c5fd")
+        ), row=1, col=1)
+
+    # 上圖：加碼 3 萬正二 (星星標記，永遠顯示)
+    dca_boost_mask = df_events[f"{prefix}_dca_boost"]
+    fig.add_trace(go.Scatter(
+        x=dates[dca_boost_mask], y=df_price.loc[dca_boost_mask, price_col],
+        mode="markers", name="★ 加碼存 3萬正二",
+        marker=dict(symbol="star", size=13, color="#f97316", line=dict(color="#ffffff", width=0.8))
+    ), row=1, col=1)
+
+    # 上圖：換倉與短債救援訊號標記
     up_mask = df_events[f"{prefix}_up"]
     down_mask = df_events[f"{prefix}_down"]
     harv_mask = df_events[f"{prefix}_harvest"]
@@ -386,21 +434,21 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
     fig.add_hline(y=params["rescue2"], line_dash="dash", line_color="#3b82f6", line_width=1.2, row=2, col=1)
 
     fig.update_layout(
-        height=680,
+        height=720,
         template="plotly_dark",
         paper_bgcolor="#0f172a",
         plot_bgcolor="#111827",
         hovermode="x unified",
         legend=dict(
             orientation="h",
-            yanchor="bottom", y=1.05,
+            yanchor="bottom", y=1.04,
             xanchor="center", x=0.5,
-            bgcolor="rgba(15, 23, 42, 0.8)",
+            bgcolor="rgba(15, 23, 42, 0.85)",
             bordercolor="rgba(148, 163, 184, 0.2)",
             borderwidth=1,
             font=dict(size=11)
         ),
-        margin=dict(l=50, r=30, t=90, b=40)
+        margin=dict(l=50, r=30, t=115, b=40)
     )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
@@ -471,11 +519,11 @@ tab_tw, tab_us, tab_perf = st.tabs([
 ])
 
 with tab_tw:
-    fig_tw = plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params)
+    fig_tw = plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, show_regular_dca)
     st.plotly_chart(fig_tw, use_container_width=True)
 
 with tab_us:
-    fig_us = plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params)
+    fig_us = plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, show_regular_dca)
     st.plotly_chart(fig_us, use_container_width=True)
 
 with tab_perf:
