@@ -9,21 +9,25 @@ from plotly.subplots import make_subplots
 # 1. 頁面設定
 # ==========================================
 st.set_page_config(
-    page_title="ETF 動態存股與輪動回測儀表板",
+    page_title="ETF 動態存股與輪動回測儀表板 (十年版)",
     page_icon="📈",
     layout="wide"
 )
 
-st.title("📈 動態存股與正二／短債輪動策略儀表板")
-st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜標的：0050 / 00685L / 00662 / 00670L / 00865B")
+st.title("📈 動態存股與正二／短債輪動策略儀表板（十年回測版）")
+st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜標的：0050 / 00685L / 00662 / 00670L / 00865B（上市前自動以 SHV / QLD / 00631L / QQQ 報酬無縫回補）")
 
 TICKERS = {
-    "tw_1x": "0050.TW",
-    "tw_2x": "00685L.TW",
-    "us_1x": "00662.TW",
-    "us_2x": "00670L.TW",
-    "bond":  "00865B.TW",
-    "qqq":   "QQQ"
+    "tw_1x":   "0050.TW",
+    "tw_2x":   "00685L.TW",
+    "us_1x":   "00662.TW",
+    "us_2x":   "00670L.TW",
+    "bond":    "00865B.TW",
+    "qqq":     "QQQ",
+    # 上市前無縫回補用代理標的
+    "p_tw_2x": "00631L.TW",
+    "p_us_2x": "QLD",
+    "p_bond":  "SHV"
 }
 
 # ==========================================
@@ -31,7 +35,7 @@ TICKERS = {
 # ==========================================
 with st.sidebar:
     st.header("⚙️ 回測基本設定")
-    start_date = st.date_input("回測起始日", pd.to_datetime("2020-01-01"))
+    start_date = st.date_input("回測起始日 (預設十年)", pd.to_datetime("2016-12-01"))
     end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-04"))
     initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
     fee_rate = st.number_input("手續費率 (%)", min_value=0.0, max_value=0.5, value=0.05, step=0.01) / 100
@@ -54,10 +58,34 @@ with st.sidebar:
     dca_boost_th = st.slider("加碼 3 萬正二 S ≤", -1.5, 0.0, -0.80, 0.1)
 
 # ==========================================
-# 3. 資料下載與指標計算 (快取)
+# 3. 資料下載、十年無縫回補與指標計算 (快取)
 # ==========================================
+def backfill_series(target_s, proxy_s):
+    """以 proxy_s 的日報酬率，從 target_s 第一個有效日往前無縫倒推歷史價格"""
+    target_clean = target_s.dropna()
+    proxy_clean = proxy_s.dropna()
+    if target_clean.empty or proxy_clean.empty:
+        return target_s
+
+    first_valid = target_clean.first_valid_index()
+    pre_dates = proxy_clean.index[proxy_clean.index < first_valid]
+    if len(pre_dates) == 0:
+        return target_clean
+
+    combined_idx = pre_dates.append(pd.Index([first_valid]))
+    proxy_ret = proxy_clean.pct_change().reindex(combined_idx).fillna(0)
+
+    prices = pd.Series(index=combined_idx, dtype=float)
+    prices.iloc[-1] = target_clean.loc[first_valid]
+    for k in range(len(combined_idx) - 2, -1, -1):
+        r_next = proxy_ret.iloc[k + 1]
+        prices.iloc[k] = prices.iloc[k + 1] / (1 + r_next) if (1 + r_next) != 0 else prices.iloc[k + 1]
+
+    return pd.concat([prices.iloc[:-1], target_clean])
+
 @st.cache_data(ttl=3600)
 def fetch_and_prepare_data(start_str, end_str):
+    # 提前 3 年抓資料，確保回測起始日就有完整的 20 個月均線與標準差
     fetch_start = (pd.to_datetime(start_str) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
     raw = {}
     for k, ticker in TICKERS.items():
@@ -68,7 +96,18 @@ def fetch_and_prepare_data(start_str, end_str):
             df = df.droplevel(1, axis=1)
         raw[k] = df["Close"].dropna()
 
-    daily_df = pd.DataFrame(raw).ffill().dropna()
+    # 對較晚上市的 ETF 進行上市前無縫回補
+    if "tw_2x" in raw and "p_tw_2x" in raw:
+        raw["tw_2x"] = backfill_series(raw["tw_2x"], raw["p_tw_2x"])
+    if "us_1x" in raw and "qqq" in raw:
+        raw["us_1x"] = backfill_series(raw["us_1x"], raw["qqq"])
+    if "us_2x" in raw and "p_us_2x" in raw:
+        raw["us_2x"] = backfill_series(raw["us_2x"], raw["p_us_2x"])
+    if "bond" in raw and "p_bond" in raw:
+        raw["bond"] = backfill_series(raw["bond"], raw["p_bond"])
+
+    core_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq"]
+    daily_df = pd.DataFrame({k: raw[k] for k in core_keys if k in raw}).ffill().dropna()
 
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
     tw_anomaly_lock = (tw_daily_ret > 0.15).rolling(60).max().fillna(0).astype(bool)
@@ -274,11 +313,11 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
     ma_col = f"{prefix}_ma20w"
 
     if view_mode == "周_ETF轉換策略":
-        top_title = f"{title_symbol} — 周_ETF轉換策略（雙週 ±5% 原型/正二 & 00865B 避震）"
-        bot_title = f"{title_symbol} — 每週 S 值走勢（收割 +{params['harvest']:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
+        top_title = f"{title_symbol} — 10-Year Weekly Price & 周_ETF轉換策略（雙週 ±5% & 00865B 避震）"
+        bot_title = f"{title_symbol} — 過去十年每週 S 值走勢（收割 +{params['harvest']:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
     else:
-        top_title = f"{title_symbol} — 月_存股策略（每月最後一週新資金買入點）"
-        bot_title = f"{title_symbol} — 每週 S 值走勢（轉存短債 > +{params['dca_bond']:.2f} / 存原型 > +{params['dca_1x']:.2f} / 加碼3萬正二 ≤ {params['dca_boost']:.2f}）"
+        top_title = f"{title_symbol} — 10-Year Weekly Price & 月_存股策略（每月最後一週新資金買入點）"
+        bot_title = f"{title_symbol} — 過去十年每週 S 值走勢（轉存短債 > +{params['dca_bond']:.2f} / 存原型 > +{params['dca_1x']:.2f} / 加碼3萬正二 ≤ {params['dca_boost']:.2f}）"
 
     fig = make_subplots(
         rows=2, cols=1,
@@ -421,7 +460,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
 # ==========================================
 # 6. 主程式執行與視覺化呈現
 # ==========================================
-with st.spinner("正在下載最新市場資料並執行回測..."):
+with st.spinner("正在下載過去十年市場資料並執行回測..."):
     data = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
 
 if data.empty:
@@ -466,7 +505,7 @@ with c2:
     st.info(get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"]))
 
 # --- 績效總表 ---
-st.subheader("📊 三組策略回測績效比較")
+st.subheader(f"📊 三組策略回測績效比較（{data.index[0].strftime('%Y-%m-%d')} ~ {latest_date}）")
 summary_df = pd.DataFrame([
     calc_metrics(res_1x,  tc_1x,  "0050+00662"),
     calc_metrics(res_2x,  tc_2x,  "00685L + 00670L"),
