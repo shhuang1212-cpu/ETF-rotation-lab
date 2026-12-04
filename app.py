@@ -134,7 +134,6 @@ def run_backtest(df, mode="optimized", params=None):
         return True
 
     for i, (date, row) in enumerate(df.iterrows()):
-        # 紀錄當週實際觸發執行的事件
         ev = {
             "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
             "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
@@ -292,7 +291,7 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 # ==========================================
-# 5. 專屬雙子圖繪製函式 (還原你的習慣風格)
+# 5. 專屬雙子圖繪製函式
 # ==========================================
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params):
     s_col = f"{prefix}_S"
@@ -309,29 +308,28 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         )
     )
 
-    # --- 計算背景多空區間底色 (vrect) ---
+    # 背景多空區間底色 (vrect)
     regimes = np.where(
         df_price[s_col] >= params["relev"], "bull",
         np.where(df_price[s_col] <= params["rescue1"], "deep_bear", "neutral")
     )
     color_map = {
-        "bull": "rgba(16, 185, 129, 0.07)",       # 淡青綠 (多頭區)
-        "neutral": "rgba(100, 116, 139, 0.08)",   # 淡灰 (修正區)
-        "deep_bear": "rgba(59, 130, 246, 0.16)"   # 深藍 (低檔抄底區)
+        "bull": "rgba(16, 185, 129, 0.07)",
+        "neutral": "rgba(100, 116, 139, 0.08)",
+        "deep_bear": "rgba(59, 130, 246, 0.16)"
     }
     dates = df_price.index
     start_idx = 0
     for idx in range(1, len(dates)):
         if regimes[idx] != regimes[start_idx] or idx == len(dates) - 1:
-            end_dt = dates[idx]
             fig.add_vrect(
-                x0=dates[start_idx], x1=end_dt,
+                x0=dates[start_idx], x1=dates[idx],
                 fillcolor=color_map[regimes[start_idx]],
                 layer="below", line_width=0, row=1, col=1
             )
             start_idx = idx
 
-    # --- 上圖：週收盤價 & 20週均線 ---
+    # 上圖：週收盤價 & 20週均線
     fig.add_trace(go.Scatter(
         x=dates, y=df_price[price_col],
         name="Weekly Close (週收盤)",
@@ -344,7 +342,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         line=dict(color="#94a3b8", width=1.2, dash="dash")
     ), row=1, col=1)
 
-    # --- 上圖：實際執行策略標記 ---
+    # 上圖：實際執行策略標記
     up_mask = df_events[f"{prefix}_up"]
     down_mask = df_events[f"{prefix}_down"]
     harv_mask = df_events[f"{prefix}_harvest"]
@@ -374,7 +372,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))
     ), row=1, col=1)
 
-    # --- 下圖：綜合積分 S 走勢與門檻線 ---
+    # 下圖：綜合積分 S 走勢與門檻線
     fig.add_trace(go.Scatter(
         x=dates, y=df_price[s_col],
         name="每週綜合積分 S",
@@ -466,11 +464,10 @@ summary_df = pd.DataFrame([
 st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
 # --- 圖表分頁 ---
-tab_tw, tab_us, tab_eq, tab_alloc = st.tabs([
+tab_tw, tab_us, tab_perf = st.tabs([
     "🇹🇼 0050.TW 週股價與執行訊號",
     "🇺🇸 QQQ 週股價與執行訊號",
-    "📈 淨值與回撤對比",
-    "🥧 優化策略動態資產配置"
+    "📈 淨值、回撤與動態配置整合圖"
 ])
 
 with tab_tw:
@@ -481,24 +478,58 @@ with tab_us:
     fig_us = plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params)
     st.plotly_chart(fig_us, use_container_width=True)
 
-with tab_eq:
-    fig1 = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
-        row_heights=[0.68, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)")
+with tab_perf:
+    fig_comb = make_subplots(
+        rows=3, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.06,
+        row_heights=[0.46, 0.22, 0.32],
+        subplot_titles=(
+            "總資產淨值曲線 (萬元 TWD)",
+            "歷史回撤幅度 MDD (%)",
+            "優化策略動態資產配置佔比 (%)"
+        )
     )
-    fig1.add_trace(go.Scatter(x=res_base.index, y=res_base["Equity"]/1e4, name="對照組 (純原型)", line=dict(dash="dash", color="#94a3b8")), row=1, col=1)
-    fig1.add_trace(go.Scatter(x=res_orig.index, y=res_orig["Equity"]/1e4, name="原本策略", line=dict(color="#f59e0b")), row=1, col=1)
-    fig1.add_trace(go.Scatter(x=res_opt.index,  y=res_opt["Equity"]/1e4,  name="優化策略", line=dict(color="#10b981", width=2.5)), row=1, col=1)
 
-    fig1.add_trace(go.Scatter(x=res_base.index, y=res_base["Drawdown"]*100, name="對照組 MDD", line=dict(dash="dash", color="#94a3b8"), showlegend=False), row=2, col=1)
-    fig1.add_trace(go.Scatter(x=res_orig.index, y=res_orig["Drawdown"]*100, name="原本策略 MDD", line=dict(color="#f59e0b"), showlegend=False), row=2, col=1)
-    fig1.add_trace(go.Scatter(x=res_opt.index,  y=res_opt["Drawdown"]*100,  name="優化策略 MDD", line=dict(color="#10b981", width=2), showlegend=False), row=2, col=1)
+    # 第 1 層：總資產淨值曲線
+    fig_comb.add_trace(go.Scatter(
+        x=res_base.index, y=res_base["Equity"]/1e4,
+        name="對照組 (純原型)", legendgroup="perf", legendgrouptitle_text="績效對比",
+        line=dict(dash="dash", color="#94a3b8")
+    ), row=1, col=1)
 
-    fig1.update_layout(height=620, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827")
-    st.plotly_chart(fig1, use_container_width=True)
+    fig_comb.add_trace(go.Scatter(
+        x=res_orig.index, y=res_orig["Equity"]/1e4,
+        name="原本策略", legendgroup="perf",
+        line=dict(color="#f59e0b")
+    ), row=1, col=1)
 
-with tab_alloc:
-    fig2 = go.Figure()
+    fig_comb.add_trace(go.Scatter(
+        x=res_opt.index, y=res_opt["Equity"]/1e4,
+        name="優化策略", legendgroup="perf",
+        line=dict(color="#10b981", width=2.5)
+    ), row=1, col=1)
+
+    # 第 2 層：歷史回撤幅度 MDD
+    fig_comb.add_trace(go.Scatter(
+        x=res_base.index, y=res_base["Drawdown"]*100,
+        name="對照組 MDD", legendgroup="perf", showlegend=False,
+        line=dict(dash="dash", color="#94a3b8")
+    ), row=2, col=1)
+
+    fig_comb.add_trace(go.Scatter(
+        x=res_orig.index, y=res_orig["Drawdown"]*100,
+        name="原本策略 MDD", legendgroup="perf", showlegend=False,
+        line=dict(color="#f59e0b")
+    ), row=2, col=1)
+
+    fig_comb.add_trace(go.Scatter(
+        x=res_opt.index, y=res_opt["Drawdown"]*100,
+        name="優化策略 MDD", legendgroup="perf", showlegend=False,
+        line=dict(color="#10b981", width=2)
+    ), row=2, col=1)
+
+    # 第 3 層：優化策略動態資產配置 (堆疊面積圖)
     alloc_items = [
         ("w_tw_1x", "0050 (台原型)", "#38bdf8"),
         ("w_tw_2x", "00685L (台正二)", "#0284c7"),
@@ -506,14 +537,28 @@ with tab_alloc:
         ("w_us_2x", "00670L (美正二)", "#7c3aed"),
         ("w_bond",  "00865B (美短債)", "#34d399"),
     ]
-    for col, label, color in alloc_items:
-        fig2.add_trace(go.Scatter(
-            x=res_opt.index, y=res_opt[col]*100, name=label,
+    for idx, (col, label, color) in enumerate(alloc_items):
+        fig_comb.add_trace(go.Scatter(
+            x=res_opt.index, y=res_opt[col]*100,
+            name=label,
+            legendgroup="alloc",
+            legendgrouptitle_text="優化策略配置" if idx == 0 else None,
             stackgroup="one", mode="none", fillcolor=color
-        ))
-    fig2.update_layout(
-        title="優化策略各部位權重變化 (%)", yaxis_title="佔比 (%)",
-        yaxis=dict(range=[0, 100]), height=480, hovermode="x unified",
-        template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827"
+        ), row=3, col=1)
+
+    fig_comb.update_layout(
+        height=880,
+        hovermode="x unified",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#111827",
+        legend=dict(tracegroupgap=25),
+        margin=dict(l=55, r=30, t=50, b=40)
     )
-    st.plotly_chart(fig2, use_container_width=True)
+
+    fig_comb.update_yaxes(title_text="萬元", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+    fig_comb.update_yaxes(title_text="MDD (%)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+    fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
+    fig_comb.update_xaxes(gridcolor="rgba(148, 163, 184, 0.08)")
+
+    st.plotly_chart(fig_comb, use_container_width=True)
