@@ -58,7 +58,6 @@ with st.sidebar:
 # ==========================================
 @st.cache_data(ttl=3600)
 def fetch_and_prepare_data(start_str, end_str):
-    # 提前 3 年抓資料以計算 20 個月均線與標準差
     fetch_start = (pd.to_datetime(start_str) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
     raw = {}
     for k, ticker in TICKERS.items():
@@ -71,7 +70,6 @@ def fetch_and_prepare_data(start_str, end_str):
 
     daily_df = pd.DataFrame(raw).ffill().dropna()
 
-    # 60 日單日跳空 > 15% 防呆鎖定 (台股 0050)
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
     tw_anomaly_lock = (tw_daily_ret > 0.15).rolling(60).max().fillna(0).astype(bool)
 
@@ -102,7 +100,7 @@ def fetch_and_prepare_data(start_str, end_str):
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎
+# 4. 回測引擎 (同步紀錄每週實際執行訊號供繪圖)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -128,13 +126,20 @@ def run_backtest(df, mode="optimized", params=None):
         max_avail = shares[src] * p_src
         actual_sell = min(dollar_amount, max_avail)
         if actual_sell < 1000:
-            return
+            return False
         shares[src] -= actual_sell / p_src
         proceeds = actual_sell * (1 - fee_rate - tax_rate)
         shares[dst] += (proceeds * (1 - fee_rate)) / p_dst
         trade_count += 2
+        return True
 
     for i, (date, row) in enumerate(df.iterrows()):
+        # 紀錄當週實際觸發執行的事件
+        ev = {
+            "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
+            "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
+        }
+
         # --- 模組 A：每月最後一週存股 ---
         if row["is_month_end"]:
             if mode == "baseline":
@@ -185,10 +190,12 @@ def run_backtest(df, mode="optimized", params=None):
                 step = total_eq * 0.05
                 if p_ref > mu and p_ref > mu + 1.3 * sd:
                     avail = max(0, val[a2] - total_eq * 0.10)
-                    swap_asset(a2, a1, min(step, avail), row[a2], row[a1])
+                    if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
+                        ev[f"{prefix}_down"] = True
                 elif p_ref < mu + 1.1 * sd:
                     avail = max(0, val[a1] - total_eq * 0.10)
-                    swap_asset(a1, a2, min(step, avail), row[a1], row[a2])
+                    if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
+                        ev[f"{prefix}_up"] = True
 
         elif mode == "optimized" and (i % 2 == 0):
             for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
@@ -200,10 +207,12 @@ def run_backtest(df, mode="optimized", params=None):
                 step = total_eq * 0.05
                 if s >= params["delev"] and p_ref > mu:
                     avail = max(0, val[a2] - total_eq * 0.10)
-                    swap_asset(a2, a1, min(step, avail), row[a2], row[a1])
+                    if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
+                        ev[f"{prefix}_down"] = True
                 elif s <= params["relev"]:
                     avail = max(0, val[a1] - total_eq * 0.10)
-                    swap_asset(a1, a2, min(step, avail), row[a1], row[a2])
+                    if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
+                        ev[f"{prefix}_up"] = True
 
         # --- 模組 C：短債 <-> 正二轉換 ---
         val = {k: shares[k] * row[k] for k in shares}
@@ -217,32 +226,37 @@ def run_backtest(df, mode="optimized", params=None):
                     continue
                 if row[f"{prefix}_S"] >= harvest_th and bond_w < 0.20:
                     harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
-                    swap_asset(a2, "bond", harvest, row[a2], row["bond"])
+                    if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
+                        ev[f"{prefix}_harvest"] = True
                     val = {k: shares[k] * row[k] for k in shares}
                     bond_w = val["bond"] / sum(val.values())
 
             if mode == "original":
                 if (row["tw_S"] <= -1.20 or row["us_S"] <= -1.20) and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
-                    swap_asset("bond", "tw_2x", deploy * 0.5, row["bond"], row["tw_2x"])
-                    swap_asset("bond", "us_2x", deploy * 0.5, row["bond"], row["us_2x"])
+                    if swap_asset("bond", "tw_2x", deploy * 0.5, row["bond"], row["tw_2x"]):
+                        ev["tw_rescue"] = True
+                    if swap_asset("bond", "us_2x", deploy * 0.5, row["bond"], row["us_2x"]):
+                        ev["us_rescue"] = True
 
             elif mode == "optimized":
-                triggers_t1 = [a2 for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
-                triggers_t2 = [a2 for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
+                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
+                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
                 if triggers_t2 and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
-                    for a2 in triggers_t2:
-                        swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2])
+                    for p, a2 in triggers_t2:
+                        if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
+                            ev[f"{p}_rescue"] = True
                 elif triggers_t1 and bond_w > 0.10:
                     deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
-                    for a2 in triggers_t1:
-                        swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2])
+                    for p, a2 in triggers_t1:
+                        if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
+                            ev[f"{p}_rescue"] = True
 
         final_val = {k: shares[k] * row[k] for k in shares}
         final_eq = sum(final_val.values())
-        history.append({
+        rec = {
             "Date": date,
             "Equity": final_eq,
             "Invested": total_invested,
@@ -251,7 +265,9 @@ def run_backtest(df, mode="optimized", params=None):
             "w_us_1x": final_val["us_1x"] / final_eq,
             "w_us_2x": final_val["us_2x"] / final_eq,
             "w_bond":  final_val["bond"]  / final_eq,
-        })
+        }
+        rec.update(ev)
+        history.append(rec)
 
     res_df = pd.DataFrame(history).set_index("Date")
     res_df["Drawdown"] = (res_df["Equity"] - res_df["Equity"].cummax()) / res_df["Equity"].cummax()
@@ -276,7 +292,125 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 # ==========================================
-# 5. 主程式執行與視覺化呈現
+# 5. 專屬雙子圖繪製函式 (還原你的習慣風格)
+# ==========================================
+def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params):
+    s_col = f"{prefix}_S"
+    ma_col = f"{prefix}_ma20w"
+
+    fig = make_subplots(
+        rows=2, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.09,
+        row_heights=[0.66, 0.34],
+        subplot_titles=(
+            f"{title_symbol} — Weekly Price, Bi-weekly ±5% Step & 00865B (±5%)",
+            f"{title_symbol} — 每週 S 值走勢（收割 +{params['harvest']:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
+        )
+    )
+
+    # --- 計算背景多空區間底色 (vrect) ---
+    regimes = np.where(
+        df_price[s_col] >= params["relev"], "bull",
+        np.where(df_price[s_col] <= params["rescue1"], "deep_bear", "neutral")
+    )
+    color_map = {
+        "bull": "rgba(16, 185, 129, 0.07)",       # 淡青綠 (多頭區)
+        "neutral": "rgba(100, 116, 139, 0.08)",   # 淡灰 (修正區)
+        "deep_bear": "rgba(59, 130, 246, 0.16)"   # 深藍 (低檔抄底區)
+    }
+    dates = df_price.index
+    start_idx = 0
+    for idx in range(1, len(dates)):
+        if regimes[idx] != regimes[start_idx] or idx == len(dates) - 1:
+            end_dt = dates[idx]
+            fig.add_vrect(
+                x0=dates[start_idx], x1=end_dt,
+                fillcolor=color_map[regimes[start_idx]],
+                layer="below", line_width=0, row=1, col=1
+            )
+            start_idx = idx
+
+    # --- 上圖：週收盤價 & 20週均線 ---
+    fig.add_trace(go.Scatter(
+        x=dates, y=df_price[price_col],
+        name="Weekly Close (週收盤)",
+        line=dict(color="#f8fafc", width=1.8)
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=dates, y=df_price[ma_col],
+        name="20W MA (20週均線)",
+        line=dict(color="#94a3b8", width=1.2, dash="dash")
+    ), row=1, col=1)
+
+    # --- 上圖：實際執行策略標記 ---
+    up_mask = df_events[f"{prefix}_up"]
+    down_mask = df_events[f"{prefix}_down"]
+    harv_mask = df_events[f"{prefix}_harvest"]
+    resc_mask = df_events[f"{prefix}_rescue"]
+
+    fig.add_trace(go.Scatter(
+        x=dates[up_mask], y=df_price.loc[up_mask, price_col],
+        mode="markers", name="提升正二 (+5%)",
+        marker=dict(symbol="triangle-up", size=10, color="#4ade80", line=dict(color="#ffffff", width=0.8))
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=dates[down_mask], y=df_price.loc[down_mask, price_col],
+        mode="markers", name="調降正二 (-5%)",
+        marker=dict(symbol="triangle-down", size=10, color="#f87171", line=dict(color="#ffffff", width=0.8))
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=dates[harv_mask], y=df_price.loc[harv_mask, price_col],
+        mode="markers", name="00865B 收割 (+5%入債)",
+        marker=dict(symbol="diamond", size=9, color="#60a5fa", line=dict(color="#ffffff", width=0.8))
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=dates[resc_mask], y=df_price.loc[resc_mask, price_col],
+        mode="markers", name="00865B 賣債買正二 (-5%轉正二)",
+        marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))
+    ), row=1, col=1)
+
+    # --- 下圖：綜合積分 S 走勢與門檻線 ---
+    fig.add_trace(go.Scatter(
+        x=dates, y=df_price[s_col],
+        name="每週綜合積分 S",
+        line=dict(color="#60a5fa", width=1.6)
+    ), row=2, col=1)
+
+    fig.add_hline(y=params["harvest"], line_dash="dash", line_color="#f43f5e", line_width=1.2, row=2, col=1)
+    fig.add_hline(y=params["delev"],   line_dash="dot",  line_color="#fb923c", line_width=1.0, row=2, col=1)
+    fig.add_hline(y=params["relev"],   line_dash="dot",  line_color="#34d399", line_width=1.0, row=2, col=1)
+    fig.add_hline(y=params["rescue1"], line_dash="dash", line_color="#eab308", line_width=1.1, row=2, col=1)
+    fig.add_hline(y=params["rescue2"], line_dash="dash", line_color="#3b82f6", line_width=1.2, row=2, col=1)
+
+    fig.update_layout(
+        height=680,
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#111827",
+        hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            yanchor="bottom", y=1.05,
+            xanchor="center", x=0.5,
+            bgcolor="rgba(15, 23, 42, 0.8)",
+            bordercolor="rgba(148, 163, 184, 0.2)",
+            borderwidth=1,
+            font=dict(size=11)
+        ),
+        margin=dict(l=50, r=30, t=90, b=40)
+    )
+    fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+    fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+    fig.update_xaxes(gridcolor="rgba(148, 163, 184, 0.08)")
+    return fig
+
+# ==========================================
+# 6. 主程式執行與視覺化呈現
 # ==========================================
 with st.spinner("正在下載最新市場資料並執行回測..."):
     data = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
@@ -332,9 +466,22 @@ summary_df = pd.DataFrame([
 st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
 # --- 圖表分頁 ---
-tab1, tab2, tab3 = st.tabs(["📈 淨值與回撤對比", "🥧 優化策略動態資產配置", "📉 台美綜合積分 S 走勢"])
+tab_tw, tab_us, tab_eq, tab_alloc = st.tabs([
+    "🇹🇼 0050.TW 週股價與執行訊號",
+    "🇺🇸 QQQ 週股價與執行訊號",
+    "📈 淨值與回撤對比",
+    "🥧 優化策略動態資產配置"
+])
 
-with tab1:
+with tab_tw:
+    fig_tw = plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params)
+    st.plotly_chart(fig_tw, use_container_width=True)
+
+with tab_us:
+    fig_us = plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params)
+    st.plotly_chart(fig_us, use_container_width=True)
+
+with tab_eq:
     fig1 = make_subplots(
         rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
         row_heights=[0.68, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)")
@@ -347,10 +494,10 @@ with tab1:
     fig1.add_trace(go.Scatter(x=res_orig.index, y=res_orig["Drawdown"]*100, name="原本策略 MDD", line=dict(color="#f59e0b"), showlegend=False), row=2, col=1)
     fig1.add_trace(go.Scatter(x=res_opt.index,  y=res_opt["Drawdown"]*100,  name="優化策略 MDD", line=dict(color="#10b981", width=2), showlegend=False), row=2, col=1)
 
-    fig1.update_layout(height=620, hovermode="x unified", template="plotly_dark")
+    fig1.update_layout(height=620, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827")
     st.plotly_chart(fig1, use_container_width=True)
 
-with tab2:
+with tab_alloc:
     fig2 = go.Figure()
     alloc_items = [
         ("w_tw_1x", "0050 (台原型)", "#38bdf8"),
@@ -366,21 +513,7 @@ with tab2:
         ))
     fig2.update_layout(
         title="優化策略各部位權重變化 (%)", yaxis_title="佔比 (%)",
-        yaxis=dict(range=[0, 100]), height=480, hovermode="x unified", template="plotly_dark"
+        yaxis=dict(range=[0, 100]), height=480, hovermode="x unified",
+        template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827"
     )
     st.plotly_chart(fig2, use_container_width=True)
-
-with tab3:
-    fig3 = go.Figure()
-    fig3.add_trace(go.Scatter(x=data.index, y=data["tw_S"], name="台股 S 值 (0050)", line=dict(color="#34d399")))
-    fig3.add_trace(go.Scatter(x=data.index, y=data["us_S"], name="美股 S 值 (QQQ)", line=dict(color="#38bdf8")))
-    fig3.add_hline(y=opt_harvest, line_dash="dot", line_color="#ef4444", annotation_text=f"短債收割 (+{opt_harvest})")
-    fig3.add_hline(y=opt_delev,   line_dash="dash", line_color="#f59e0b", annotation_text=f"降槓桿 (+{opt_delev})")
-    fig3.add_hline(y=opt_relev,   line_dash="dash", line_color="#22c55e", annotation_text=f"加槓桿 (+{opt_relev})")
-    fig3.add_hline(y=opt_rescue1, line_dash="dot", line_color="#60a5fa", annotation_text=f"一階抄底 ({opt_rescue1})")
-    fig3.add_hline(y=opt_rescue2, line_dash="dot", line_color="#3b82f6", annotation_text=f"二階抄底 ({opt_rescue2})")
-    fig3.update_layout(
-        title="台股與美股綜合積分 S 歷史走勢", yaxis_title="綜合積分 S",
-        height=480, hovermode="x unified", template="plotly_dark"
-    )
-    st.plotly_chart(fig3, use_container_width=True)
