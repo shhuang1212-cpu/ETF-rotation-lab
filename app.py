@@ -96,17 +96,19 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    # 修正 Bug：加 7 天若跨月，才是真正的「該月最後一週」，避免最後一筆資料誤判
+    # 加 7 天若跨月，才是真正的「該月最後一週」
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (同步紀錄換倉與每月存股買入點)
+# 4. 回測引擎 (0050+00662 / 00685L+00670L / 優化策略)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
-    if mode == "baseline":
+    if mode == "baseline_1x":
         weights = {"tw_1x": 0.50, "tw_2x": 0.0, "us_1x": 0.50, "us_2x": 0.0, "bond": 0.0}
+    elif mode == "baseline_2x":
+        weights = {"tw_1x": 0.0, "tw_2x": 0.50, "us_1x": 0.0, "us_2x": 0.50, "bond": 0.0}
     else:
         weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
 
@@ -144,29 +146,15 @@ def run_backtest(df, mode="optimized", params=None):
 
         # --- 模組 A：每月最後一週存股 ---
         if row["is_month_end"]:
-            if mode == "baseline":
+            if mode == "baseline_1x":
                 buy_asset("tw_1x", 20_000, row["tw_1x"])
                 buy_asset("us_1x", 20_000, row["us_1x"])
                 total_invested += 40_000
 
-            elif mode == "original":
-                bought_stock = False
-                for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
-                                              ("us", "us_1x", "us_2x", row["qqq"])]:
-                    mu, sd = row[f"{prefix}_ma20w"], row[f"{prefix}_sd20w"]
-                    if mu <= p_ref <= mu + sd:
-                        buy_asset(a1, 20_000, row[a1]); total_invested += 20_000; bought_stock = True
-                        ev[f"{prefix}_dca_1x"] = True
-                    elif mu - sd <= p_ref < mu:
-                        buy_asset(a2, 20_000, row[a2]); total_invested += 20_000; bought_stock = True
-                        ev[f"{prefix}_dca_2x"] = True
-                    elif p_ref < mu - sd:
-                        buy_asset(a2, 30_000, row[a2]); total_invested += 30_000; bought_stock = True
-                        ev[f"{prefix}_dca_boost"] = True
-                if not bought_stock:
-                    buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000
-                    ev["tw_dca_bond"] = True
-                    ev["us_dca_bond"] = True
+            elif mode == "baseline_2x":
+                buy_asset("tw_2x", 20_000, row["tw_2x"])
+                buy_asset("us_2x", 20_000, row["us_2x"])
+                total_invested += 40_000
 
             elif mode == "optimized":
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
@@ -189,82 +177,57 @@ def run_backtest(df, mode="optimized", params=None):
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
                         ev[f"{prefix}_dca_2x"] = True
 
-        val = {k: shares[k] * row[k] for k in shares}
-        total_eq = sum(val.values())
+        # --- 模組 B & C：優化策略動態換倉與短債避震 ---
+        if mode == "optimized":
+            val = {k: shares[k] * row[k] for k in shares}
+            total_eq = sum(val.values())
 
-        # --- 模組 B：原型 <-> 正二轉換 ---
-        if mode == "original":
-            for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
-                                          ("us", "us_1x", "us_2x", row["qqq"])]:
-                if prefix == "tw" and row["tw_lock"]:
-                    continue
-                mu, sd = row[f"{prefix}_ma20w"], row[f"{prefix}_sd20w"]
-                step = total_eq * 0.05
-                if p_ref > mu and p_ref > mu + 1.3 * sd:
-                    avail = max(0, val[a2] - total_eq * 0.10)
-                    if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
-                        ev[f"{prefix}_down"] = True
-                elif p_ref < mu + 1.1 * sd:
-                    avail = max(0, val[a1] - total_eq * 0.10)
-                    if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
-                        ev[f"{prefix}_up"] = True
+            # 雙週：原型 <-> 正二轉換
+            if i % 2 == 0:
+                for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
+                                              ("us", "us_1x", "us_2x", row["qqq"])]:
+                    if prefix == "tw" and row["tw_lock"]:
+                        continue
+                    s = row[f"{prefix}_S"]
+                    mu = row[f"{prefix}_ma20w"]
+                    step = total_eq * 0.05
+                    if s >= params["delev"] and p_ref > mu:
+                        avail = max(0, val[a2] - total_eq * 0.10)
+                        if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
+                            ev[f"{prefix}_down"] = True
+                    elif s <= params["relev"]:
+                        avail = max(0, val[a1] - total_eq * 0.10)
+                        if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
+                            ev[f"{prefix}_up"] = True
 
-        elif mode == "optimized" and (i % 2 == 0):
-            for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
-                                          ("us", "us_1x", "us_2x", row["qqq"])]:
-                if prefix == "tw" and row["tw_lock"]:
-                    continue
-                s = row[f"{prefix}_S"]
-                mu = row[f"{prefix}_ma20w"]
-                step = total_eq * 0.05
-                if s >= params["delev"] and p_ref > mu:
-                    avail = max(0, val[a2] - total_eq * 0.10)
-                    if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
-                        ev[f"{prefix}_down"] = True
-                elif s <= params["relev"]:
-                    avail = max(0, val[a1] - total_eq * 0.10)
-                    if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
-                        ev[f"{prefix}_up"] = True
+            # 每週：短債 <-> 正二轉換
+            val = {k: shares[k] * row[k] for k in shares}
+            total_eq = sum(val.values())
+            bond_w = val["bond"] / total_eq
 
-        # --- 模組 C：短債 <-> 正二轉換 ---
-        val = {k: shares[k] * row[k] for k in shares}
-        total_eq = sum(val.values())
-        bond_w = val["bond"] / total_eq
-
-        if mode in ["original", "optimized"]:
-            harvest_th = 2.20 if mode == "original" else params["harvest"]
             for prefix, a2 in [("tw", "tw_2x"), ("us", "us_2x")]:
                 if prefix == "tw" and row["tw_lock"]:
                     continue
-                if row[f"{prefix}_S"] >= harvest_th and bond_w < 0.20:
+                if row[f"{prefix}_S"] >= params["harvest"] and bond_w < 0.20:
                     harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
                     if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
                         ev[f"{prefix}_harvest"] = True
                     val = {k: shares[k] * row[k] for k in shares}
                     bond_w = val["bond"] / sum(val.values())
 
-            if mode == "original":
-                if (row["tw_S"] <= -1.20 or row["us_S"] <= -1.20) and bond_w > 0.05:
-                    deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
-                    if swap_asset("bond", "tw_2x", deploy * 0.5, row["bond"], row["tw_2x"]):
-                        ev["tw_rescue"] = True
-                    if swap_asset("bond", "us_2x", deploy * 0.5, row["bond"], row["us_2x"]):
-                        ev["us_rescue"] = True
+            triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
+            triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
-            elif mode == "optimized":
-                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
-                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
-
-                if triggers_t2 and bond_w > 0.05:
-                    deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
-                    for p, a2 in triggers_t2:
-                        if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
-                            ev[f"{p}_rescue"] = True
-                elif triggers_t1 and bond_w > 0.10:
-                    deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
-                    for p, a2 in triggers_t1:
-                        if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
-                            ev[f"{p}_rescue"] = True
+            if triggers_t2 and bond_w > 0.05:
+                deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
+                for p, a2 in triggers_t2:
+                    if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
+                        ev[f"{p}_rescue"] = True
+            elif triggers_t1 and bond_w > 0.10:
+                deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
+                for p, a2 in triggers_t1:
+                    if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
+                        ev[f"{p}_rescue"] = True
 
         final_val = {k: shares[k] * row[k] for k in shares}
         final_eq = sum(final_val.values())
@@ -325,7 +288,6 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         subplot_titles=(top_title, bot_title)
     )
 
-    # 背景多空區間底色 (vrect)
     regimes = np.where(
         df_price[s_col] >= params["relev"], "bull",
         np.where(df_price[s_col] <= params["rescue1"], "deep_bear", "neutral")
@@ -346,7 +308,6 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             )
             start_idx = idx
 
-    # 上圖：週收盤價 & 20週均線
     fig.add_trace(go.Scatter(
         x=dates, y=df_price[price_col],
         name="Weekly Close (週收盤)",
@@ -359,7 +320,6 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         line=dict(color="#94a3b8", width=1.2, dash="dash")
     ), row=1, col=1)
 
-    # 依據選擇模式繪製對應標記與下圖門檻線
     if view_mode == "周_ETF轉換策略":
         up_mask = df_events[f"{prefix}_up"]
         down_mask = df_events[f"{prefix}_down"]
@@ -390,14 +350,13 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))
         ), row=1, col=1)
 
-        # 下圖 S 值門檻線 (周轉換)
         fig.add_hline(y=params["harvest"], line_dash="dash", line_color="#f43f5e", line_width=1.2, row=2, col=1)
         fig.add_hline(y=params["delev"],   line_dash="dot",  line_color="#fb923c", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["relev"],   line_dash="dot",  line_color="#34d399", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["rescue1"], line_dash="dash", line_color="#eab308", line_width=1.1, row=2, col=1)
         fig.add_hline(y=params["rescue2"], line_dash="dash", line_color="#3b82f6", line_width=1.2, row=2, col=1)
 
-    else:  # 月_存股策略
+    else:
         dca_1x_mask = df_events[f"{prefix}_dca_1x"]
         dca_2x_mask = df_events[f"{prefix}_dca_2x"]
         dca_bond_mask = df_events[f"{prefix}_dca_bond"]
@@ -427,12 +386,10 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             marker=dict(symbol="star", size=14, color="#f97316", line=dict(color="#ffffff", width=0.8))
         ), row=1, col=1)
 
-        # 下圖 S 值門檻線 (月存股)
         fig.add_hline(y=params["dca_bond"],  line_dash="dash", line_color="#93c5fd", line_width=1.2, row=2, col=1)
         fig.add_hline(y=params["dca_1x"],    line_dash="dot",  line_color="#cbd5e1", line_width=1.1, row=2, col=1)
         fig.add_hline(y=params["dca_boost"], line_dash="dash", line_color="#f97316", line_width=1.3, row=2, col=1)
 
-    # 下圖：綜合積分 S 走勢
     fig.add_trace(go.Scatter(
         x=dates, y=df_price[s_col],
         name="每週綜合積分 S",
@@ -477,9 +434,9 @@ opt_params = {
     "dca_bond": dca_bond_th, "dca_1x": dca_1x_th, "dca_boost": dca_boost_th
 }
 
-res_base, tc_base = run_backtest(data, "baseline")
-res_orig, tc_orig = run_backtest(data, "original")
-res_opt,  tc_opt  = run_backtest(data, "optimized", opt_params)
+res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
+res_2x,  tc_2x  = run_backtest(data, "baseline_2x")
+res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
 
 # --- 最新訊號看板 ---
 latest = data.iloc[-1]
@@ -511,9 +468,9 @@ with c2:
 # --- 績效總表 ---
 st.subheader("📊 三組策略回測績效比較")
 summary_df = pd.DataFrame([
-    calc_metrics(res_base, tc_base, "對照組 (純 0050+00662)"),
-    calc_metrics(res_orig, tc_orig, "原本策略 (週換倉)"),
-    calc_metrics(res_opt,  tc_opt,  "優化策略 (雙週+專屬救援)")
+    calc_metrics(res_1x,  tc_1x,  "0050+00662"),
+    calc_metrics(res_2x,  tc_2x,  "00685L + 00670L"),
+    calc_metrics(res_opt, tc_opt, "優化策略")
 ])
 st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
@@ -559,14 +516,14 @@ with tab_perf:
 
     # 第 1 層：總資產淨值曲線
     fig_comb.add_trace(go.Scatter(
-        x=res_base.index, y=res_base["Equity"]/1e4,
-        name="對照組 (純原型)", legendgroup="perf", legendgrouptitle_text="績效對比",
+        x=res_1x.index, y=res_1x["Equity"]/1e4,
+        name="0050+00662", legendgroup="perf", legendgrouptitle_text="績效對比",
         line=dict(dash="dash", color="#94a3b8")
     ), row=1, col=1)
 
     fig_comb.add_trace(go.Scatter(
-        x=res_orig.index, y=res_orig["Equity"]/1e4,
-        name="原本策略", legendgroup="perf",
+        x=res_2x.index, y=res_2x["Equity"]/1e4,
+        name="00685L + 00670L", legendgroup="perf",
         line=dict(color="#f59e0b")
     ), row=1, col=1)
 
@@ -578,14 +535,14 @@ with tab_perf:
 
     # 第 2 層：歷史回撤幅度 MDD
     fig_comb.add_trace(go.Scatter(
-        x=res_base.index, y=res_base["Drawdown"]*100,
-        name="對照組 MDD", legendgroup="perf", showlegend=False,
+        x=res_1x.index, y=res_1x["Drawdown"]*100,
+        name="0050+00662 MDD", legendgroup="perf", showlegend=False,
         line=dict(dash="dash", color="#94a3b8")
     ), row=2, col=1)
 
     fig_comb.add_trace(go.Scatter(
-        x=res_orig.index, y=res_orig["Drawdown"]*100,
-        name="原本策略 MDD", legendgroup="perf", showlegend=False,
+        x=res_2x.index, y=res_2x["Drawdown"]*100,
+        name="00685L + 00670L MDD", legendgroup="perf", showlegend=False,
         line=dict(color="#f59e0b")
     ), row=2, col=1)
 
