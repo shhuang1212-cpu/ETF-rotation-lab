@@ -20,8 +20,12 @@ CONFIG_FILE = "finance_config.json"
 DEFAULT_FIN_CONFIG = {
     "salary_monthly": 12.0,        # 每月薪資(含獎金月攤, 萬元)
     "rent_monthly": 3.5,           # 每月房屋租金淨收入(萬元)
-    "div_yield_pct": 2.2,          # 投資組合預估年化配息率(%)
+    "div_0050_pct": 3.2,           # 0050 預估年化配息率(%) (半年配，單筆>=2萬扣2.11%健保)
+    "div_bond_pct": 4.5,           # 00865B 預估年化配息率(%) (海外所得免扣健保)
     "living_expense": 5.5,         # 每月固定生活費(萬元)
+    "fire_multiple": 25,           # 財富自由目標倍率 (25倍 = 4%提領法則)
+    "rate_hike_pct": 1.0,          # 壓力測試：房貸與質押升息幅度(%)
+    "fx_drop_pct": 5.0,            # 壓力測試：股災時台幣升值造成美短債匯損(%)
     "house_value": 1800.0,         # 房屋目前估值(萬元)
     "mortgage_bal": 900.0,         # 房貸剩餘本金(萬元)
     "mortgage_rate": 2.25,         # 房貸年利率(%)
@@ -38,7 +42,7 @@ DEFAULT_FIN_CONFIG = {
     "cash_reserve": 60.0           # 手頭現金緊急預備金(萬元)
 }
 
-INT_FIELDS = {"mortgage_years", "personal_loan_months"}
+INT_FIELDS = {"mortgage_years", "personal_loan_months", "fire_multiple"}
 BOOL_FIELDS = {"mortgage_grace"}
 
 def load_finance_config():
@@ -62,7 +66,7 @@ def save_finance_config(cfg):
         return False
 
 def apply_config_to_state(cfg):
-    """將設定字典安全轉型並寫入 session_state，讓側邊欄輸入框同步更新"""
+    """將設定字典安全轉型並寫入 session_state（完全相容舊版設定檔）"""
     for k, default_val in DEFAULT_FIN_CONFIG.items():
         raw_val = cfg.get(k, default_val)
         try:
@@ -76,7 +80,6 @@ def apply_config_to_state(cfg):
             val = default_val
         st.session_state[f"fin_{k}"] = val
 
-# 首次啟動時初始化 session_state
 if "fin_initialized" not in st.session_state:
     apply_config_to_state(load_finance_config())
     st.session_state["fin_initialized"] = True
@@ -94,7 +97,7 @@ def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=Fals
     return principal_wan * (r * (1 + r) ** total_months) / ((1 + r) ** total_months - 1)
 
 st.title("📈 動態存股與個人金流活用儀表板（十年回測版）")
-st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜整合 ETF 動態輪動、不動底倉質押與個人負債金流")
+st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜整合 ETF 動態輪動、真實配息校正、升息匯損壓力測試與 FIRE 路線圖")
 
 TICKERS = {
     "tw_1x":   "0050.TW",
@@ -115,7 +118,6 @@ with st.sidebar:
     st.header("⚙️ 設定與輸入")
 
     with st.expander("🏦 個人金流與負債設定 (分頁5)", expanded=True):
-        # --- 上傳設定檔還原 ---
         uploaded_cfg = st.file_uploader(
             "⬆️ 上傳設定檔還原 (.json)",
             type=["json"],
@@ -137,12 +139,19 @@ with st.sidebar:
                     st.error(f"讀取設定檔失敗：{e}")
 
         st.divider()
-        st.markdown("**薪資與租金收入**")
+        st.markdown("**薪資、租金與真實配息**")
         salary_m = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, step=0.5, key="fin_salary_monthly")
         rent_m = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, step=0.5, key="fin_rent_monthly")
-        div_yield = st.slider("投資組合年化配息率 (%)", 0.0, 8.0, step=0.1, key="fin_div_yield_pct")
+        div_0050_pct = st.slider("0050 年化配息率 (%)（單筆≥2萬扣健保）", 0.0, 8.0, step=0.1, key="fin_div_0050_pct")
+        div_bond_pct = st.slider("00865B 年化配息率 (%)（海外免健保）", 0.0, 8.0, step=0.1, key="fin_div_bond_pct")
         living_m = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, step=0.5, key="fin_living_expense")
         cash_res = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, step=10.0, key="fin_cash_reserve")
+
+        st.markdown("**FIRE 目標與壓力測試設定**")
+        fire_multiple = st.slider("財富自由目標倍率（年支出倍數）", 15, 35, step=1, key="fin_fire_multiple",
+                                  help="25 倍對應經典 4% 提領法則；30 倍對應更保守的 3.3% 提領法則。")
+        rate_hike_pct = st.slider("壓力測試：房貸與質押升息 (+%)", 0.0, 3.0, step=0.25, key="fin_rate_hike_pct")
+        fx_drop_pct = st.slider("壓力測試：股災短債匯損 (-%)", 0.0, 15.0, step=1.0, key="fin_fx_drop_pct")
 
         st.markdown("**房貸與信貸參數**")
         house_val = st.number_input("房屋目前估值 (萬)", 0.0, 20000.0, step=50.0, key="fin_house_value")
@@ -162,10 +171,11 @@ with st.sidebar:
         policy_used = st.number_input("保單目前已借 (萬)", 0.0, 2000.0, step=10.0, key="fin_policy_used")
         policy_rate = st.number_input("保單貸款年利率 (%)", 1.0, 10.0, step=0.1, key="fin_policy_rate")
 
-        # 彙整當前設定供下載與存檔
         current_cfg = {
-            "salary_monthly": salary_m, "rent_monthly": rent_m, "div_yield_pct": div_yield,
+            "salary_monthly": salary_m, "rent_monthly": rent_m,
+            "div_0050_pct": div_0050_pct, "div_bond_pct": div_bond_pct,
             "living_expense": living_m, "cash_reserve": cash_res,
+            "fire_multiple": fire_multiple, "rate_hike_pct": rate_hike_pct, "fx_drop_pct": fx_drop_pct,
             "house_value": house_val, "mortgage_bal": mort_bal, "mortgage_rate": mort_rate,
             "mortgage_years": mort_yrs, "mortgage_grace": mort_grace,
             "personal_loan_bal": pl_bal, "personal_loan_rate": pl_rate, "personal_loan_months": pl_months,
@@ -175,7 +185,6 @@ with st.sidebar:
         cfg_json_str = json.dumps(current_cfg, ensure_ascii=False, indent=2)
 
         st.divider()
-        # --- 下載設定檔 (推薦雲端使用) + 本機儲存 ---
         st.download_button(
             label="⬇️ 下載設定檔 (.json)",
             data=cfg_json_str,
@@ -684,6 +693,8 @@ with tab_perf:
 
 with tab_val:
     st.subheader("💰 優化策略實際金額配置與底倉質押評估")
+    st.caption("💡 實務隔離建議：開立「質押不動倉帳戶（只進不出，鎖定固定張數）」與「動態輪動帳戶（執行雙週換倉）」，避免換倉誤賣已質押庫存。")
+
     ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.5, 1.5])
     with ctrl1:
         bar_freq = st.radio("柱狀圖顯示週期：", ["月底", "季底", "每週"], horizontal=True, key="bar_freq_radio")
@@ -735,24 +746,35 @@ with tab_val:
     st.plotly_chart(fig_pledge, use_container_width=True)
 
     st.divider()
-    st.subheader("🛡️ 底倉質押維持率壓力測試表（依最新一期底倉試算）")
-    stress_scenarios = [("目前水位 (0%)", 0.00), ("中度修正 (-20%)", 0.20), ("熊市大跌 (-30%)", 0.30), ("極端股災 (-40%)", 0.40), ("金融海嘯 (-50%)", 0.50)]
+    st.subheader("🛡️ 底倉質押維持率壓力測試表（含美元匯損風險）")
+    st.caption(f"假設：原型 ETF 依股市跌幅下跌、美短債 (00865B) 於大跌 ≥30% 時納入 -{fx_drop_pct:.0f}% 匯率波動（-20% 修正時計半）、正二以 2 倍跌幅計算。追繳線為 130%。")
+    stress_scenarios = [
+        ("目前水位 (0%)", 0.00, 0.00),
+        ("中度修正 (-20%)", 0.20, fx_drop_pct / 200.0),
+        ("熊市大跌 (-30%)", 0.30, fx_drop_pct / 100.0),
+        ("極端股災 (-40%)", 0.40, fx_drop_pct / 100.0),
+        ("金融海嘯 (-50%)", 0.50, fx_drop_pct / 100.0),
+    ]
     loan_safe, loan_max = last_bar["safe_loan"], last_bar["max_loan_60"]
     def get_risk_badge(ratio):
         return "🔴 觸及追繳 (<130%)" if ratio < 130 else ("🟡 警戒區 (130%~160%)" if ratio < 160 else "🟢 安全 (≥160%)")
 
     stress_rows = []
-    for label, drop in stress_scenarios:
+    for label, drop, fx_d in stress_scenarios:
         eq_1x_val = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drop)
-        bond_val = last_bar["base_bond"]
+        bond_val = last_bar["base_bond"] * (1 - fx_d)
         eq_2x_val = (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drop) if include_2x_base else 0.0
         stressed_col = eq_1x_val + bond_val + eq_2x_val
         mr_safe = (stressed_col / loan_safe) * 100 if loan_safe > 0 else 0
         mr_max = (stressed_col / loan_max) * 100 if loan_max > 0 else 0
         stress_rows.append({
-            "壓力情境": label, "擔保品剩餘市值 (萬)": round(stressed_col/1e4, 1),
-            f"安全借款 {safe_ltv}% 維持率 (%)": round(mr_safe, 1), f"安全借款 {safe_ltv}% 狀態": get_risk_badge(mr_safe),
-            "借滿 60% 維持率 (%)": round(mr_max, 1), "借滿 60% 狀態": get_risk_badge(mr_max),
+            "壓力情境": label,
+            "短債匯損假設": f"-{fx_d*100:.1f}%",
+            "擔保品剩餘市值 (萬)": round(stressed_col/1e4, 1),
+            f"安全借款 {safe_ltv}% 維持率 (%)": round(mr_safe, 1),
+            f"安全借款 {safe_ltv}% 狀態": get_risk_badge(mr_safe),
+            "借滿 60% 維持率 (%)": round(mr_max, 1),
+            "借滿 60% 狀態": get_risk_badge(mr_max),
             "安全借款補繳缺口 (萬)": round(max(0.0, loan_safe * 1.30 - stressed_col)/1e4, 1),
         })
     st.dataframe(pd.DataFrame(stress_rows), use_container_width=True, hide_index=True)
@@ -763,8 +785,20 @@ with tab_val:
 with tab_hub:
     last_opt = res_opt.iloc[-1]
     port_val_wan = last_opt["Equity"] / 1e4
-    div_m = port_val_wan * (div_yield / 100.0) / 12.0
 
+    # --- 1. 校正真實現金股息（僅計 0050 與 00865B，扣除二代健保 2.11%）---
+    val_0050_wan = last_opt["v_tw_1x"] / 1e4
+    val_bond_wan = last_opt["v_bond"] / 1e4
+
+    gross_0050_yr = val_0050_wan * (div_0050_pct / 100.0)
+    per_payout_0050 = gross_0050_yr / 2.0  # 0050 為半年配
+    nhi_fee_yr = gross_0050_yr * 0.0211 if per_payout_0050 >= 2.0 else 0.0
+    net_0050_yr = gross_0050_yr - nhi_fee_yr
+
+    net_bond_yr = val_bond_wan * (div_bond_pct / 100.0)  # 海外所得免扣二代健保
+    div_m = (net_0050_yr + net_bond_yr) / 12.0
+
+    # --- 2. 計算月繳負債與收支指標 ---
     mort_pmt = calc_pmt_wan(mort_bal, mort_rate, mort_yrs * 12, grace_period=mort_grace)
     pl_pmt = calc_pmt_wan(pl_bal, pl_rate, pl_months, grace_period=False)
     pledge_int_m = pledge_used * (pledge_rate / 100.0) / 12.0
@@ -778,6 +812,7 @@ with tab_hub:
     dti_pct = (total_debt_pmt_m / total_income_m * 100.0) if total_income_m > 0 else 0.0
     passive_cov_pct = ((rent_m + div_m) / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
 
+    # --- 3. 計算真實總槓桿倍數與淨值 ---
     invest_exposure_wan = (
         (last_opt["v_tw_1x"] + last_opt["v_us_1x"] + last_opt["v_bond"]) * 1.0
         + (last_opt["v_tw_2x"] + last_opt["v_us_2x"]) * 2.0
@@ -787,13 +822,46 @@ with tab_hub:
     net_worth_wan = total_assets_wan - total_debt_wan
     real_leverage = (invest_exposure_wan + house_val) / net_worth_wan if net_worth_wan > 0 else 9.99
 
+    # --- 4. 計算各融資工具「剩餘可動用安全額度」 ---
     avail_mort_refi = max(0.0, house_val * 0.70 - mort_bal)
     pledge_base_wan = last_bar["pledge_base_total"] / 1e4
     avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - pledge_used)
     avail_policy = max(0.0, policy_lim - policy_used)
     avail_pl = max(0.0, salary_m * 22.0 - pl_bal)
 
-    # --- 頂部 4 張核心健康 KPI 卡片 ---
+    # --- 5. 財富自由（FIRE）進度與三階段判定 ---
+    fire_target_wan = living_m * 12.0 * fire_multiple
+    fire_pct = (net_worth_wan / fire_target_wan * 100.0) if fire_target_wan > 0 else 0.0
+
+    if fire_pct < 50.0:
+        fire_stage = "第一階段：高速累積期"
+        target_lev_range = (1.5, 2.0)
+        stage_guide = "維持現行 40% 台 / 40% 美 / 20% 短債輪動，善用低利房貸與安全底倉質押（≤40%），優先清償高息信貸。"
+    elif fire_pct < 100.0:
+        fire_stage = "第二階段：穩健過渡期"
+        target_lev_range = (1.2, 1.5)
+        stage_guide = "停止新增質押與信貸；趁高檔收割逐步將質押成數降至 20% 以下，並將短債緩衝池拉高至 25%~30%。"
+    else:
+        fire_stage = "第三階段：財富自由期 🎉"
+        target_lev_range = (1.0, 1.1)
+        stage_guide = "已達標！建議將質押與信貸歸零、退出正二輪動，轉為原型 ETF + 短債以 4% 動態提領，消除報酬順序風險。"
+
+    # --- 頂部：財富自由進度條 ---
+    st.subheader("🎯 財富自由（FIRE）進度與槓桿階段判定")
+    f_col1, f_col2 = st.columns([2.2, 1.0])
+    with f_col1:
+        st.progress(min(1.0, max(0.0, fire_pct / 100.0)),
+                    text=f"{fire_stage}｜達成率 {fire_pct:.1f}%（目前淨資產 {net_worth_wan:,.0f} 萬 / 目標 {fire_target_wan:,.0f} 萬）")
+        st.caption(f"📌 階段策略建議：{stage_guide}")
+    with f_col2:
+        if real_leverage > target_lev_range[1]:
+            st.warning(f"⚠️ 目前真實槓桿 **{real_leverage:.2f}x** 高於本階段建議上限（{target_lev_range[1]:.1f}x），建議逢高收割降槓桿。")
+        else:
+            st.success(f"✅ 目前真實槓桿 **{real_leverage:.2f}x** 符合本階段建議區間（{target_lev_range[0]:.1f}x ~ {target_lev_range[1]:.1f}x）。")
+
+    st.divider()
+
+    # --- 4 張核心健康 KPI 卡片 ---
     st.subheader("🏦 個人金流與資金活用中樞")
     h1, h2, h3, h4 = st.columns(4)
 
@@ -807,8 +875,10 @@ with tab_hub:
         lev_badge = "🟢 穩健" if real_leverage < 1.8 else ("🟡 積極" if real_leverage <= 2.4 else "🔴 高槓桿警戒")
         st.metric("整體真實槓桿倍數", f"{real_leverage:.2f}x", f"{lev_badge}｜淨值 {net_worth_wan:,.0f} 萬", delta_color="off")
     with h4:
-        st.metric("被動收入覆蓋率", f"{passive_cov_pct:.1f}%", f"租金+股息 {rent_m + div_m:,.2f} 萬/月")
+        nhi_note = f"已扣健保 {nhi_fee_yr:.2f}萬/年" if nhi_fee_yr > 0 else "免扣二代健保"
+        st.metric("被動收入覆蓋率 (真實配息)", f"{passive_cov_pct:.1f}%", f"租金+實領息 {rent_m + div_m:,.2f} 萬/月｜{nhi_note}")
 
+    st.caption(f"🔎 真實配息明細：僅計 0050（實領 {net_0050_yr/12:.2f} 萬/月）與 00865B（實領 {net_bond_yr/12:.2f} 萬/月）；00662、00670L、00685L 為不配息累積型 ETF（0 元）。")
     st.divider()
 
     # --- 中段雙圖表：每月現金流向桑基圖 + 資金成本階梯 ---
@@ -816,7 +886,7 @@ with tab_hub:
 
     with col_left:
         labels = [
-            "薪資收入", "房屋租金", "ETF 預估股息",
+            "薪資收入", "房屋租金", "實領 ETF 股息",
             "每月總收入",
             "固定生活費", "房貸月繳", "信貸月繳",
             "質押與保單息", "存股餘裕"
@@ -844,19 +914,14 @@ with tab_hub:
         add_link(3, 8, max(0.0, free_cf_m), "rgba(234, 179, 8, 0.55)")
 
         fig_sankey = go.Figure(data=[go.Sankey(
-            node=dict(
-                pad=18, thickness=18,
-                line=dict(color="#1e293b", width=0.5),
-                label=labels, color=node_colors
-            ),
+            node=dict(pad=18, thickness=18, line=dict(color="#1e293b", width=0.5), label=labels, color=node_colors),
             link=dict(source=src, target=tgt, value=vals, color=l_colors)
         )])
         fig_sankey.update_layout(
             title="每月現金流向圖（單位：萬元 TWD）",
             height=400, template="plotly_dark",
             paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-            font=dict(size=12, color="#f8fafc"),
-            margin=dict(l=15, r=15, t=50, b=20)
+            font=dict(size=12, color="#f8fafc"), margin=dict(l=15, r=15, t=50, b=20)
         )
         st.plotly_chart(fig_sankey, use_container_width=True)
 
@@ -870,9 +935,7 @@ with tab_hub:
 
         fig_ladder = go.Figure()
         fig_ladder.add_trace(go.Bar(
-            y=ladder_df["工具"],
-            x=ladder_df["可用額度(萬)"],
-            orientation="h",
+            y=ladder_df["工具"], x=ladder_df["可用額度(萬)"], orientation="h",
             marker_color=ladder_df["顏色"],
             text=[f"{v:,.0f} 萬 (利率 {r:.2f}%)" for v, r in zip(ladder_df["可用額度(萬)"], ladder_df["利率(%)"])],
             textposition="auto"
@@ -881,47 +944,54 @@ with tab_hub:
             title="資金成本階梯與可動用備用額度（由低息至高息排序）",
             xaxis_title="剩餘可動用額度 (萬元 TWD)",
             height=400, template="plotly_dark",
-            paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-            margin=dict(l=15, r=25, t=50, b=40)
+            paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=25, t=50, b=40)
         )
         fig_ladder.update_xaxes(gridcolor="rgba(148, 163, 184, 0.12)")
         st.plotly_chart(fig_ladder, use_container_width=True)
 
-    # --- 底部：資金活用診斷與股災 -40% 存活壓力測試 ---
+    # --- 底部：資金活用診斷與「股災 -40% + 升息 + 短債匯損」三重壓力測試 ---
     st.divider()
-    st.subheader("🧭 資金活用診斷與股災壓力測試")
+    st.subheader(f"🧭 資金活用診斷與三重壓力測試（股災 -40% ＋ 升息 +{rate_hike_pct:.2f}% ＋ 短債匯損 -{fx_drop_pct:.0f}%）")
 
-    diag_l, diag_r = st.columns([1.0, 1.35])
+    diag_l, diag_r = st.columns([1.05, 1.3])
 
     eq1x_base = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) / 1e4
     bond_base = last_bar["base_bond"] / 1e4
     eq2x_base = (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) / 1e4 if include_2x_base else 0.0
-    crash40_col = eq1x_base * 0.60 + bond_base + eq2x_base * 0.20
+    crash40_col = eq1x_base * 0.60 + bond_base * (1 - fx_drop_pct / 100.0) + eq2x_base * 0.20
     crash40_mr = (crash40_col / pledge_used * 100.0) if pledge_used > 0 else 999.0
 
-    stressed_monthly_need = max(0.0, (living_m + total_debt_pmt_m) - (salary_m + rent_m * 0.7 + div_m * 0.5))
-    liquid_buffer_wan = cash_res + (last_opt["v_bond"] / 1e4)
+    # 計算升息 +rate_hike_pct 後的月付金與 DTI
+    stressed_mort_pmt = calc_pmt_wan(mort_bal, mort_rate + rate_hike_pct, mort_yrs * 12, grace_period=mort_grace)
+    stressed_pledge_int = pledge_used * ((pledge_rate + rate_hike_pct) / 100.0) / 12.0
+    stressed_debt_pmt = stressed_mort_pmt + pl_pmt + stressed_pledge_int + policy_int_m
+    stressed_dti = (stressed_debt_pmt / total_income_m * 100.0) if total_income_m > 0 else 0.0
+    extra_pmt_hike = stressed_debt_pmt - total_debt_pmt_m
+
+    # 三重壓力下的 6 個月現金流防禦（假設租金短少 30%、股息減半、升息生效、短債匯損）
+    stressed_monthly_need = max(0.0, (living_m + stressed_debt_pmt) - (salary_m + rent_m * 0.7 + div_m * 0.5))
+    liquid_buffer_wan = cash_res + (last_opt["v_bond"] / 1e4) * (1 - fx_drop_pct / 100.0)
     months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
 
     with diag_l:
-        st.markdown("#### 🩺 財務健康診查燈號")
+        st.markdown("#### 🩺 三重壓力健檢燈號")
         b1, b2 = st.columns(2)
-        if dti_pct < 40:
-            b1.success(f"🟢 負債比健康\n\nDTI = {dti_pct:.1f}%")
+        if stressed_dti < 45:
+            b1.success(f"🟢 升息後 DTI 安全\n\n{stressed_dti:.1f}%（月增 +{extra_pmt_hike:.2f}萬）")
         else:
-            b1.warning(f"🟡 負債比偏高\n\nDTI = {dti_pct:.1f}%")
+            b1.warning(f"🟡 升息後 DTI 偏高\n\n{stressed_dti:.1f}%（月增 +{extra_pmt_hike:.2f}萬）")
 
         if crash40_mr >= 130:
             mr_txt = "無質押負債" if pledge_used == 0 else f"維持率 {crash40_mr:.0f}%"
-            b2.success(f"🟢 股災 -40% 過關\n\n{mr_txt}")
+            b2.success(f"🟢 股災+匯損過關\n\n{mr_txt}")
         else:
-            b2.error(f"🔴 股災 -40% 追繳\n\n維持率 {crash40_mr:.0f}%")
+            b2.error(f"🔴 股災+匯損追繳\n\n維持率 {crash40_mr:.0f}%")
 
         b3, b4 = st.columns(2)
-        if real_leverage <= 2.2:
-            b3.success(f"🟢 真實槓桿可控\n\n{real_leverage:.2f}x")
+        if real_leverage <= target_lev_range[1]:
+            b3.success(f"🟢 真實槓桿合規\n\n{real_leverage:.2f}x（目標≤{target_lev_range[1]:.1f}x）")
         else:
-            b3.warning(f"🟡 槓桿積極警戒\n\n{real_leverage:.2f}x")
+            b3.warning(f"🟡 槓桿高於階段目標\n\n{real_leverage:.2f}x（目標≤{target_lev_range[1]:.1f}x）")
 
         if months_survived >= 6:
             surv_txt = "現金流自給自足" if stressed_monthly_need == 0 else f"可撐 {months_survived:.1f} 個月"
@@ -952,31 +1022,36 @@ with tab_hub:
         max_s = max(latest["tw_S"], latest["us_S"])
         min_s = min(latest["tw_S"], latest["us_S"])
 
-        if max_s >= opt_delev:
+        if fire_pct >= 100.0:
+            suggestions.append(
+                f"**【FIRE 退場啟動】** 淨資產已達成 {fire_pct:.1f}% 目標！建議趁市場反彈陸續解除正二與質押部位，"
+                f"鎖定終身自由現金流，避免退休前夕遭遇報酬順序風險。"
+            )
+        elif max_s >= opt_delev:
             suggestions.append(
                 f"**【高檔養額度】** 目前市場位於相對高檔（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
                 f"建議**不新增借款**，優先將多餘現金流或正二收割資金用於降低高息債務或累積 `00865B` 短債。"
             )
         elif min_s <= opt_rescue1:
-            if dti_pct < 40 and crash40_mr >= 140 and avail_pledge_safe >= 20:
+            if stressed_dti < 45 and crash40_mr >= 140 and avail_pledge_safe >= 20:
                 suggestions.append(
                     f"**【低檔啟動備用子彈】** 市場觸及低檔救援區（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
-                    f"且目前 DTI 與壓力測試皆安全；若短債池已打完，可評估分批動用底倉安全質押額度（剩餘可用 **{avail_pledge_safe:,.0f} 萬**）。"
+                    f"且三重壓力測試皆過關；若短債池已打完，可評估分批動用底倉安全質押額度（剩餘可用 **{avail_pledge_safe:,.0f} 萬**）。"
                 )
             else:
                 suggestions.append(
-                    "**【低檔風控優先】** 雖已進入低檔區，但目前負債比或質押維持率緩衝空間偏緊，建議僅動用 `00865B` 短債與月薪餘裕抄底，暫勿擴大融資。"
+                    "**【低檔風控優先】** 雖已進入低檔區，但升息後負債比或質押維持率緩衝偏緊，建議僅動用 `00865B` 短債與月薪餘裕抄底，暫勿擴大融資。"
                 )
         else:
             suggestions.append(
-                f"**【常態複利運轉】** 目前市場處於常態緩衝區（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
+                f"**【常態複利運轉】** 目前處於常態緩衝區（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
                 f"維持每月自由現金流（**{free_cf_m:,.2f} 萬**）紀律存股，保留總計 **{avail_mort_refi + avail_pledge_safe + avail_policy:,.0f} 萬** 備用融資額度待股災運用。"
             )
 
         if pledge_used > 0 and crash40_mr < 140:
             need_backup = max(0.0, pledge_used * 1.40 - crash40_col)
             suggestions.append(
-                f"**【維持率防線提醒】** 若遇 -40% 股災，現有質押維持率將降至 {crash40_mr:.0f}%；"
+                f"**【維持率防線提醒】** 若遇 -40% 股災併發 -{fx_drop_pct:.0f}% 匯損，現有質押維持率將降至 {crash40_mr:.0f}%；"
                 f"建議預留至少 **{need_backup:,.0f} 萬** 保單貸款額度（目前可用 {avail_policy:,.0f} 萬）或現金作為緊急補保證金備胎。"
             )
 
@@ -1069,62 +1144,17 @@ with tab_hub:
             )
 
             compare_df = pd.DataFrame([
-                {
-                    "評估項目": "信貸餘額 (萬)",
-                    "置換前 (現況)": f"{pl_bal:,.1f}",
-                    "置換後 (模擬)": f"{rem_pl_bal:,.1f}",
-                    "差異 / 優化效益": f"{-swap_amt:+,.1f} 萬"
-                },
-                {
-                    "評估項目": "信貸月付金 (萬/月)",
-                    "置換前 (現況)": f"{pl_pmt:,.2f}",
-                    "置換後 (模擬)": f"{rem_pl_pmt:,.2f}",
-                    "差異 / 優化效益": f"{rem_pl_pmt - pl_pmt:+,.2f} 萬"
-                },
-                {
-                    "評估項目": f"新增 {swap_tool[:6]} 月付金 (萬/月)",
-                    "置換前 (現況)": "0.00",
-                    "置換後 (模擬)": f"{added_pmt:,.2f}",
-                    "差異 / 優化效益": f"+{added_pmt:,.2f} 萬 (利率 {tool_rate:.2f}%)"
-                },
-                {
-                    "評估項目": "總月繳負債合計 (萬/月)",
-                    "置換前 (現況)": f"{total_debt_pmt_m:,.2f}",
-                    "置換後 (模擬)": f"{after_total_debt_pmt:,.2f}",
-                    "差異 / 優化效益": f"{after_total_debt_pmt - total_debt_pmt_m:+,.2f} 萬"
-                },
-                {
-                    "評估項目": "每月自由現金流 / 存股餘裕 (萬/月)",
-                    "置換前 (現況)": f"{free_cf_m:,.2f}",
-                    "置換後 (模擬)": f"{after_free_cf:,.2f}",
-                    "差異 / 優化效益": f"{monthly_cf_released:+,.2f} 萬"
-                },
-                {
-                    "評估項目": "負債收支比 DTI (%)",
-                    "置換前 (現況)": f"{dti_pct:.1f}%",
-                    "置換後 (模擬)": f"{after_dti:.1f}%",
-                    "差異 / 優化效益": f"{after_dti - dti_pct:+.1f}%"
-                },
-                {
-                    "評估項目": "該筆債務首年利息支出 (萬/年)",
-                    "置換前 (現況)": f"{swap_amt * pl_rate / 100:,.2f}",
-                    "置換後 (模擬)": f"{swap_amt * tool_rate / 100:,.2f}",
-                    "差異 / 優化效益": f"省息 {annual_int_saved:,.2f} 萬/年"
-                },
-                {
-                    "評估項目": "極端股災 -40% 質押維持率",
-                    "置換前 (現況)": mr_before_str,
-                    "置換後 (模擬)": mr_after_str,
-                    "差異 / 優化效益": mr_diff_str
-                },
-                {
-                    "評估項目": f"釋放現金流定期定額 {sim_years} 年終值 (年化 {exp_ann_ret:.1f}%)",
-                    "置換前 (現況)": "0.0 萬",
-                    "置換後 (模擬)": f"{fv_reinvest:,.1f} 萬",
-                    "差異 / 優化效益": f"淨利差 {net_spread_pct:+.2f}%｜純獲利 +{reinvest_profit:,.1f} 萬"
-                },
+                {"評估項目": "信貸餘額 (萬)", "置換前 (現況)": f"{pl_bal:,.1f}", "置換後 (模擬)": f"{rem_pl_bal:,.1f}", "差異 / 優化效益": f"{-swap_amt:+,.1f} 萬"},
+                {"評估項目": "信貸月付金 (萬/月)", "置換前 (現況)": f"{pl_pmt:,.2f}", "置換後 (模擬)": f"{rem_pl_pmt:,.2f}", "差異 / 優化效益": f"{rem_pl_pmt - pl_pmt:+,.2f} 萬"},
+                {"評估項目": f"新增 {swap_tool[:6]} 月付金 (萬/月)", "置換前 (現況)": "0.00", "置換後 (模擬)": f"{added_pmt:,.2f}", "差異 / 優化效益": f"+{added_pmt:,.2f} 萬 (利率 {tool_rate:.2f}%)"},
+                {"評估項目": "總月繳負債合計 (萬/月)", "置換前 (現況)": f"{total_debt_pmt_m:,.2f}", "置換後 (模擬)": f"{after_total_debt_pmt:,.2f}", "差異 / 優化效益": f"{after_total_debt_pmt - total_debt_pmt_m:+,.2f} 萬"},
+                {"評估項目": "每月自由現金流 / 存股餘裕 (萬/月)", "置換前 (現況)": f"{free_cf_m:,.2f}", "置換後 (模擬)": f"{after_free_cf:,.2f}", "差異 / 優化效益": f"{monthly_cf_released:+,.2f} 萬"},
+                {"評估項目": "負債收支比 DTI (%)", "置換前 (現況)": f"{dti_pct:.1f}%", "置換後 (模擬)": f"{after_dti:.1f}%", "差異 / 優化效益": f"{after_dti - dti_pct:+.1f}%"},
+                {"評估項目": "該筆債務首年利息支出 (萬/年)", "置換前 (現況)": f"{swap_amt * pl_rate / 100:,.2f}", "置換後 (模擬)": f"{swap_amt * tool_rate / 100:,.2f}", "差異 / 優化效益": f"省息 {annual_int_saved:,.2f} 萬/年"},
+                {"評估項目": f"股災 -40% + 匯損 -{fx_drop_pct:.0f}% 質押維持率", "置換前 (現況)": mr_before_str, "置換後 (模擬)": mr_after_str, "差異 / 優化效益": mr_diff_str},
+                {"評估項目": f"釋放現金流定期定額 {sim_years} 年終值 (年化 {exp_ann_ret:.1f}%)", "置換前 (現況)": "0.0 萬", "置換後 (模擬)": f"{fv_reinvest:,.1f} 萬", "差異 / 優化效益": f"淨利差 {net_spread_pct:+.2f}%｜純獲利 +{reinvest_profit:,.1f} 萬"},
             ])
             st.dataframe(compare_df, use_container_width=True, hide_index=True)
 
             if is_pledge_swap:
-                st.caption("💡 提醒：股票質押為「僅繳息不還本」，每月釋放出的現金流包含原信貸的還本金；務必將該筆釋放資金確實投入複利資產，且確認 -40% 股災維持率仍高於 130%。")
+                st.caption("💡 提醒：股票質押為「僅繳息不還本」，每月釋放出的現金流包含原信貸的還本金；務必將該筆釋放資金確實投入複利資產，且確認股災+匯損後的維持率仍高於 130%。")
