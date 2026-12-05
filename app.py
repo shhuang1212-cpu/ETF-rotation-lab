@@ -115,7 +115,7 @@ def fetch_and_prepare_data(start_str, end_str):
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
     tw_anomaly_lock = (tw_daily_ret > 0.15).rolling(60).max().fillna(0).astype(bool)
 
-    # 改為每週四 (W-THU) 檢視與執行
+    # 每週四 (W-THU) 檢視與執行
     weekly = daily_df.resample("W-THU").last().dropna()
     weekly["tw_lock"] = tw_anomaly_lock.resample("W-THU").last().reindex(weekly.index).fillna(False)
 
@@ -217,7 +217,7 @@ def run_backtest(df, mode="optimized", params=None):
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
                         buy_asset(a2, 30_000, row[a2]); total_invested += 30_000
                         ev[f"{prefix}_dca_boost"] = True
-                    # 3. S <= +0.50 且股價低於 20W MA 5%：存 2 萬正二 (涵蓋 -0.80~+0.50 及未達 10% 折價之超跌區)
+                    # 3. S <= +0.50 且股價低於 20W MA 5%：存 2 萬正二
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
                         ev[f"{prefix}_dca_2x"] = True
@@ -774,3 +774,54 @@ with tab_val:
     )
     fig_pledge.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
     st.plotly_chart(fig_pledge, use_container_width=True)
+
+    # 圖表 3：股市大跌壓力測試表 (維持率試算)
+    st.divider()
+    st.subheader("🛡️ 底倉質押維持率壓力測試表（依最新一期底倉試算）")
+    st.caption("假設：原型 ETF (0050/00662) 依股市跌幅下跌、美短債 (00865B) 跌幅 0%、正二 ETF (若納入) 以 2 倍跌幅計算。台股質押追繳線為 130%。")
+
+    stress_scenarios = [
+        ("目前水位 (0%)", 0.00),
+        ("中度修正 (-20%)", 0.20),
+        ("熊市大跌 (-30%)", 0.30),
+        ("極端股災 (-40%)", 0.40),
+        ("金融海嘯 (-50%)", 0.50),
+    ]
+
+    loan_safe = last_bar["safe_loan"]
+    loan_max = last_bar["max_loan_60"]
+
+    def get_risk_badge(ratio):
+        if ratio < 130:
+            return "🔴 觸及追繳 (<130%)"
+        elif ratio < 160:
+            return "🟡 警戒區 (130%~160%)"
+        else:
+            return "🟢 安全 (≥160%)"
+
+    stress_rows = []
+    for label, drop in stress_scenarios:
+        eq_1x_val = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drop)
+        bond_val = last_bar["base_bond"]
+        eq_2x_val = (
+            (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drop)
+            if include_2x_base else 0.0
+        )
+        stressed_collateral = eq_1x_val + bond_val + eq_2x_val
+
+        mr_safe = (stressed_collateral / loan_safe) * 100 if loan_safe > 0 else 0
+        mr_max = (stressed_collateral / loan_max) * 100 if loan_max > 0 else 0
+        shortfall_safe = max(0.0, loan_safe * 1.30 - stressed_collateral)
+
+        stress_rows.append({
+            "壓力情境": label,
+            "擔保品剩餘市值 (萬)": round(stressed_collateral / 1e4, 1),
+            f"安全借款 {safe_ltv}% 維持率 (%)": round(mr_safe, 1),
+            f"安全借款 {safe_ltv}% 狀態": get_risk_badge(mr_safe),
+            "借滿 60% 維持率 (%)": round(mr_max, 1),
+            "借滿 60% 狀態": get_risk_badge(mr_max),
+            "安全借款補繳缺口 (萬)": round(shortfall_safe / 1e4, 1),
+        })
+
+    stress_df = pd.DataFrame(stress_rows)
+    st.dataframe(stress_df, use_container_width=True, hide_index=True)
