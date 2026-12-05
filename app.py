@@ -15,7 +15,7 @@ st.set_page_config(
 )
 
 st.title("📈 動態存股與正二／短債輪動策略儀表板（十年回測版）")
-st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜標的：0050 / 00685L / 00662 / 00670L / 00865B（上市前自動無縫回補）")
+st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜內建 ETF 分割斷層自動修復與台美 40% 跨池再平衡")
 
 TICKERS = {
     "tw_1x":   "0050.TW",
@@ -44,6 +44,11 @@ with st.sidebar:
     st.divider()
     st.header("🎛️ 新版優化策略參數")
 
+    enable_pool_cap = st.checkbox(
+        "啟用台美 40% 上限跨池再平衡", value=True,
+        help="當台股或美股核心池（原型+正二）佔總資產超過 45% 時，自動將 5% 獲利轉往另一池原型，維持台40%/美40%均衡。"
+    )
+
     st.subheader("1. 雙週四：原型 ↔ 正二緩衝帶")
     opt_delev = st.slider("高檔降槓桿 (>20W MA) S ≥", 1.0, 2.5, 1.80, 0.05)
     opt_relev = st.slider("中低檔加槓桿 (<20W MA) S ≤", -0.5, 1.0, 0.20, 0.05)
@@ -63,8 +68,27 @@ with st.sidebar:
     dca_boost_disc = st.slider("加碼3萬正二需低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
 # ==========================================
-# 3. 資料下載、十年無縫回補與指標計算 (快取)
+# 3. 資料下載、分割斷層修復、十年無縫回補與指標計算
 # ==========================================
+def fix_split_anomaly(series, drop_threshold=-0.45):
+    """偵測並自動修復 Yahoo Finance 未還原的 ETF 分割斷層 (如 00662 1拆5、0050 1拆4)"""
+    s = series.dropna().copy()
+    if len(s) < 2:
+        return s
+    rets = s.pct_change()
+    anomaly_dates = rets[rets < drop_threshold].index
+    for dt in anomaly_dates:
+        loc = s.index.get_loc(dt)
+        if loc > 0:
+            prev_p = s.iloc[loc - 1]
+            curr_p = s.iloc[loc]
+            if curr_p > 0:
+                # 估算最接近的整數分割倍數 (例如 4 或 5)
+                ratio = round(prev_p / curr_p)
+                if ratio >= 2:
+                    s.iloc[:loc] = s.iloc[:loc] / ratio
+    return s
+
 def backfill_series(target_s, proxy_s):
     """以 proxy_s 的日報酬率，從 target_s 第一個有效日往前無縫倒推歷史價格"""
     target_clean = target_s.dropna()
@@ -98,7 +122,8 @@ def fetch_and_prepare_data(start_str, end_str):
             continue
         if isinstance(df.columns, pd.MultiIndex):
             df = df.droplevel(1, axis=1)
-        raw[k] = df["Close"].dropna()
+        # 先自動修復任何未還原的分割斷層
+        raw[k] = fix_split_anomaly(df["Close"].dropna())
 
     if "tw_2x" in raw and "p_tw_2x" in raw:
         raw["tw_2x"] = backfill_series(raw["tw_2x"], raw["p_tw_2x"])
@@ -139,12 +164,11 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    # 加 7 天若跨月，才是真正的「該月最後一週」
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (同步紀錄各標的實際市值、權重與事件)
+# 4. 回測引擎 (含台美 40% 上限跨池再平衡)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -205,33 +229,28 @@ def run_backtest(df, mode="optimized", params=None):
                     s = row[f"{prefix}_S"]
                     mu = row[f"{prefix}_ma20w"]
 
-                    # 1. S > +1.20：轉存 2 萬短債
                     if s > params["dca_bond"]:
                         buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000
                         ev[f"{prefix}_dca_bond"] = True
-                    # 2. +0.50 < S <= +1.20：存 2 萬原型
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
                         ev[f"{prefix}_dca_1x"] = True
-                    # 4. S <= -0.90 且股價低於 20W MA 10%：加碼存 3 萬正二
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
                         buy_asset(a2, 30_000, row[a2]); total_invested += 30_000
                         ev[f"{prefix}_dca_boost"] = True
-                    # 3. S <= +0.50 且股價低於 20W MA 5%：存 2 萬正二
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
                         ev[f"{prefix}_dca_2x"] = True
-                    # 防呆補齊：S <= +0.50 但尚未跌破 20W MA 5% 折價時，續存 2 萬原型避免資金閒置
                     else:
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
                         ev[f"{prefix}_dca_1x"] = True
 
-        # --- 模組 B & C：優化策略動態換倉與短債避震 ---
+        # --- 模組 B & C：優化策略動態換倉、跨池上限再平衡與短債避震 ---
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
 
-            # 隔週星期四：原型 <-> 正二轉換
+            # 隔週星期四：原型 <-> 正二轉換 + 台美 40% 上限跨池再平衡
             if i % 2 == 0:
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
                                               ("us", "us_1x", "us_2x", row["qqq"])]:
@@ -240,23 +259,34 @@ def run_backtest(df, mode="optimized", params=None):
                     s = row[f"{prefix}_S"]
                     mu = row[f"{prefix}_ma20w"]
                     step = total_eq * 0.05
-                    # 1. 高檔降槓桿：S >= +1.80 且股價 > 20W MA
                     if s >= params["delev"] and p_ref > mu:
                         avail = max(0, val[a2] - total_eq * 0.10)
                         if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
                             ev[f"{prefix}_down"] = True
-                    # 2. 中低檔加槓桿：S <= +0.20 且股價 < 20W MA
                     elif s <= params["relev"] and p_ref < mu:
                         avail = max(0, val[a1] - total_eq * 0.10)
                         if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
                             ev[f"{prefix}_up"] = True
+
+                # 跨池 40% 上限控管 (容忍帶 +5%，超過 45% 時將 5% 原型轉往另一池原型)
+                if params.get("enable_pool_cap", True):
+                    val = {k: shares[k] * row[k] for k in shares}
+                    total_eq = sum(val.values())
+                    tw_pool_w = (val["tw_1x"] + val["tw_2x"]) / total_eq
+                    us_pool_w = (val["us_1x"] + val["us_2x"]) / total_eq
+
+                    if tw_pool_w > 0.45 and not row["tw_lock"]:
+                        excess = min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10))
+                        swap_asset("tw_1x", "us_1x", excess, row["tw_1x"], row["us_1x"])
+                    elif us_pool_w > 0.45:
+                        excess = min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10))
+                        swap_asset("us_1x", "tw_1x", excess, row["us_1x"], row["tw_1x"])
 
             # 每週星期四：短債 <-> 正二轉換
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
             bond_w = val["bond"] / total_eq
 
-            # 高檔收割入短債（台美各自門檻：台 +2.20 / 美 +2.00）
             for prefix, a2, harv_th in [("tw", "tw_2x", params["harvest_tw"]),
                                         ("us", "us_2x", params["harvest_us"])]:
                 if prefix == "tw" and row["tw_lock"]:
@@ -268,7 +298,6 @@ def run_backtest(df, mode="optimized", params=None):
                     val = {k: shares[k] * row[k] for k in shares}
                     bond_w = val["bond"] / sum(val.values())
 
-            # 低檔賣債買正二（兩階段專屬救援）
             triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
             triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
@@ -326,7 +355,7 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 # ==========================================
-# 5. 專屬雙子圖繪製函式 (支援切換 月存股 / 周轉換)
+# 5. 專屬雙子圖繪製函式
 # ==========================================
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略"):
     s_col = f"{prefix}_S"
@@ -489,6 +518,7 @@ if data.empty:
     st.stop()
 
 opt_params = {
+    "enable_pool_cap": enable_pool_cap,
     "delev": opt_delev, "relev": opt_relev,
     "harvest_tw": opt_harvest_tw, "harvest_us": opt_harvest_us,
     "rescue1": opt_rescue1, "rescue2": opt_rescue2,
