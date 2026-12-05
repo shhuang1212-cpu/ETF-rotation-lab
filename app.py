@@ -38,6 +38,9 @@ DEFAULT_FIN_CONFIG = {
     "cash_reserve": 60.0           # 手頭現金緊急預備金(萬元)
 }
 
+INT_FIELDS = {"mortgage_years", "personal_loan_months"}
+BOOL_FIELDS = {"mortgage_grace"}
+
 def load_finance_config():
     if os.path.exists(CONFIG_FILE):
         try:
@@ -57,6 +60,27 @@ def save_finance_config(cfg):
         return True
     except Exception:
         return False
+
+def apply_config_to_state(cfg):
+    """將設定字典安全轉型並寫入 session_state，讓側邊欄輸入框同步更新"""
+    for k, default_val in DEFAULT_FIN_CONFIG.items():
+        raw_val = cfg.get(k, default_val)
+        try:
+            if k in BOOL_FIELDS:
+                val = bool(raw_val)
+            elif k in INT_FIELDS:
+                val = int(round(float(raw_val)))
+            else:
+                val = float(raw_val)
+        except Exception:
+            val = default_val
+        st.session_state[f"fin_{k}"] = val
+
+# 首次啟動時初始化 session_state
+if "fin_initialized" not in st.session_state:
+    apply_config_to_state(load_finance_config())
+    st.session_state["fin_initialized"] = True
+    st.session_state["last_uploaded_file_id"] = None
 
 def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
     """計算本息平均攤還月付金（單位：萬元）"""
@@ -84,54 +108,87 @@ TICKERS = {
     "p_bond":  "SHV"
 }
 
-fin_cfg = load_finance_config()
-
 # ==========================================
-# 2. 側邊欄參數設定
+# 2. 側邊欄參數設定 (含上傳 / 下載設定檔)
 # ==========================================
 with st.sidebar:
     st.header("⚙️ 設定與輸入")
 
     with st.expander("🏦 個人金流與負債設定 (分頁5)", expanded=True):
+        # --- 上傳設定檔還原 ---
+        uploaded_cfg = st.file_uploader(
+            "⬆️ 上傳設定檔還原 (.json)",
+            type=["json"],
+            help="上傳先前下載的 finance_config.json，立即還原所有金流與負債參數。"
+        )
+        if uploaded_cfg is not None:
+            file_sig = f"{uploaded_cfg.name}_{uploaded_cfg.size}_{getattr(uploaded_cfg, 'file_id', '')}"
+            if st.session_state.get("last_uploaded_file_id") != file_sig:
+                try:
+                    loaded_data = json.load(uploaded_cfg)
+                    if isinstance(loaded_data, dict):
+                        apply_config_to_state(loaded_data)
+                        st.session_state["last_uploaded_file_id"] = file_sig
+                        st.toast("✅ 已成功還原設定檔！", icon="🎉")
+                        st.rerun()
+                    else:
+                        st.error("設定檔格式不正確，請確認為 JSON 物件。")
+                except Exception as e:
+                    st.error(f"讀取設定檔失敗：{e}")
+
+        st.divider()
         st.markdown("**薪資與租金收入**")
-        salary_m = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, float(fin_cfg["salary_monthly"]), 0.5)
-        rent_m = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, float(fin_cfg["rent_monthly"]), 0.5)
-        div_yield = st.slider("投資組合年化配息率 (%)", 0.0, 8.0, float(fin_cfg["div_yield_pct"]), 0.1)
-        living_m = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, float(fin_cfg["living_expense"]), 0.5)
-        cash_res = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, float(fin_cfg["cash_reserve"]), 10.0)
+        salary_m = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, step=0.5, key="fin_salary_monthly")
+        rent_m = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, step=0.5, key="fin_rent_monthly")
+        div_yield = st.slider("投資組合年化配息率 (%)", 0.0, 8.0, step=0.1, key="fin_div_yield_pct")
+        living_m = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, step=0.5, key="fin_living_expense")
+        cash_res = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, step=10.0, key="fin_cash_reserve")
 
         st.markdown("**房貸與信貸參數**")
-        house_val = st.number_input("房屋目前估值 (萬)", 0.0, 20000.0, float(fin_cfg["house_value"]), 50.0)
-        mort_bal = st.number_input("房貸剩餘本金 (萬)", 0.0, 15000.0, float(fin_cfg["mortgage_bal"]), 10.0)
-        mort_rate = st.number_input("房貸年利率 (%)", 0.5, 10.0, float(fin_cfg["mortgage_rate"]), 0.05)
-        mort_yrs = st.number_input("房貸剩餘年限 (年)", 1, 40, int(fin_cfg["mortgage_years"]), 1)
-        mort_grace = st.checkbox("房貸寬限期中 (僅繳息)", value=bool(fin_cfg["mortgage_grace"]))
+        house_val = st.number_input("房屋目前估值 (萬)", 0.0, 20000.0, step=50.0, key="fin_house_value")
+        mort_bal = st.number_input("房貸剩餘本金 (萬)", 0.0, 15000.0, step=10.0, key="fin_mortgage_bal")
+        mort_rate = st.number_input("房貸年利率 (%)", 0.5, 10.0, step=0.05, key="fin_mortgage_rate")
+        mort_yrs = st.number_input("房貸剩餘年限 (年)", 1, 40, step=1, key="fin_mortgage_years")
+        mort_grace = st.checkbox("房貸寬限期中 (僅繳息)", key="fin_mortgage_grace")
 
-        pl_bal = st.number_input("個人信貸餘額 (萬)", 0.0, 1000.0, float(fin_cfg["personal_loan_bal"]), 10.0)
-        pl_rate = st.number_input("信貸年利率 (%)", 1.0, 15.0, float(fin_cfg["personal_loan_rate"]), 0.1)
-        pl_months = st.number_input("信貸剩餘期數 (月)", 1, 120, int(fin_cfg["personal_loan_months"]), 6)
+        pl_bal = st.number_input("個人信貸餘額 (萬)", 0.0, 1000.0, step=10.0, key="fin_personal_loan_bal")
+        pl_rate = st.number_input("信貸年利率 (%)", 1.0, 15.0, step=0.1, key="fin_personal_loan_rate")
+        pl_months = st.number_input("信貸剩餘期數 (月)", 1, 120, step=6, key="fin_personal_loan_months")
 
         st.markdown("**股票質押與保單貸款**")
-        pledge_used = st.number_input("目前已質押借款 (萬)", 0.0, 5000.0, float(fin_cfg["pledge_used"]), 10.0)
-        pledge_rate = st.number_input("股票質押年利率 (%)", 1.0, 10.0, float(fin_cfg["pledge_rate"]), 0.05)
-        policy_lim = st.number_input("保單可貸總額度 (萬)", 0.0, 2000.0, float(fin_cfg["policy_limit"]), 10.0)
-        policy_used = st.number_input("保單目前已借 (萬)", 0.0, 2000.0, float(fin_cfg["policy_used"]), 10.0)
-        policy_rate = st.number_input("保單貸款年利率 (%)", 1.0, 10.0, float(fin_cfg["policy_rate"]), 0.1)
+        pledge_used = st.number_input("目前已質押借款 (萬)", 0.0, 5000.0, step=10.0, key="fin_pledge_used")
+        pledge_rate = st.number_input("股票質押年利率 (%)", 1.0, 10.0, step=0.05, key="fin_pledge_rate")
+        policy_lim = st.number_input("保單可貸總額度 (萬)", 0.0, 2000.0, step=10.0, key="fin_policy_limit")
+        policy_used = st.number_input("保單目前已借 (萬)", 0.0, 2000.0, step=10.0, key="fin_policy_used")
+        policy_rate = st.number_input("保單貸款年利率 (%)", 1.0, 10.0, step=0.1, key="fin_policy_rate")
 
-        if st.button("💾 儲存設定", type="primary", use_container_width=True):
-            new_cfg = {
-                "salary_monthly": salary_m, "rent_monthly": rent_m, "div_yield_pct": div_yield,
-                "living_expense": living_m, "cash_reserve": cash_res,
-                "house_value": house_val, "mortgage_bal": mort_bal, "mortgage_rate": mort_rate,
-                "mortgage_years": mort_yrs, "mortgage_grace": mort_grace,
-                "personal_loan_bal": pl_bal, "personal_loan_rate": pl_rate, "personal_loan_months": pl_months,
-                "pledge_used": pledge_used, "pledge_rate": pledge_rate,
-                "policy_limit": policy_lim, "policy_used": policy_used, "policy_rate": policy_rate
-            }
-            if save_finance_config(new_cfg):
-                st.success("已儲存至 finance_config.json！")
+        # 彙整當前設定供下載與存檔
+        current_cfg = {
+            "salary_monthly": salary_m, "rent_monthly": rent_m, "div_yield_pct": div_yield,
+            "living_expense": living_m, "cash_reserve": cash_res,
+            "house_value": house_val, "mortgage_bal": mort_bal, "mortgage_rate": mort_rate,
+            "mortgage_years": mort_yrs, "mortgage_grace": mort_grace,
+            "personal_loan_bal": pl_bal, "personal_loan_rate": pl_rate, "personal_loan_months": pl_months,
+            "pledge_used": pledge_used, "pledge_rate": pledge_rate,
+            "policy_limit": policy_lim, "policy_used": policy_used, "policy_rate": policy_rate
+        }
+        cfg_json_str = json.dumps(current_cfg, ensure_ascii=False, indent=2)
+
+        st.divider()
+        # --- 下載設定檔 (推薦雲端使用) + 本機儲存 ---
+        st.download_button(
+            label="⬇️ 下載設定檔 (.json)",
+            data=cfg_json_str,
+            file_name="finance_config.json",
+            mime="application/json",
+            type="primary",
+            use_container_width=True
+        )
+        if st.button("💾 暫存至伺服器本機", use_container_width=True):
+            if save_finance_config(current_cfg):
+                st.success("已暫存至本機！雲端部署建議點擊上方「下載設定檔」備份。")
             else:
-                st.warning("目前環境無法寫入本機檔案，設定僅於本次工作階段生效。")
+                st.warning("目前環境無法寫入本機檔案，請改用「下載設定檔」備份。")
 
     with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
         start_date = st.date_input("回測起始日 (預設十年)", pd.to_datetime("2016-12-01"))
@@ -704,12 +761,10 @@ with tab_val:
 # 7. 第五分頁：個人金流與資金活用中樞
 # ==========================================
 with tab_hub:
-    # --- 串聯最新投資組合市值與不動底倉 ---
     last_opt = res_opt.iloc[-1]
     port_val_wan = last_opt["Equity"] / 1e4
-    div_m = port_val_wan * (div_yield / 100.0) / 12.0  # ETF 預估月配息 (萬)
+    div_m = port_val_wan * (div_yield / 100.0) / 12.0
 
-    # 計算各項月繳金額 (萬)
     mort_pmt = calc_pmt_wan(mort_bal, mort_rate, mort_yrs * 12, grace_period=mort_grace)
     pl_pmt = calc_pmt_wan(pl_bal, pl_rate, pl_months, grace_period=False)
     pledge_int_m = pledge_used * (pledge_rate / 100.0) / 12.0
@@ -723,7 +778,6 @@ with tab_hub:
     dti_pct = (total_debt_pmt_m / total_income_m * 100.0) if total_income_m > 0 else 0.0
     passive_cov_pct = ((rent_m + div_m) / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
 
-    # 計算真實總槓桿倍數 (含正二 2x 曝險 + 房產)
     invest_exposure_wan = (
         (last_opt["v_tw_1x"] + last_opt["v_us_1x"] + last_opt["v_bond"]) * 1.0
         + (last_opt["v_tw_2x"] + last_opt["v_us_2x"]) * 2.0
@@ -733,7 +787,6 @@ with tab_hub:
     net_worth_wan = total_assets_wan - total_debt_wan
     real_leverage = (invest_exposure_wan + house_val) / net_worth_wan if net_worth_wan > 0 else 9.99
 
-    # 計算各融資工具「剩餘可動用安全額度」(萬)
     avail_mort_refi = max(0.0, house_val * 0.70 - mort_bal)
     pledge_base_wan = last_bar["pledge_base_total"] / 1e4
     avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - pledge_used)
@@ -758,15 +811,15 @@ with tab_hub:
 
     st.divider()
 
-    # --- 中段雙圖表：每月現金流向桑基圖 + 資金成本階梯與可動用備用額度 ---
+    # --- 中段雙圖表：每月現金流向桑基圖 + 資金成本階梯 ---
     col_left, col_right = st.columns([1.15, 1.0])
 
     with col_left:
         labels = [
-            "薪資收入", "房屋租金", "ETF 預估股息",     # 0, 1, 2
-            "每月總收入",                               # 3
-            "固定生活費", "房貸月繳", "信貸月繳",       # 4, 5, 6
-            "質押與保單息", "存股餘裕"                  # 7, 8
+            "薪資收入", "房屋租金", "ETF 預估股息",
+            "每月總收入",
+            "固定生活費", "房貸月繳", "信貸月繳",
+            "質押與保單息", "存股餘裕"
         ]
         node_colors = [
             "#06b6d4", "#10b981", "#22c55e",
@@ -784,11 +837,11 @@ with tab_hub:
         add_link(1, 3, rent_m,   "rgba(16, 185, 129, 0.45)")
         add_link(2, 3, div_m,    "rgba(34, 197, 94, 0.45)")
 
-        add_link(3, 4, living_m,             "rgba(168, 85, 247, 0.45)")
-        add_link(3, 5, mort_pmt,             "rgba(239, 68, 68, 0.45)")
-        add_link(3, 6, pl_pmt,               "rgba(139, 92, 246, 0.45)")
-        add_link(3, 7, other_int_m,          "rgba(245, 158, 11, 0.45)")
-        add_link(3, 8, max(0.0, free_cf_m),  "rgba(234, 179, 8, 0.55)")
+        add_link(3, 4, living_m,            "rgba(168, 85, 247, 0.45)")
+        add_link(3, 5, mort_pmt,            "rgba(239, 68, 68, 0.45)")
+        add_link(3, 6, pl_pmt,              "rgba(139, 92, 246, 0.45)")
+        add_link(3, 7, other_int_m,         "rgba(245, 158, 11, 0.45)")
+        add_link(3, 8, max(0.0, free_cf_m), "rgba(234, 179, 8, 0.55)")
 
         fig_sankey = go.Figure(data=[go.Sankey(
             node=dict(
