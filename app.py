@@ -738,7 +738,6 @@ with tab_hub:
     pledge_base_wan = last_bar["pledge_base_total"] / 1e4
     avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - pledge_used)
     avail_policy = max(0.0, policy_lim - policy_used)
-    # 估算信貸法定上限 (約月薪 22 倍扣除已借)
     avail_pl = max(0.0, salary_m * 22.0 - pl_bal)
 
     # --- 頂部 4 張核心健康 KPI 卡片 ---
@@ -814,7 +813,7 @@ with tab_hub:
             {"工具": f"底倉股票質押 ({safe_ltv}%安全)", "可用額度(萬)": avail_pledge_safe, "利率(%)": pledge_rate, "顏色": "#10b981"},
             {"工具": "保單貸款空間", "可用額度(萬)": avail_policy, "利率(%)": policy_rate, "顏色": "#8b5cf6"},
             {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": pl_rate, "顏色": "#ec4899"},
-        ]).sort_values("利率(%)", ascending=False)  # 讓最低利率排在最上方
+        ]).sort_values("利率(%)", ascending=False)
 
         fig_ladder = go.Figure()
         fig_ladder.add_trace(go.Bar(
@@ -841,14 +840,12 @@ with tab_hub:
 
     diag_l, diag_r = st.columns([1.0, 1.35])
 
-    # 計算 -40% 股災維持率與 6 個月現金流防禦力
     eq1x_base = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) / 1e4
     bond_base = last_bar["base_bond"] / 1e4
     eq2x_base = (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) / 1e4 if include_2x_base else 0.0
     crash40_col = eq1x_base * 0.60 + bond_base + eq2x_base * 0.20
     crash40_mr = (crash40_col / pledge_used * 100.0) if pledge_used > 0 else 999.0
 
-    # 股災時假設租金短少 30%、股息減半，檢查手頭現金+短債是否夠付 6 個月房貸與信貸
     stressed_monthly_need = max(0.0, (living_m + total_debt_pmt_m) - (salary_m + rent_m * 0.7 + div_m * 0.5))
     liquid_buffer_wan = cash_res + (last_opt["v_bond"] / 1e4)
     months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
@@ -883,24 +880,22 @@ with tab_hub:
         st.markdown("#### 💡 動態資金活用與債務優化建議")
         suggestions = []
 
-        # 1. 高息信貸置換診斷
         if pl_bal > 0:
             best_alt_rate = min(mort_rate, pledge_rate)
             best_alt_name = "房貸轉增貸" if mort_rate <= pledge_rate else "底倉股票質押"
             best_alt_avail = avail_mort_refi if mort_rate <= pledge_rate else avail_pledge_safe
             if pl_rate - best_alt_rate >= 0.5 and best_alt_avail >= 10:
-                swap_amt = min(pl_bal, best_alt_avail)
-                yearly_int_save = swap_amt * ((pl_rate - best_alt_rate) / 100.0)
-                new_int_only_m = swap_amt * (best_alt_rate / 100.0) / 12.0
-                old_part_pmt = pl_pmt * (swap_amt / pl_bal)
+                swap_amt_diag = min(pl_bal, best_alt_avail)
+                yearly_int_save = swap_amt_diag * ((pl_rate - best_alt_rate) / 100.0)
+                new_int_only_m = swap_amt_diag * (best_alt_rate / 100.0) / 12.0
+                old_part_pmt = pl_pmt * (swap_amt_diag / pl_bal)
                 cf_release_m = old_part_pmt - new_int_only_m
                 suggestions.append(
                     f"**【高息換低息】** 信貸利率（{pl_rate:.2f}%）高於 {best_alt_name}（{best_alt_rate:.2f}%）。"
-                    f"若以 {best_alt_name} 置換 **{swap_amt:,.0f} 萬** 信貸，每年可省息約 **{yearly_int_save:,.1f} 萬**，"
+                    f"若以 {best_alt_name} 置換 **{swap_amt_diag:,.0f} 萬** 信貸，每年可省息約 **{yearly_int_save:,.1f} 萬**，"
                     f"並釋放每月約 **{cf_release_m:,.2f} 萬** 現金流投入存股。"
                 )
 
-        # 2. 結合大盤最新 S 值的槓桿調度建議
         max_s = max(latest["tw_S"], latest["us_S"])
         min_s = min(latest["tw_S"], latest["us_S"])
 
@@ -925,7 +920,6 @@ with tab_hub:
                 f"維持每月自由現金流（**{free_cf_m:,.2f} 萬**）紀律存股，保留總計 **{avail_mort_refi + avail_pledge_safe + avail_policy:,.0f} 萬** 備用融資額度待股災運用。"
             )
 
-        # 3. 股災保單備胎提醒
         if pledge_used > 0 and crash40_mr < 140:
             need_backup = max(0.0, pledge_used * 1.40 - crash40_col)
             suggestions.append(
@@ -935,3 +929,149 @@ with tab_hub:
 
         for s_item in suggestions:
             st.info(s_item)
+
+    # --- 底部延伸：置換前 vs 置換後 詳細月付金與年化報酬試算對比表 ---
+    st.divider()
+    st.subheader("🔄 債務置換試算：「置換前 vs 置換後」月付金與年化報酬對比")
+
+    if pl_bal <= 0:
+        st.info("目前個人信貸餘額為 0 萬，無需進行高息信貸置換。")
+    else:
+        sw1, sw2, sw3, sw4 = st.columns([1.3, 1.2, 1.2, 1.0])
+        with sw1:
+            swap_tool = st.radio(
+                "選擇置換資金來源：",
+                ["底倉股票質押 (僅繳息)", "房貸轉增貸 (依房貸設定)"],
+                horizontal=True,
+                key="swap_tool_radio"
+            )
+        is_pledge_swap = swap_tool.startswith("底倉股票質押")
+        tool_avail = avail_pledge_safe if is_pledge_swap else avail_mort_refi
+        tool_rate = pledge_rate if is_pledge_swap else mort_rate
+        max_swap_amt = min(pl_bal, tool_avail)
+
+        if max_swap_amt < 1.0:
+            st.warning(f"「{swap_tool}」目前剩餘安全可用額度為 {tool_avail:,.1f} 萬，不足以進行試算，請切換另一融資工具或調整額度。")
+        else:
+            with sw2:
+                swap_amt = st.slider(
+                    f"置換金額 (萬｜上限 {max_swap_amt:,.0f} 萬)",
+                    min_value=1.0,
+                    max_value=float(round(max_swap_amt, 1)),
+                    value=float(round(max_swap_amt, 1)),
+                    step=1.0,
+                    key="swap_amt_slider"
+                )
+            with sw3:
+                exp_ann_ret = st.slider(
+                    "釋放資金再投資預期年化報酬 (%)",
+                    min_value=3.0, max_value=18.0, value=8.0, step=0.5,
+                    key="swap_ret_slider"
+                )
+            with sw4:
+                sim_years = st.slider(
+                    "複利試算年限 (年)",
+                    min_value=1, max_value=15, value=max(1, min(15, round(pl_months / 12))), step=1,
+                    key="swap_yrs_slider"
+                )
+
+            rem_pl_bal = max(0.0, pl_bal - swap_amt)
+            rem_pl_pmt = calc_pmt_wan(rem_pl_bal, pl_rate, pl_months, grace_period=False)
+
+            if is_pledge_swap:
+                added_pmt = swap_amt * (pledge_rate / 100.0) / 12.0
+                new_pledge_used = pledge_used + swap_amt
+                new_crash40_mr = (crash40_col / new_pledge_used * 100.0) if new_pledge_used > 0 else 999.0
+            else:
+                added_pmt = calc_pmt_wan(swap_amt, mort_rate, mort_yrs * 12, grace_period=mort_grace)
+                new_pledge_used = pledge_used
+                new_crash40_mr = crash40_mr
+
+            after_total_debt_pmt = total_debt_pmt_m - (pl_pmt - rem_pl_pmt) + added_pmt
+            after_free_cf = total_income_m - living_m - after_total_debt_pmt
+            after_dti = (after_total_debt_pmt / total_income_m * 100.0) if total_income_m > 0 else 0.0
+
+            monthly_cf_released = after_free_cf - free_cf_m
+            annual_int_saved = swap_amt * ((pl_rate - tool_rate) / 100.0)
+            net_spread_pct = exp_ann_ret - tool_rate
+
+            r_m = (exp_ann_ret / 100.0) / 12.0
+            n_m = sim_years * 12
+            if monthly_cf_released > 0:
+                fv_reinvest = monthly_cf_released * (((1 + r_m) ** n_m - 1) / r_m) if r_m > 0 else monthly_cf_released * n_m
+                total_contrib = monthly_cf_released * n_m
+                reinvest_profit = fv_reinvest - total_contrib
+            else:
+                fv_reinvest, total_contrib, reinvest_profit = 0.0, 0.0, 0.0
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("每月多釋放現金流", f"{monthly_cf_released:+,.2f} 萬 / 月", f"每年增加 {monthly_cf_released*12:+,.1f} 萬")
+            m2.metric("每年直接省下利息", f"{annual_int_saved:+,.2f} 萬 / 年", f"利率差 {pl_rate - tool_rate:+.2f}%｜套利利差 {net_spread_pct:+.2f}%")
+            m3.metric(f"{sim_years} 年釋放資金複利總值", f"{fv_reinvest:,.1f} 萬", f"投入 {total_contrib:,.1f} 萬｜純複利獲利 +{reinvest_profit:,.1f} 萬")
+
+            mr_before_str = "無質押" if pledge_used == 0 else f"{crash40_mr:.0f}%"
+            mr_after_str = "無質押" if new_pledge_used == 0 else f"{new_crash40_mr:.0f}%"
+            mr_diff_str = "不變" if not is_pledge_swap else (
+                f"{new_crash40_mr - crash40_mr:+.0f}%" if pledge_used > 0 else f"降至 {new_crash40_mr:.0f}%"
+            )
+
+            compare_df = pd.DataFrame([
+                {
+                    "評估項目": "信貸餘額 (萬)",
+                    "置換前 (現況)": f"{pl_bal:,.1f}",
+                    "置換後 (模擬)": f"{rem_pl_bal:,.1f}",
+                    "差異 / 優化效益": f"{-swap_amt:+,.1f} 萬"
+                },
+                {
+                    "評估項目": "信貸月付金 (萬/月)",
+                    "置換前 (現況)": f"{pl_pmt:,.2f}",
+                    "置換後 (模擬)": f"{rem_pl_pmt:,.2f}",
+                    "差異 / 優化效益": f"{rem_pl_pmt - pl_pmt:+,.2f} 萬"
+                },
+                {
+                    "評估項目": f"新增 {swap_tool[:6]} 月付金 (萬/月)",
+                    "置換前 (現況)": "0.00",
+                    "置換後 (模擬)": f"{added_pmt:,.2f}",
+                    "差異 / 優化效益": f"+{added_pmt:,.2f} 萬 (利率 {tool_rate:.2f}%)"
+                },
+                {
+                    "評估項目": "總月繳負債合計 (萬/月)",
+                    "置換前 (現況)": f"{total_debt_pmt_m:,.2f}",
+                    "置換後 (模擬)": f"{after_total_debt_pmt:,.2f}",
+                    "差異 / 優化效益": f"{after_total_debt_pmt - total_debt_pmt_m:+,.2f} 萬"
+                },
+                {
+                    "評估項目": "每月自由現金流 / 存股餘裕 (萬/月)",
+                    "置換前 (現況)": f"{free_cf_m:,.2f}",
+                    "置換後 (模擬)": f"{after_free_cf:,.2f}",
+                    "差異 / 優化效益": f"{monthly_cf_released:+,.2f} 萬"
+                },
+                {
+                    "評估項目": "負債收支比 DTI (%)",
+                    "置換前 (現況)": f"{dti_pct:.1f}%",
+                    "置換後 (模擬)": f"{after_dti:.1f}%",
+                    "差異 / 優化效益": f"{after_dti - dti_pct:+.1f}%"
+                },
+                {
+                    "評估項目": "該筆債務首年利息支出 (萬/年)",
+                    "置換前 (現況)": f"{swap_amt * pl_rate / 100:,.2f}",
+                    "置換後 (模擬)": f"{swap_amt * tool_rate / 100:,.2f}",
+                    "差異 / 優化效益": f"省息 {annual_int_saved:,.2f} 萬/年"
+                },
+                {
+                    "評估項目": "極端股災 -40% 質押維持率",
+                    "置換前 (現況)": mr_before_str,
+                    "置換後 (模擬)": mr_after_str,
+                    "差異 / 優化效益": mr_diff_str
+                },
+                {
+                    "評估項目": f"釋放現金流定期定額 {sim_years} 年終值 (年化 {exp_ann_ret:.1f}%)",
+                    "置換前 (現況)": "0.0 萬",
+                    "置換後 (模擬)": f"{fv_reinvest:,.1f} 萬",
+                    "差異 / 優化效益": f"淨利差 {net_spread_pct:+.2f}%｜純獲利 +{reinvest_profit:,.1f} 萬"
+                },
+            ])
+            st.dataframe(compare_df, use_container_width=True, hide_index=True)
+
+            if is_pledge_swap:
+                st.caption("💡 提醒：股票質押為「僅繳息不還本」，每月釋放出的現金流包含原信貸的還本金；務必將該筆釋放資金確實投入複利資產，且確認 -40% 股災維持率仍高於 130%。")
