@@ -15,7 +15,7 @@ st.set_page_config(
 )
 
 st.title("📈 動態存股與正二／短債輪動策略儀表板（十年回測版）")
-st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜標的：0050 / 00685L / 00662 / 00670L / 00865B（上市前自動以 SHV / QLD / 00631L / QQQ 報酬無縫回補）")
+st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜標的：0050 / 00685L / 00662 / 00670L / 00865B（上市前自動無縫回補）")
 
 TICKERS = {
     "tw_1x":   "0050.TW",
@@ -36,26 +36,31 @@ TICKERS = {
 with st.sidebar:
     st.header("⚙️ 回測基本設定")
     start_date = st.date_input("回測起始日 (預設十年)", pd.to_datetime("2016-12-01"))
-    end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-04"))
+    end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-05"))
     initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
     fee_rate = st.number_input("手續費率 (%)", min_value=0.0, max_value=0.5, value=0.05, step=0.01) / 100
     tax_rate = st.number_input("賣出證交稅率 (%)", min_value=0.0, max_value=0.5, value=0.10, step=0.01) / 100
 
     st.divider()
-    st.header("🎛️ 優化策略參數微調")
-    st.subheader("1. 雙週：原型 ↔ 正二緩衝帶")
-    opt_delev = st.slider("高檔降槓桿 (正二轉原型) S ≥", 1.0, 2.5, 1.80, 0.05)
-    opt_relev = st.slider("中低檔加槓桿 (原型轉正二) S ≤", -0.5, 1.0, 0.20, 0.05)
+    st.header("🎛️ 新版優化策略參數")
 
-    st.subheader("2. 每週：短債 ↔ 正二門檻")
-    opt_harvest = st.slider("高檔收割入短債 S ≥", 1.5, 3.0, 2.20, 0.05)
+    st.subheader("1. 雙週四：原型 ↔ 正二緩衝帶")
+    opt_delev = st.slider("高檔降槓桿 (>20W MA) S ≥", 1.0, 2.5, 1.80, 0.05)
+    opt_relev = st.slider("中低檔加槓桿 (<20W MA) S ≤", -0.5, 1.0, 0.20, 0.05)
+
+    st.subheader("2. 每週四：短債 ↔ 正二門檻")
+    opt_harvest_tw = st.slider("台股高檔收割入短債 S ≥", 1.5, 3.0, 2.20, 0.05)
+    opt_harvest_us = st.slider("美股高檔收割入短債 S ≥", 1.5, 3.0, 2.00, 0.05)
     opt_rescue1 = st.slider("一階賣債抄底 (留10%債) S ≤", -2.0, -0.5, -1.20, 0.05)
     opt_rescue2 = st.slider("二階賣債抄底 (留5%債) S ≤", -3.0, -1.0, -1.80, 0.05)
 
-    st.subheader("3. 每月：新資金存股門檻")
-    dca_bond_th = st.slider("轉存短債 S >", 1.0, 2.5, 1.50, 0.1)
-    dca_1x_th = st.slider("存原型下緣 S >", 0.0, 1.2, 0.50, 0.1)
-    dca_boost_th = st.slider("加碼 3 萬正二 S ≤", -1.5, 0.0, -0.80, 0.1)
+    st.subheader("3. 每月最後一週：新資金存股門檻")
+    dca_bond_th = st.slider("轉存短債 S >", 0.8, 2.5, 1.20, 0.05)
+    dca_1x_th = st.slider("存原型下緣 S >", 0.0, 1.2, 0.50, 0.05)
+    dca_2x_low = st.slider("存2萬正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
+    dca_2x_disc = st.slider("存2萬正二需低於20W MA (%)", 0, 15, 5, 1) / 100.0
+    dca_boost_th = st.slider("加碼3萬正二 S ≤", -2.0, -0.5, -0.90, 0.05)
+    dca_boost_disc = st.slider("加碼3萬正二需低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
 # ==========================================
 # 3. 資料下載、十年無縫回補與指標計算 (快取)
@@ -110,8 +115,9 @@ def fetch_and_prepare_data(start_str, end_str):
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
     tw_anomaly_lock = (tw_daily_ret > 0.15).rolling(60).max().fillna(0).astype(bool)
 
-    weekly = daily_df.resample("W-FRI").last().dropna()
-    weekly["tw_lock"] = tw_anomaly_lock.resample("W-FRI").last().reindex(weekly.index).fillna(False)
+    # 改為每週四 (W-THU) 檢視與執行
+    weekly = daily_df.resample("W-THU").last().dropna()
+    weekly["tw_lock"] = tw_anomaly_lock.resample("W-THU").last().reindex(weekly.index).fillna(False)
 
     def calc_indicators(series_daily, series_weekly, prefix):
         ma20w = series_weekly.rolling(20).mean()
@@ -133,11 +139,12 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
+    # 加 7 天若跨月，才是真正的「該月最後一週」
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (同步紀錄各標的實際市值與權重)
+# 4. 回測引擎 (同步紀錄各標的實際市值、權重與事件)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -197,28 +204,34 @@ def run_backtest(df, mode="optimized", params=None):
                                               ("us", "us_1x", "us_2x", row["qqq"])]:
                     s = row[f"{prefix}_S"]
                     mu = row[f"{prefix}_ma20w"]
+
+                    # 1. S > +1.20：轉存 2 萬短債
                     if s > params["dca_bond"]:
                         buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000
                         ev[f"{prefix}_dca_bond"] = True
+                    # 2. +0.50 < S <= +1.20：存 2 萬原型
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
                         ev[f"{prefix}_dca_1x"] = True
-                    elif params["dca_boost"] < s <= params["dca_1x"]:
-                        buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
-                        ev[f"{prefix}_dca_2x"] = True
-                    elif s <= params["dca_boost"] and p_ref < mu:
+                    # 4. S <= -0.90 且股價低於 20W MA 10%：加碼存 3 萬正二
+                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
                         buy_asset(a2, 30_000, row[a2]); total_invested += 30_000
                         ev[f"{prefix}_dca_boost"] = True
-                    else:
+                    # 3. S <= +0.50 且股價低於 20W MA 5%：存 2 萬正二 (涵蓋 -0.80~+0.50 及未達 10% 折價之超跌區)
+                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
                         buy_asset(a2, 20_000, row[a2]); total_invested += 20_000
                         ev[f"{prefix}_dca_2x"] = True
+                    # 防呆補齊：S <= +0.50 但尚未跌破 20W MA 5% 折價時，續存 2 萬原型避免資金閒置
+                    else:
+                        buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
+                        ev[f"{prefix}_dca_1x"] = True
 
         # --- 模組 B & C：優化策略動態換倉與短債避震 ---
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
 
-            # 雙週：原型 <-> 正二轉換
+            # 隔週星期四：原型 <-> 正二轉換
             if i % 2 == 0:
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
                                               ("us", "us_1x", "us_2x", row["qqq"])]:
@@ -227,30 +240,35 @@ def run_backtest(df, mode="optimized", params=None):
                     s = row[f"{prefix}_S"]
                     mu = row[f"{prefix}_ma20w"]
                     step = total_eq * 0.05
+                    # 1. 高檔降槓桿：S >= +1.80 且股價 > 20W MA
                     if s >= params["delev"] and p_ref > mu:
                         avail = max(0, val[a2] - total_eq * 0.10)
                         if swap_asset(a2, a1, min(step, avail), row[a2], row[a1]):
                             ev[f"{prefix}_down"] = True
-                    elif s <= params["relev"]:
+                    # 2. 中低檔加槓桿：S <= +0.20 且股價 < 20W MA
+                    elif s <= params["relev"] and p_ref < mu:
                         avail = max(0, val[a1] - total_eq * 0.10)
                         if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
                             ev[f"{prefix}_up"] = True
 
-            # 每週：短債 <-> 正二轉換
+            # 每週星期四：短債 <-> 正二轉換
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
             bond_w = val["bond"] / total_eq
 
-            for prefix, a2 in [("tw", "tw_2x"), ("us", "us_2x")]:
+            # 高檔收割入短債（台美各自門檻：台 +2.20 / 美 +2.00）
+            for prefix, a2, harv_th in [("tw", "tw_2x", params["harvest_tw"]),
+                                        ("us", "us_2x", params["harvest_us"])]:
                 if prefix == "tw" and row["tw_lock"]:
                     continue
-                if row[f"{prefix}_S"] >= params["harvest"] and bond_w < 0.20:
+                if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
                     harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
                     if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
                         ev[f"{prefix}_harvest"] = True
                     val = {k: shares[k] * row[k] for k in shares}
                     bond_w = val["bond"] / sum(val.values())
 
+            # 低檔賣債買正二（兩階段專屬救援）
             triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
             triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
@@ -271,13 +289,11 @@ def run_backtest(df, mode="optimized", params=None):
             "Date": date,
             "Equity": final_eq,
             "Invested": total_invested,
-            # 權重 (%)
             "w_tw_1x": final_val["tw_1x"] / final_eq,
             "w_tw_2x": final_val["tw_2x"] / final_eq,
             "w_us_1x": final_val["us_1x"] / final_eq,
             "w_us_2x": final_val["us_2x"] / final_eq,
             "w_bond":  final_val["bond"]  / final_eq,
-            # 實際金額 (TWD)
             "v_tw_1x": final_val["tw_1x"],
             "v_tw_2x": final_val["tw_2x"],
             "v_us_1x": final_val["us_1x"],
@@ -315,13 +331,14 @@ def calc_metrics(res_df, trade_count, name):
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略"):
     s_col = f"{prefix}_S"
     ma_col = f"{prefix}_ma20w"
+    harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
 
     if view_mode == "周_ETF轉換策略":
-        top_title = f"{title_symbol} — 10-Year Weekly Price & 周_ETF轉換策略（雙週 ±5% & 00865B 避震）"
-        bot_title = f"{title_symbol} — 過去十年每週 S 值走勢（收割 +{params['harvest']:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
+        top_title = f"{title_symbol} — 10-Year Weekly Price & 周_ETF轉換策略（隔週四 ±5% & 00865B 避震）"
+        bot_title = f"{title_symbol} — 過去十年每週四 S 值走勢（收割 +{harv_th:.2f} / 降槓桿 +{params['delev']:.2f} / 加槓桿 +{params['relev']:.2f} / 抄底 {params['rescue1']:.2f} & {params['rescue2']:.2f}）"
     else:
         top_title = f"{title_symbol} — 10-Year Weekly Price & 月_存股策略（每月最後一週新資金買入點）"
-        bot_title = f"{title_symbol} — 過去十年每週 S 值走勢（轉存短債 > +{params['dca_bond']:.2f} / 存原型 > +{params['dca_1x']:.2f} / 加碼3萬正二 ≤ {params['dca_boost']:.2f}）"
+        bot_title = f"{title_symbol} — 過去十年每週四 S 值走勢（轉存短債 > +{params['dca_bond']:.2f} / 存原型 > +{params['dca_1x']:.2f} / 加碼3萬正二 ≤ {params['dca_boost']:.2f}）"
 
     fig = make_subplots(
         rows=2, cols=1,
@@ -353,7 +370,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
 
     fig.add_trace(go.Scatter(
         x=dates, y=df_price[price_col],
-        name="Weekly Close (週收盤)",
+        name="Weekly Close (週四收盤)",
         line=dict(color="#f8fafc", width=1.8)
     ), row=1, col=1)
 
@@ -393,7 +410,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))
         ), row=1, col=1)
 
-        fig.add_hline(y=params["harvest"], line_dash="dash", line_color="#f43f5e", line_width=1.2, row=2, col=1)
+        fig.add_hline(y=harv_th,           line_dash="dash", line_color="#f43f5e", line_width=1.2, row=2, col=1)
         fig.add_hline(y=params["delev"],   line_dash="dot",  line_color="#fb923c", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["relev"],   line_dash="dot",  line_color="#34d399", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["rescue1"], line_dash="dash", line_color="#eab308", line_width=1.1, row=2, col=1)
@@ -473,8 +490,11 @@ if data.empty:
 
 opt_params = {
     "delev": opt_delev, "relev": opt_relev,
-    "harvest": opt_harvest, "rescue1": opt_rescue1, "rescue2": opt_rescue2,
-    "dca_bond": dca_bond_th, "dca_1x": dca_1x_th, "dca_boost": dca_boost_th
+    "harvest_tw": opt_harvest_tw, "harvest_us": opt_harvest_us,
+    "rescue1": opt_rescue1, "rescue2": opt_rescue2,
+    "dca_bond": dca_bond_th, "dca_1x": dca_1x_th,
+    "dca_2x_low": dca_2x_low, "dca_2x_disc": dca_2x_disc,
+    "dca_boost": dca_boost_th, "dca_boost_disc": dca_boost_disc
 }
 
 res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
@@ -484,29 +504,32 @@ res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
 # --- 最新訊號看板 ---
 latest = data.iloc[-1]
 latest_date = data.index[-1].strftime("%Y-%m-%d")
+is_me_text = "📅 本週為月底存股週" if latest["is_month_end"] else "⏳ 非月底存股週（僅檢視週四換倉）"
 
-def get_signal_text(s, p_ref, mu):
-    if s >= opt_harvest:
-        return "🔴 極高檔：收割正二入短債 / 存股改買短債"
+def get_signal_text(s, p_ref, mu, harv_th):
+    if s >= harv_th:
+        return f"🔴 極高檔 (S ≥ +{harv_th:.2f})：收割正二入短債 / 月存改買短債"
     elif s >= opt_delev and p_ref > mu:
-        return "🟠 高檔降槓桿：雙週轉 5% 正二回原型"
+        return f"🟠 高檔降槓桿 (S ≥ +{opt_delev:.2f} 且 > 20W MA)：隔週四轉 5% 正二回原型"
     elif s <= opt_rescue2:
-        return "🔵 極低檔二階：賣短債(留5%)抄底正二 + 存3萬正二"
+        return f"🔵 極低檔二階 (S ≤ {opt_rescue2:.2f})：賣短債(留5%)抄底正二"
     elif s <= opt_rescue1:
-        return "🔵 低檔一階：賣短債(留10%)抄底正二 + 存3萬正二"
-    elif s <= opt_relev:
-        return "🟢 中低檔加槓桿：雙週轉 5% 原型進正二"
+        return f"🔵 低檔一階 (S ≤ {opt_rescue1:.2f})：賣短債(留10%)抄底正二"
+    elif s <= opt_relev and p_ref < mu:
+        return f"🟢 中低檔加槓桿 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四轉 5% 原型進正二"
     else:
-        return "⚪ 緩衝觀望區：維持現有部位，按月存股"
+        return "⚪ 緩衝觀望區：維持現有部位（不換倉）"
 
-st.subheader(f"📡 最新週線位階訊號（資料日期：{latest_date}）")
+st.subheader(f"📡 最新週四位階訊號（資料日期：{latest_date}｜{is_me_text}）")
 c1, c2 = st.columns(2)
 with c1:
-    st.metric("台股核心池 (0050) 綜合積分 S", f"{latest['tw_S']:+.2f}")
-    st.info(get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"]))
+    diff_tw = (latest["tw_1x"] / latest["tw_ma20w"] - 1) * 100
+    st.metric("台股核心池 (0050) 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
+    st.info(get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw))
 with c2:
-    st.metric("美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}")
-    st.info(get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"]))
+    diff_us = (latest["qqq"] / latest["us_ma20w"] - 1) * 100
+    st.metric("美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
+    st.info(get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us))
 
 # --- 績效總表 ---
 st.subheader(f"📊 三組策略回測績效比較（{data.index[0].strftime('%Y-%m-%d')} ~ {latest_date}）")
@@ -630,7 +653,6 @@ with tab_perf:
 with tab_val:
     st.subheader("💰 優化策略實際金額配置與底倉質押評估")
 
-    # 控制列：柱狀圖週期與質押參數
     ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.5, 1.5])
     with ctrl1:
         bar_freq = st.radio("柱狀圖顯示週期：", ["月底", "季底", "每週"], horizontal=True, key="bar_freq_radio")
@@ -640,7 +662,6 @@ with tab_val:
         include_2x_base = st.checkbox("質押底倉納入正二底倉 (00685L/00670L)", value=False,
                                       help="多數券商以原型 ETF (0050/00662/00865B) 為主要質押標的；若券商開放正二質押可勾選此項。")
 
-    # 依選擇週期重取樣
     if bar_freq == "月底":
         df_bar = res_opt.resample("ME").last().dropna()
     elif bar_freq == "季底":
@@ -648,8 +669,7 @@ with tab_val:
     else:
         df_bar = res_opt.copy()
 
-    # 計算各檔「不動底倉」實際金額 (TWD)
-    # 0050 底倉 10%、00662 底倉 10%、00865B 底倉 5%、正二各底倉 10%
+    # 計算各檔不動底倉實際金額 (TWD)
     df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
     df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
     df_bar["base_bond"]  = np.minimum(df_bar["v_bond"],  df_bar["Equity"] * 0.05)
@@ -668,7 +688,6 @@ with tab_val:
     df_bar["safe_loan"]   = df_bar["pledge_base_total"] * (safe_ltv / 100.0)
     maint_ratio = (100.0 / safe_ltv) * 100.0
 
-    # --- 最新一期 KPI 卡片 ---
     last_bar = df_bar.iloc[-1]
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("最新總資產淨值", f"{last_bar['Equity']/1e4:,.1f} 萬")
@@ -676,7 +695,7 @@ with tab_val:
     k3.metric("最高可貸額度 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬")
     k4.metric(f"安全建議額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%")
 
-    # --- 圖表 1：優化策略實際金額堆疊柱狀圖 ---
+    # 圖表 1：優化策略實際金額堆疊柱狀圖
     fig_val_bar = go.Figure()
     val_items = [
         ("v_tw_1x", "0050 (台原型)", "#38bdf8"),
@@ -711,7 +730,7 @@ with tab_val:
     fig_val_bar.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
     st.plotly_chart(fig_val_bar, use_container_width=True)
 
-    # --- 圖表 2：底倉資金狀況與可股票質押金額圖 ---
+    # 圖表 2：底倉資金狀況與可股票質押金額圖
     fig_pledge = go.Figure()
     base_items = [
         ("base_tw_1x", "0050 底倉 (10%)", "#38bdf8"),
