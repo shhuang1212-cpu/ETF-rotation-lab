@@ -85,7 +85,6 @@ def backfill_series(target_s, proxy_s):
 
 @st.cache_data(ttl=3600)
 def fetch_and_prepare_data(start_str, end_str):
-    # 提前 3 年抓資料，確保回測起始日就有完整的 20 個月均線與標準差
     fetch_start = (pd.to_datetime(start_str) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
     raw = {}
     for k, ticker in TICKERS.items():
@@ -96,7 +95,6 @@ def fetch_and_prepare_data(start_str, end_str):
             df = df.droplevel(1, axis=1)
         raw[k] = df["Close"].dropna()
 
-    # 對較晚上市的 ETF 進行上市前無縫回補
     if "tw_2x" in raw and "p_tw_2x" in raw:
         raw["tw_2x"] = backfill_series(raw["tw_2x"], raw["p_tw_2x"])
     if "us_1x" in raw and "qqq" in raw:
@@ -135,12 +133,11 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    # 加 7 天若跨月，才是真正的「該月最後一週」
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (0050+00662 / 00685L+00670L / 優化策略)
+# 4. 回測引擎 (同步紀錄各標的實際市值與權重)
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -274,11 +271,18 @@ def run_backtest(df, mode="optimized", params=None):
             "Date": date,
             "Equity": final_eq,
             "Invested": total_invested,
+            # 權重 (%)
             "w_tw_1x": final_val["tw_1x"] / final_eq,
             "w_tw_2x": final_val["tw_2x"] / final_eq,
             "w_us_1x": final_val["us_1x"] / final_eq,
             "w_us_2x": final_val["us_2x"] / final_eq,
             "w_bond":  final_val["bond"]  / final_eq,
+            # 實際金額 (TWD)
+            "v_tw_1x": final_val["tw_1x"],
+            "v_tw_2x": final_val["tw_2x"],
+            "v_us_1x": final_val["us_1x"],
+            "v_us_2x": final_val["us_2x"],
+            "v_bond":  final_val["bond"],
         }
         rec.update(ev)
         history.append(rec)
@@ -514,10 +518,11 @@ summary_df = pd.DataFrame([
 st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
 # --- 圖表分頁 ---
-tab_tw, tab_us, tab_perf = st.tabs([
+tab_tw, tab_us, tab_perf, tab_val = st.tabs([
     "🇹🇼 0050.TW 週股價與執行訊號",
     "🇺🇸 QQQ 週股價與執行訊號",
-    "📈 淨值、回撤與動態配置整合圖"
+    "📈 淨值、回撤與動態配置整合圖",
+    "💰 優化策略淨值配置"
 ])
 
 with tab_tw:
@@ -553,7 +558,6 @@ with tab_perf:
         )
     )
 
-    # 第 1 層：總資產淨值曲線
     fig_comb.add_trace(go.Scatter(
         x=res_1x.index, y=res_1x["Equity"]/1e4,
         name="0050+00662", legendgroup="perf", legendgrouptitle_text="績效對比",
@@ -572,7 +576,6 @@ with tab_perf:
         line=dict(color="#10b981", width=2.5)
     ), row=1, col=1)
 
-    # 第 2 層：歷史回撤幅度 MDD
     fig_comb.add_trace(go.Scatter(
         x=res_1x.index, y=res_1x["Drawdown"]*100,
         name="0050+00662 MDD", legendgroup="perf", showlegend=False,
@@ -591,7 +594,6 @@ with tab_perf:
         line=dict(color="#10b981", width=2)
     ), row=2, col=1)
 
-    # 第 3 層：優化策略動態資產配置 (堆疊面積圖)
     alloc_items = [
         ("w_tw_1x", "0050 (台原型)", "#38bdf8"),
         ("w_tw_2x", "00685L (台正二)", "#0284c7"),
@@ -624,3 +626,132 @@ with tab_perf:
     fig_comb.update_xaxes(gridcolor="rgba(148, 163, 184, 0.08)")
 
     st.plotly_chart(fig_comb, use_container_width=True)
+
+with tab_val:
+    st.subheader("💰 優化策略實際金額配置與底倉質押評估")
+
+    # 控制列：柱狀圖週期與質押參數
+    ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.5, 1.5])
+    with ctrl1:
+        bar_freq = st.radio("柱狀圖顯示週期：", ["月底", "季底", "每週"], horizontal=True, key="bar_freq_radio")
+    with ctrl2:
+        safe_ltv = st.slider("安全質押成數 (%)（預設 40% ≈ 維持率 250%）", 20, 60, 40, 5)
+    with ctrl3:
+        include_2x_base = st.checkbox("質押底倉納入正二底倉 (00685L/00670L)", value=False,
+                                      help="多數券商以原型 ETF (0050/00662/00865B) 為主要質押標的；若券商開放正二質押可勾選此項。")
+
+    # 依選擇週期重取樣
+    if bar_freq == "月底":
+        df_bar = res_opt.resample("ME").last().dropna()
+    elif bar_freq == "季底":
+        df_bar = res_opt.resample("QE").last().dropna()
+    else:
+        df_bar = res_opt.copy()
+
+    # 計算各檔「不動底倉」實際金額 (TWD)
+    # 0050 底倉 10%、00662 底倉 10%、00865B 底倉 5%、正二各底倉 10%
+    df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
+    df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
+    df_bar["base_bond"]  = np.minimum(df_bar["v_bond"],  df_bar["Equity"] * 0.05)
+    df_bar["base_tw_2x"] = np.minimum(df_bar["v_tw_2x"], df_bar["Equity"] * 0.10)
+    df_bar["base_us_2x"] = np.minimum(df_bar["v_us_2x"], df_bar["Equity"] * 0.10)
+
+    if include_2x_base:
+        df_bar["pledge_base_total"] = (
+            df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"]
+            + df_bar["base_tw_2x"] + df_bar["base_us_2x"]
+        )
+    else:
+        df_bar["pledge_base_total"] = df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"]
+
+    df_bar["max_loan_60"] = df_bar["pledge_base_total"] * 0.60
+    df_bar["safe_loan"]   = df_bar["pledge_base_total"] * (safe_ltv / 100.0)
+    maint_ratio = (100.0 / safe_ltv) * 100.0
+
+    # --- 最新一期 KPI 卡片 ---
+    last_bar = df_bar.iloc[-1]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("最新總資產淨值", f"{last_bar['Equity']/1e4:,.1f} 萬")
+    k2.metric("可質押不動底倉市值", f"{last_bar['pledge_base_total']/1e4:,.1f} 萬")
+    k3.metric("最高可貸額度 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬")
+    k4.metric(f"安全建議額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%")
+
+    # --- 圖表 1：優化策略實際金額堆疊柱狀圖 ---
+    fig_val_bar = go.Figure()
+    val_items = [
+        ("v_tw_1x", "0050 (台原型)", "#38bdf8"),
+        ("v_tw_2x", "00685L (台正二)", "#0284c7"),
+        ("v_us_1x", "00662 (美原型)", "#a78bfa"),
+        ("v_us_2x", "00670L (美正二)", "#7c3aed"),
+        ("v_bond",  "00865B (美短債)", "#34d399"),
+    ]
+    for col, label, color in val_items:
+        fig_val_bar.add_trace(go.Bar(
+            x=df_bar.index, y=df_bar[col] / 1e4,
+            name=label, marker_color=color
+        ))
+
+    fig_val_bar.add_trace(go.Scatter(
+        x=df_bar.index, y=df_bar["Equity"] / 1e4,
+        name="總資產淨值線",
+        line=dict(color="#f8fafc", width=2)
+    ))
+
+    fig_val_bar.update_layout(
+        title=f"優化策略各標的實際金額配置柱狀圖（單位：萬元 TWD｜{bar_freq}）",
+        barmode="stack",
+        height=460,
+        hovermode="x unified",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#111827",
+        yaxis_title="實際金額 (萬元 TWD)",
+        margin=dict(l=55, r=30, t=55, b=40)
+    )
+    fig_val_bar.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+    st.plotly_chart(fig_val_bar, use_container_width=True)
+
+    # --- 圖表 2：底倉資金狀況與可股票質押金額圖 ---
+    fig_pledge = go.Figure()
+    base_items = [
+        ("base_tw_1x", "0050 底倉 (10%)", "#38bdf8"),
+        ("base_us_1x", "00662 底倉 (10%)", "#a78bfa"),
+        ("base_bond",  "00865B 底倉 (5%)", "#34d399"),
+    ]
+    if include_2x_base:
+        base_items.extend([
+            ("base_tw_2x", "00685L 底倉 (10%)", "#0284c7"),
+            ("base_us_2x", "00670L 底倉 (10%)", "#7c3aed"),
+        ])
+
+    for col, label, color in base_items:
+        fig_pledge.add_trace(go.Bar(
+            x=df_bar.index, y=df_bar[col] / 1e4,
+            name=label, marker_color=color, opacity=0.85
+        ))
+
+    fig_pledge.add_trace(go.Scatter(
+        x=df_bar.index, y=df_bar["max_loan_60"] / 1e4,
+        name="最高可質押額度 (60% 成數)",
+        line=dict(color="#facc15", width=2, dash="dash")
+    ))
+
+    fig_pledge.add_trace(go.Scatter(
+        x=df_bar.index, y=df_bar["safe_loan"] / 1e4,
+        name=f"安全質押額度 ({safe_ltv}% 成數 / 維持率 {maint_ratio:.0f}%)",
+        line=dict(color="#f43f5e", width=2.5)
+    ))
+
+    fig_pledge.update_layout(
+        title="不動底倉資金狀況與可股票質押金額趨勢（單位：萬元 TWD）",
+        barmode="stack",
+        height=460,
+        hovermode="x unified",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#111827",
+        yaxis_title="金額 (萬元 TWD)",
+        margin=dict(l=55, r=30, t=55, b=40)
+    )
+    fig_pledge.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+    st.plotly_chart(fig_pledge, use_container_width=True)
