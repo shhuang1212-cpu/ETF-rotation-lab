@@ -1,3 +1,5 @@
+import os
+import json
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -6,16 +8,69 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 # ==========================================
-# 1. 頁面設定
+# 1. 頁面設定與設定檔讀寫
 # ==========================================
 st.set_page_config(
-    page_title="ETF 動態存股與輪動回測儀表板 (十年版)",
+    page_title="ETF 動態存股與個人金流中樞 (十年版)",
     page_icon="📈",
     layout="wide"
 )
 
-st.title("📈 動態存股與正二／短債輪動策略儀表板（十年回測版）")
-st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜內建 ETF 分割斷層自動修復與台美 40% 跨池再平衡")
+CONFIG_FILE = "finance_config.json"
+DEFAULT_FIN_CONFIG = {
+    "salary_monthly": 12.0,        # 每月薪資(含獎金月攤, 萬元)
+    "rent_monthly": 3.5,           # 每月房屋租金淨收入(萬元)
+    "div_yield_pct": 2.2,          # 投資組合預估年化配息率(%)
+    "living_expense": 5.5,         # 每月固定生活費(萬元)
+    "house_value": 1800.0,         # 房屋目前估值(萬元)
+    "mortgage_bal": 900.0,         # 房貸剩餘本金(萬元)
+    "mortgage_rate": 2.25,         # 房貸年利率(%)
+    "mortgage_years": 25,          # 房貸剩餘年限(年)
+    "mortgage_grace": False,       # 是否在寬限期內
+    "personal_loan_bal": 120.0,    # 信貸剩餘本金(萬元)
+    "personal_loan_rate": 3.80,    # 信貸年利率(%)
+    "personal_loan_months": 60,    # 信貸剩餘期數(月)
+    "pledge_used": 100.0,          # 目前已質押借款(萬元)
+    "pledge_rate": 2.65,           # 股票質押年利率(%)
+    "policy_limit": 150.0,         # 保單總可貸額度(萬元)
+    "policy_used": 0.0,            # 保單目前已借(萬元)
+    "policy_rate": 3.50,           # 保單貸款年利率(%)
+    "cash_reserve": 60.0           # 手頭現金緊急預備金(萬元)
+}
+
+def load_finance_config():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+                merged = DEFAULT_FIN_CONFIG.copy()
+                merged.update(saved)
+                return merged
+        except Exception:
+            pass
+    return DEFAULT_FIN_CONFIG.copy()
+
+def save_finance_config(cfg):
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
+    """計算本息平均攤還月付金（單位：萬元）"""
+    if principal_wan <= 0:
+        return 0.0
+    r = (annual_rate_pct / 100.0) / 12.0
+    if grace_period or total_months <= 0:
+        return principal_wan * r
+    if r == 0:
+        return principal_wan / total_months
+    return principal_wan * (r * (1 + r) ** total_months) / ((1 + r) ** total_months - 1)
+
+st.title("📈 動態存股與個人金流活用儀表板（十年回測版）")
+st.caption("綜合積分 S = 0.65 × Z(20週) + 0.35 × Z(20月)｜每週四檢視｜整合 ETF 動態輪動、不動底倉質押與個人負債金流")
 
 TICKERS = {
     "tw_1x":   "0050.TW",
@@ -24,54 +79,85 @@ TICKERS = {
     "us_2x":   "00670L.TW",
     "bond":    "00865B.TW",
     "qqq":     "QQQ",
-    # 上市前無縫回補用代理標的
     "p_tw_2x": "00631L.TW",
     "p_us_2x": "QLD",
     "p_bond":  "SHV"
 }
 
+fin_cfg = load_finance_config()
+
 # ==========================================
 # 2. 側邊欄參數設定
 # ==========================================
 with st.sidebar:
-    st.header("⚙️ 回測基本設定")
-    start_date = st.date_input("回測起始日 (預設十年)", pd.to_datetime("2016-12-01"))
-    end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-05"))
-    initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
-    fee_rate = st.number_input("手續費率 (%)", min_value=0.0, max_value=0.5, value=0.05, step=0.01) / 100
-    tax_rate = st.number_input("賣出證交稅率 (%)", min_value=0.0, max_value=0.5, value=0.10, step=0.01) / 100
+    st.header("⚙️ 設定與輸入")
 
-    st.divider()
-    st.header("🎛️ 新版優化策略參數")
+    with st.expander("🏦 個人金流與負債設定 (分頁5)", expanded=True):
+        st.markdown("**薪資與租金收入**")
+        salary_m = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, float(fin_cfg["salary_monthly"]), 0.5)
+        rent_m = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, float(fin_cfg["rent_monthly"]), 0.5)
+        div_yield = st.slider("投資組合年化配息率 (%)", 0.0, 8.0, float(fin_cfg["div_yield_pct"]), 0.1)
+        living_m = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, float(fin_cfg["living_expense"]), 0.5)
+        cash_res = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, float(fin_cfg["cash_reserve"]), 10.0)
 
-    enable_pool_cap = st.checkbox(
-        "啟用台美 40% 上限跨池再平衡", value=True,
-        help="當台股或美股核心池（原型+正二）佔總資產超過 45% 時，自動將 5% 獲利轉往另一池原型，維持台40%/美40%均衡。"
-    )
+        st.markdown("**房貸與信貸參數**")
+        house_val = st.number_input("房屋目前估值 (萬)", 0.0, 20000.0, float(fin_cfg["house_value"]), 50.0)
+        mort_bal = st.number_input("房貸剩餘本金 (萬)", 0.0, 15000.0, float(fin_cfg["mortgage_bal"]), 10.0)
+        mort_rate = st.number_input("房貸年利率 (%)", 0.5, 10.0, float(fin_cfg["mortgage_rate"]), 0.05)
+        mort_yrs = st.number_input("房貸剩餘年限 (年)", 1, 40, int(fin_cfg["mortgage_years"]), 1)
+        mort_grace = st.checkbox("房貸寬限期中 (僅繳息)", value=bool(fin_cfg["mortgage_grace"]))
 
-    st.subheader("1. 雙週四：原型 ↔ 正二緩衝帶")
-    opt_delev = st.slider("高檔降槓桿 (>20W MA) S ≥", 1.0, 2.5, 1.80, 0.05)
-    opt_relev = st.slider("中低檔加槓桿 (<20W MA) S ≤", -0.5, 1.0, 0.20, 0.05)
+        pl_bal = st.number_input("個人信貸餘額 (萬)", 0.0, 1000.0, float(fin_cfg["personal_loan_bal"]), 10.0)
+        pl_rate = st.number_input("信貸年利率 (%)", 1.0, 15.0, float(fin_cfg["personal_loan_rate"]), 0.1)
+        pl_months = st.number_input("信貸剩餘期數 (月)", 1, 120, int(fin_cfg["personal_loan_months"]), 6)
 
-    st.subheader("2. 每週四：短債 ↔ 正二門檻")
-    opt_harvest_tw = st.slider("台股高檔收割入短債 S ≥", 1.5, 3.0, 2.20, 0.05)
-    opt_harvest_us = st.slider("美股高檔收割入短債 S ≥", 1.5, 3.0, 2.00, 0.05)
-    opt_rescue1 = st.slider("一階賣債抄底 (留10%債) S ≤", -2.0, -0.5, -1.20, 0.05)
-    opt_rescue2 = st.slider("二階賣債抄底 (留5%債) S ≤", -3.0, -1.0, -1.80, 0.05)
+        st.markdown("**股票質押與保單貸款**")
+        pledge_used = st.number_input("目前已質押借款 (萬)", 0.0, 5000.0, float(fin_cfg["pledge_used"]), 10.0)
+        pledge_rate = st.number_input("股票質押年利率 (%)", 1.0, 10.0, float(fin_cfg["pledge_rate"]), 0.05)
+        policy_lim = st.number_input("保單可貸總額度 (萬)", 0.0, 2000.0, float(fin_cfg["policy_limit"]), 10.0)
+        policy_used = st.number_input("保單目前已借 (萬)", 0.0, 2000.0, float(fin_cfg["policy_used"]), 10.0)
+        policy_rate = st.number_input("保單貸款年利率 (%)", 1.0, 10.0, float(fin_cfg["policy_rate"]), 0.1)
 
-    st.subheader("3. 每月最後一週：新資金存股門檻")
-    dca_bond_th = st.slider("轉存短債 S >", 0.8, 2.5, 1.20, 0.05)
-    dca_1x_th = st.slider("存原型下緣 S >", 0.0, 1.2, 0.50, 0.05)
-    dca_2x_low = st.slider("存2萬正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
-    dca_2x_disc = st.slider("存2萬正二需低於20W MA (%)", 0, 15, 5, 1) / 100.0
-    dca_boost_th = st.slider("加碼3萬正二 S ≤", -2.0, -0.5, -0.90, 0.05)
-    dca_boost_disc = st.slider("加碼3萬正二需低於20W MA (%)", 0, 20, 10, 1) / 100.0
+        if st.button("💾 儲存設定", type="primary", use_container_width=True):
+            new_cfg = {
+                "salary_monthly": salary_m, "rent_monthly": rent_m, "div_yield_pct": div_yield,
+                "living_expense": living_m, "cash_reserve": cash_res,
+                "house_value": house_val, "mortgage_bal": mort_bal, "mortgage_rate": mort_rate,
+                "mortgage_years": mort_yrs, "mortgage_grace": mort_grace,
+                "personal_loan_bal": pl_bal, "personal_loan_rate": pl_rate, "personal_loan_months": pl_months,
+                "pledge_used": pledge_used, "pledge_rate": pledge_rate,
+                "policy_limit": policy_lim, "policy_used": policy_used, "policy_rate": policy_rate
+            }
+            if save_finance_config(new_cfg):
+                st.success("已儲存至 finance_config.json！")
+            else:
+                st.warning("目前環境無法寫入本機檔案，設定僅於本次工作階段生效。")
+
+    with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
+        start_date = st.date_input("回測起始日 (預設十年)", pd.to_datetime("2016-12-01"))
+        end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-05"))
+        initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
+        fee_rate = st.number_input("手續費率 (%)", min_value=0.0, max_value=0.5, value=0.05, step=0.01) / 100
+        tax_rate = st.number_input("賣出證交稅率 (%)", min_value=0.0, max_value=0.5, value=0.10, step=0.01) / 100
+
+        enable_pool_cap = st.checkbox("啟用台美 40% 上限跨池再平衡", value=True)
+        opt_delev = st.slider("高檔降槓桿 (>20W MA) S ≥", 1.0, 2.5, 1.80, 0.05)
+        opt_relev = st.slider("中低檔加槓桿 (<20W MA) S ≤", -0.5, 1.0, 0.20, 0.05)
+        opt_harvest_tw = st.slider("台股高檔收割入短債 S ≥", 1.5, 3.0, 2.20, 0.05)
+        opt_harvest_us = st.slider("美股高檔收割入短債 S ≥", 1.5, 3.0, 2.00, 0.05)
+        opt_rescue1 = st.slider("一階賣債抄底 (留10%債) S ≤", -2.0, -0.5, -1.20, 0.05)
+        opt_rescue2 = st.slider("二階賣債抄底 (留5%債) S ≤", -3.0, -1.0, -1.80, 0.05)
+        dca_bond_th = st.slider("轉存短債 S >", 0.8, 2.5, 1.20, 0.05)
+        dca_1x_th = st.slider("存原型下緣 S >", 0.0, 1.2, 0.50, 0.05)
+        dca_2x_low = st.slider("存2萬正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
+        dca_2x_disc = st.slider("存2萬正二需低於20W MA (%)", 0, 15, 5, 1) / 100.0
+        dca_boost_th = st.slider("加碼3萬正二 S ≤", -2.0, -0.5, -0.90, 0.05)
+        dca_boost_disc = st.slider("加碼3萬正二需低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
 # ==========================================
 # 3. 資料下載、分割斷層修復、十年無縫回補與指標計算
 # ==========================================
 def fix_split_anomaly(series, drop_threshold=-0.45):
-    """偵測並自動修復 Yahoo Finance 未還原的 ETF 分割斷層 (如 00662 1拆5、0050 1拆4)"""
     s = series.dropna().copy()
     if len(s) < 2:
         return s
@@ -83,14 +169,12 @@ def fix_split_anomaly(series, drop_threshold=-0.45):
             prev_p = s.iloc[loc - 1]
             curr_p = s.iloc[loc]
             if curr_p > 0:
-                # 估算最接近的整數分割倍數 (例如 4 或 5)
                 ratio = round(prev_p / curr_p)
                 if ratio >= 2:
                     s.iloc[:loc] = s.iloc[:loc] / ratio
     return s
 
 def backfill_series(target_s, proxy_s):
-    """以 proxy_s 的日報酬率，從 target_s 第一個有效日往前無縫倒推歷史價格"""
     target_clean = target_s.dropna()
     proxy_clean = proxy_s.dropna()
     if target_clean.empty or proxy_clean.empty:
@@ -122,7 +206,6 @@ def fetch_and_prepare_data(start_str, end_str):
             continue
         if isinstance(df.columns, pd.MultiIndex):
             df = df.droplevel(1, axis=1)
-        # 先自動修復任何未還原的分割斷層
         raw[k] = fix_split_anomaly(df["Close"].dropna())
 
     if "tw_2x" in raw and "p_tw_2x" in raw:
@@ -140,7 +223,6 @@ def fetch_and_prepare_data(start_str, end_str):
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
     tw_anomaly_lock = (tw_daily_ret > 0.15).rolling(60).max().fillna(0).astype(bool)
 
-    # 每週四 (W-THU) 檢視與執行
     weekly = daily_df.resample("W-THU").last().dropna()
     weekly["tw_lock"] = tw_anomaly_lock.resample("W-THU").last().reindex(weekly.index).fillna(False)
 
@@ -168,7 +250,7 @@ def fetch_and_prepare_data(start_str, end_str):
     return weekly.loc[start_str:].dropna()
 
 # ==========================================
-# 4. 回測引擎 (含台美 40% 上限跨池再平衡)
+# 4. 回測引擎
 # ==========================================
 def run_backtest(df, mode="optimized", params=None):
     p0 = df.iloc[0]
@@ -211,18 +293,15 @@ def run_backtest(df, mode="optimized", params=None):
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
-        # --- 模組 A：每月最後一週存股 ---
         if row["is_month_end"]:
             if mode == "baseline_1x":
                 buy_asset("tw_1x", 20_000, row["tw_1x"])
                 buy_asset("us_1x", 20_000, row["us_1x"])
                 total_invested += 40_000
-
             elif mode == "baseline_2x":
                 buy_asset("tw_2x", 20_000, row["tw_2x"])
                 buy_asset("us_2x", 20_000, row["us_2x"])
                 total_invested += 40_000
-
             elif mode == "optimized":
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
                                               ("us", "us_1x", "us_2x", row["qqq"])]:
@@ -245,12 +324,10 @@ def run_backtest(df, mode="optimized", params=None):
                         buy_asset(a1, 20_000, row[a1]); total_invested += 20_000
                         ev[f"{prefix}_dca_1x"] = True
 
-        # --- 模組 B & C：優化策略動態換倉、跨池上限再平衡與短債避震 ---
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
 
-            # 隔週星期四：原型 <-> 正二轉換 + 台美 40% 上限跨池再平衡
             if i % 2 == 0:
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]),
                                               ("us", "us_1x", "us_2x", row["qqq"])]:
@@ -268,7 +345,6 @@ def run_backtest(df, mode="optimized", params=None):
                         if swap_asset(a1, a2, min(step, avail), row[a1], row[a2]):
                             ev[f"{prefix}_up"] = True
 
-                # 跨池 40% 上限控管 (容忍帶 +5%，超過 45% 時將 5% 原型轉往另一池原型)
                 if params.get("enable_pool_cap", True):
                     val = {k: shares[k] * row[k] for k in shares}
                     total_eq = sum(val.values())
@@ -282,7 +358,6 @@ def run_backtest(df, mode="optimized", params=None):
                         excess = min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10))
                         swap_asset("us_1x", "tw_1x", excess, row["us_1x"], row["tw_1x"])
 
-            # 每週星期四：短債 <-> 正二轉換
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
             bond_w = val["bond"] / total_eq
@@ -370,11 +445,8 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         bot_title = f"{title_symbol} — 過去十年每週四 S 值走勢（轉存短債 > +{params['dca_bond']:.2f} / 存原型 > +{params['dca_1x']:.2f} / 加碼3萬正二 ≤ {params['dca_boost']:.2f}）"
 
     fig = make_subplots(
-        rows=2, cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.09,
-        row_heights=[0.66, 0.34],
-        subplot_titles=(top_title, bot_title)
+        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
+        row_heights=[0.66, 0.34], subplot_titles=(top_title, bot_title)
     )
 
     regimes = np.where(
@@ -397,17 +469,8 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             )
             start_idx = idx
 
-    fig.add_trace(go.Scatter(
-        x=dates, y=df_price[price_col],
-        name="Weekly Close (週四收盤)",
-        line=dict(color="#f8fafc", width=1.8)
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x=dates, y=df_price[ma_col],
-        name="20W MA (20週均線)",
-        line=dict(color="#94a3b8", width=1.2, dash="dash")
-    ), row=1, col=1)
+    fig.add_trace(go.Scatter(x=dates, y=df_price[price_col], name="Weekly Close (週四收盤)", line=dict(color="#f8fafc", width=1.8)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=dates, y=df_price[ma_col], name="20W MA (20週均線)", line=dict(color="#94a3b8", width=1.2, dash="dash")), row=1, col=1)
 
     if view_mode == "周_ETF轉換策略":
         up_mask = df_events[f"{prefix}_up"]
@@ -415,91 +478,36 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         harv_mask = df_events[f"{prefix}_harvest"]
         resc_mask = df_events[f"{prefix}_rescue"]
 
-        fig.add_trace(go.Scatter(
-            x=dates[up_mask], y=df_price.loc[up_mask, price_col],
-            mode="markers", name="提升正二 (+5%)",
-            marker=dict(symbol="triangle-up", size=10, color="#4ade80", line=dict(color="#ffffff", width=0.8))
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[down_mask], y=df_price.loc[down_mask, price_col],
-            mode="markers", name="調降正二 (-5%)",
-            marker=dict(symbol="triangle-down", size=10, color="#f87171", line=dict(color="#ffffff", width=0.8))
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[harv_mask], y=df_price.loc[harv_mask, price_col],
-            mode="markers", name="00865B 收割 (+5%入債)",
-            marker=dict(symbol="diamond", size=9, color="#60a5fa", line=dict(color="#ffffff", width=0.8))
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[resc_mask], y=df_price.loc[resc_mask, price_col],
-            mode="markers", name="00865B 賣債買正二 (-5%轉正二)",
-            marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))
-        ), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[up_mask], y=df_price.loc[up_mask, price_col], mode="markers", name="提升正二 (+5%)", marker=dict(symbol="triangle-up", size=10, color="#4ade80", line=dict(color="#ffffff", width=0.8))), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[down_mask], y=df_price.loc[down_mask, price_col], mode="markers", name="調降正二 (-5%)", marker=dict(symbol="triangle-down", size=10, color="#f87171", line=dict(color="#ffffff", width=0.8))), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[harv_mask], y=df_price.loc[harv_mask, price_col], mode="markers", name="00865B 收割 (+5%入債)", marker=dict(symbol="diamond", size=9, color="#60a5fa", line=dict(color="#ffffff", width=0.8))), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[resc_mask], y=df_price.loc[resc_mask, price_col], mode="markers", name="00865B 賣債買正二 (-5%轉正二)", marker=dict(symbol="diamond", size=9, color="#facc15", line=dict(color="#0f172a", width=0.8))), row=1, col=1)
 
         fig.add_hline(y=harv_th,           line_dash="dash", line_color="#f43f5e", line_width=1.2, row=2, col=1)
         fig.add_hline(y=params["delev"],   line_dash="dot",  line_color="#fb923c", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["relev"],   line_dash="dot",  line_color="#34d399", line_width=1.0, row=2, col=1)
         fig.add_hline(y=params["rescue1"], line_dash="dash", line_color="#eab308", line_width=1.1, row=2, col=1)
         fig.add_hline(y=params["rescue2"], line_dash="dash", line_color="#3b82f6", line_width=1.2, row=2, col=1)
-
     else:
         dca_1x_mask = df_events[f"{prefix}_dca_1x"]
         dca_2x_mask = df_events[f"{prefix}_dca_2x"]
         dca_bond_mask = df_events[f"{prefix}_dca_bond"]
         dca_boost_mask = df_events[f"{prefix}_dca_boost"]
 
-        fig.add_trace(go.Scatter(
-            x=dates[dca_1x_mask], y=df_price.loc[dca_1x_mask, price_col],
-            mode="markers", name="月存 2萬原型",
-            marker=dict(symbol="circle-open", size=8, color="#cbd5e1", line=dict(width=1.8))
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[dca_2x_mask], y=df_price.loc[dca_2x_mask, price_col],
-            mode="markers", name="月存 2萬正二",
-            marker=dict(symbol="circle", size=7, color="#2dd4bf")
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[dca_bond_mask], y=df_price.loc[dca_bond_mask, price_col],
-            mode="markers", name="月存 2萬短債",
-            marker=dict(symbol="square", size=7, color="#93c5fd")
-        ), row=1, col=1)
-
-        fig.add_trace(go.Scatter(
-            x=dates[dca_boost_mask], y=df_price.loc[dca_boost_mask, price_col],
-            mode="markers", name="★ 加碼存 3萬正二",
-            marker=dict(symbol="star", size=14, color="#f97316", line=dict(color="#ffffff", width=0.8))
-        ), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[dca_1x_mask], y=df_price.loc[dca_1x_mask, price_col], mode="markers", name="月存 2萬原型", marker=dict(symbol="circle-open", size=8, color="#cbd5e1", line=dict(width=1.8))), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[dca_2x_mask], y=df_price.loc[dca_2x_mask, price_col], mode="markers", name="月存 2萬正二", marker=dict(symbol="circle", size=7, color="#2dd4bf")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[dca_bond_mask], y=df_price.loc[dca_bond_mask, price_col], mode="markers", name="月存 2萬短債", marker=dict(symbol="square", size=7, color="#93c5fd")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=dates[dca_boost_mask], y=df_price.loc[dca_boost_mask, price_col], mode="markers", name="★ 加碼存 3萬正二", marker=dict(symbol="star", size=14, color="#f97316", line=dict(color="#ffffff", width=0.8))), row=1, col=1)
 
         fig.add_hline(y=params["dca_bond"],  line_dash="dash", line_color="#93c5fd", line_width=1.2, row=2, col=1)
         fig.add_hline(y=params["dca_1x"],    line_dash="dot",  line_color="#cbd5e1", line_width=1.1, row=2, col=1)
         fig.add_hline(y=params["dca_boost"], line_dash="dash", line_color="#f97316", line_width=1.3, row=2, col=1)
 
-    fig.add_trace(go.Scatter(
-        x=dates, y=df_price[s_col],
-        name="每週綜合積分 S",
-        line=dict(color="#60a5fa", width=1.6)
-    ), row=2, col=1)
+    fig.add_trace(go.Scatter(x=dates, y=df_price[s_col], name="每週綜合積分 S", line=dict(color="#60a5fa", width=1.6)), row=2, col=1)
 
     fig.update_layout(
-        height=690,
-        template="plotly_dark",
-        paper_bgcolor="#0f172a",
-        plot_bgcolor="#111827",
-        hovermode="x unified",
-        legend=dict(
-            orientation="h",
-            yanchor="bottom", y=1.05,
-            xanchor="center", x=0.5,
-            bgcolor="rgba(15, 23, 42, 0.85)",
-            bordercolor="rgba(148, 163, 184, 0.2)",
-            borderwidth=1,
-            font=dict(size=11)
-        ),
+        height=690, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="center", x=0.5, bgcolor="rgba(15, 23, 42, 0.85)", bordercolor="rgba(148, 163, 184, 0.2)", borderwidth=1, font=dict(size=11)),
         margin=dict(l=50, r=30, t=95, b=40)
     )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
@@ -570,82 +578,35 @@ summary_df = pd.DataFrame([
 ])
 st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
-# --- 圖表分頁 ---
-tab_tw, tab_us, tab_perf, tab_val = st.tabs([
+# --- 五大圖表分頁 ---
+tab_tw, tab_us, tab_perf, tab_val, tab_hub = st.tabs([
     "🇹🇼 0050.TW 週股價與執行訊號",
     "🇺🇸 QQQ 週股價與執行訊號",
     "📈 淨值、回撤與動態配置整合圖",
-    "💰 優化策略淨值配置"
+    "💰 優化策略淨值配置",
+    "🏦 個人金流與資金活用中樞"
 ])
 
 with tab_tw:
-    tw_view = st.radio(
-        "選擇圖表顯示模式：",
-        ["周_ETF轉換策略", "月_存股策略"],
-        horizontal=True,
-        key="tw_view_radio"
-    )
-    fig_tw = plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view)
-    st.plotly_chart(fig_tw, use_container_width=True)
+    tw_view = st.radio("選擇圖表顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_view_radio")
+    st.plotly_chart(plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view), use_container_width=True)
 
 with tab_us:
-    us_view = st.radio(
-        "選擇圖表顯示模式：",
-        ["周_ETF轉換策略", "月_存股策略"],
-        horizontal=True,
-        key="us_view_radio"
-    )
-    fig_us = plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view)
-    st.plotly_chart(fig_us, use_container_width=True)
+    us_view = st.radio("選擇圖表顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_view_radio")
+    st.plotly_chart(plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view), use_container_width=True)
 
 with tab_perf:
     fig_comb = make_subplots(
-        rows=3, cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.06,
-        row_heights=[0.46, 0.22, 0.32],
-        subplot_titles=(
-            "總資產淨值曲線 (萬元 TWD)",
-            "歷史回撤幅度 MDD (%)",
-            "優化策略動態資產配置佔比 (%)"
-        )
+        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32],
+        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態資產配置佔比 (%)")
     )
+    fig_comb.add_trace(go.Scatter(x=res_1x.index, y=res_1x["Equity"]/1e4, name="0050+00662", legendgroup="perf", legendgrouptitle_text="績效對比", line=dict(dash="dash", color="#94a3b8")), row=1, col=1)
+    fig_comb.add_trace(go.Scatter(x=res_2x.index, y=res_2x["Equity"]/1e4, name="00685L + 00670L", legendgroup="perf", line=dict(color="#f59e0b")), row=1, col=1)
+    fig_comb.add_trace(go.Scatter(x=res_opt.index, y=res_opt["Equity"]/1e4, name="優化策略", legendgroup="perf", line=dict(color="#10b981", width=2.5)), row=1, col=1)
 
-    fig_comb.add_trace(go.Scatter(
-        x=res_1x.index, y=res_1x["Equity"]/1e4,
-        name="0050+00662", legendgroup="perf", legendgrouptitle_text="績效對比",
-        line=dict(dash="dash", color="#94a3b8")
-    ), row=1, col=1)
-
-    fig_comb.add_trace(go.Scatter(
-        x=res_2x.index, y=res_2x["Equity"]/1e4,
-        name="00685L + 00670L", legendgroup="perf",
-        line=dict(color="#f59e0b")
-    ), row=1, col=1)
-
-    fig_comb.add_trace(go.Scatter(
-        x=res_opt.index, y=res_opt["Equity"]/1e4,
-        name="優化策略", legendgroup="perf",
-        line=dict(color="#10b981", width=2.5)
-    ), row=1, col=1)
-
-    fig_comb.add_trace(go.Scatter(
-        x=res_1x.index, y=res_1x["Drawdown"]*100,
-        name="0050+00662 MDD", legendgroup="perf", showlegend=False,
-        line=dict(dash="dash", color="#94a3b8")
-    ), row=2, col=1)
-
-    fig_comb.add_trace(go.Scatter(
-        x=res_2x.index, y=res_2x["Drawdown"]*100,
-        name="00685L + 00670L MDD", legendgroup="perf", showlegend=False,
-        line=dict(color="#f59e0b")
-    ), row=2, col=1)
-
-    fig_comb.add_trace(go.Scatter(
-        x=res_opt.index, y=res_opt["Drawdown"]*100,
-        name="優化策略 MDD", legendgroup="perf", showlegend=False,
-        line=dict(color="#10b981", width=2)
-    ), row=2, col=1)
+    fig_comb.add_trace(go.Scatter(x=res_1x.index, y=res_1x["Drawdown"]*100, name="0050+00662 MDD", legendgroup="perf", showlegend=False, line=dict(dash="dash", color="#94a3b8")), row=2, col=1)
+    fig_comb.add_trace(go.Scatter(x=res_2x.index, y=res_2x["Drawdown"]*100, name="00685L + 00670L MDD", legendgroup="perf", showlegend=False, line=dict(color="#f59e0b")), row=2, col=1)
+    fig_comb.add_trace(go.Scatter(x=res_opt.index, y=res_opt["Drawdown"]*100, name="優化策略 MDD", legendgroup="perf", showlegend=False, line=dict(color="#10b981", width=2)), row=2, col=1)
 
     alloc_items = [
         ("w_tw_1x", "0050 (台原型)", "#38bdf8"),
@@ -655,51 +616,27 @@ with tab_perf:
         ("w_bond",  "00865B (美短債)", "#34d399"),
     ]
     for idx, (col, label, color) in enumerate(alloc_items):
-        fig_comb.add_trace(go.Scatter(
-            x=res_opt.index, y=res_opt[col]*100,
-            name=label,
-            legendgroup="alloc",
-            legendgrouptitle_text="優化策略配置" if idx == 0 else None,
-            stackgroup="one", mode="none", fillcolor=color
-        ), row=3, col=1)
+        fig_comb.add_trace(go.Scatter(x=res_opt.index, y=res_opt[col]*100, name=label, legendgroup="alloc", legendgrouptitle_text="優化策略配置" if idx == 0 else None, stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
-    fig_comb.update_layout(
-        height=880,
-        hovermode="x unified",
-        template="plotly_dark",
-        paper_bgcolor="#0f172a",
-        plot_bgcolor="#111827",
-        legend=dict(tracegroupgap=25),
-        margin=dict(l=55, r=30, t=50, b=40)
-    )
-
+    fig_comb.update_layout(height=880, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", legend=dict(tracegroupgap=25), margin=dict(l=55, r=30, t=50, b=40))
     fig_comb.update_yaxes(title_text="萬元", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig_comb.update_yaxes(title_text="MDD (%)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
     fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
     fig_comb.update_xaxes(gridcolor="rgba(148, 163, 184, 0.08)")
-
     st.plotly_chart(fig_comb, use_container_width=True)
 
 with tab_val:
     st.subheader("💰 優化策略實際金額配置與底倉質押評估")
-
     ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.5, 1.5])
     with ctrl1:
         bar_freq = st.radio("柱狀圖顯示週期：", ["月底", "季底", "每週"], horizontal=True, key="bar_freq_radio")
     with ctrl2:
         safe_ltv = st.slider("安全質押成數 (%)（預設 40% ≈ 維持率 250%）", 20, 60, 40, 5)
     with ctrl3:
-        include_2x_base = st.checkbox("質押底倉納入正二底倉 (00685L/00670L)", value=False,
-                                      help="多數券商以原型 ETF (0050/00662/00865B) 為主要質押標的；若券商開放正二質押可勾選此項。")
+        include_2x_base = st.checkbox("質押底倉納入正二底倉 (00685L/00670L)", value=False)
 
-    if bar_freq == "月底":
-        df_bar = res_opt.resample("ME").last().dropna()
-    elif bar_freq == "季底":
-        df_bar = res_opt.resample("QE").last().dropna()
-    else:
-        df_bar = res_opt.copy()
+    df_bar = res_opt.resample("ME").last().dropna() if bar_freq == "月底" else (res_opt.resample("QE").last().dropna() if bar_freq == "季底" else res_opt.copy())
 
-    # 計算各檔不動底倉實際金額 (TWD)
     df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
     df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
     df_bar["base_bond"]  = np.minimum(df_bar["v_bond"],  df_bar["Equity"] * 0.05)
@@ -707,10 +644,7 @@ with tab_val:
     df_bar["base_us_2x"] = np.minimum(df_bar["v_us_2x"], df_bar["Equity"] * 0.10)
 
     if include_2x_base:
-        df_bar["pledge_base_total"] = (
-            df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"]
-            + df_bar["base_tw_2x"] + df_bar["base_us_2x"]
-        )
+        df_bar["pledge_base_total"] = df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"] + df_bar["base_tw_2x"] + df_bar["base_us_2x"]
     else:
         df_bar["pledge_base_total"] = df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"]
 
@@ -725,133 +659,279 @@ with tab_val:
     k3.metric("最高可貸額度 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬")
     k4.metric(f"安全建議額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%")
 
-    # 圖表 1：優化策略實際金額堆疊柱狀圖
     fig_val_bar = go.Figure()
-    val_items = [
-        ("v_tw_1x", "0050 (台原型)", "#38bdf8"),
-        ("v_tw_2x", "00685L (台正二)", "#0284c7"),
-        ("v_us_1x", "00662 (美原型)", "#a78bfa"),
-        ("v_us_2x", "00670L (美正二)", "#7c3aed"),
-        ("v_bond",  "00865B (美短債)", "#34d399"),
-    ]
-    for col, label, color in val_items:
-        fig_val_bar.add_trace(go.Bar(
-            x=df_bar.index, y=df_bar[col] / 1e4,
-            name=label, marker_color=color
-        ))
-
-    fig_val_bar.add_trace(go.Scatter(
-        x=df_bar.index, y=df_bar["Equity"] / 1e4,
-        name="總資產淨值線",
-        line=dict(color="#f8fafc", width=2)
-    ))
-
-    fig_val_bar.update_layout(
-        title=f"優化策略各標的實際金額配置柱狀圖（單位：萬元 TWD｜{bar_freq}）",
-        barmode="stack",
-        height=460,
-        hovermode="x unified",
-        template="plotly_dark",
-        paper_bgcolor="#0f172a",
-        plot_bgcolor="#111827",
-        yaxis_title="實際金額 (萬元 TWD)",
-        margin=dict(l=55, r=30, t=55, b=40)
-    )
-    fig_val_bar.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+    for col, label, color in [("v_tw_1x", "0050 (台原型)", "#38bdf8"), ("v_tw_2x", "00685L (台正二)", "#0284c7"), ("v_us_1x", "00662 (美原型)", "#a78bfa"), ("v_us_2x", "00670L (美正二)", "#7c3aed"), ("v_bond", "00865B (美短債)", "#34d399")]:
+        fig_val_bar.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
+    fig_val_bar.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產淨值線", line=dict(color="#f8fafc", width=2)))
+    fig_val_bar.update_layout(title=f"優化策略各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}）", barmode="stack", height=460, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", yaxis_title="實際金額 (萬元 TWD)", margin=dict(l=55, r=30, t=55, b=40))
     st.plotly_chart(fig_val_bar, use_container_width=True)
 
-    # 圖表 2：底倉資金狀況與可股票質押金額圖
     fig_pledge = go.Figure()
-    base_items = [
-        ("base_tw_1x", "0050 底倉 (10%)", "#38bdf8"),
-        ("base_us_1x", "00662 底倉 (10%)", "#a78bfa"),
-        ("base_bond",  "00865B 底倉 (5%)", "#34d399"),
-    ]
+    base_items = [("base_tw_1x", "0050 底倉 (10%)", "#38bdf8"), ("base_us_1x", "00662 底倉 (10%)", "#a78bfa"), ("base_bond", "00865B 底倉 (5%)", "#34d399")]
     if include_2x_base:
-        base_items.extend([
-            ("base_tw_2x", "00685L 底倉 (10%)", "#0284c7"),
-            ("base_us_2x", "00670L 底倉 (10%)", "#7c3aed"),
-        ])
-
+        base_items.extend([("base_tw_2x", "00685L 底倉 (10%)", "#0284c7"), ("base_us_2x", "00670L 底倉 (10%)", "#7c3aed")])
     for col, label, color in base_items:
-        fig_pledge.add_trace(go.Bar(
-            x=df_bar.index, y=df_bar[col] / 1e4,
-            name=label, marker_color=color, opacity=0.85
-        ))
-
-    fig_pledge.add_trace(go.Scatter(
-        x=df_bar.index, y=df_bar["max_loan_60"] / 1e4,
-        name="最高可質押額度 (60% 成數)",
-        line=dict(color="#facc15", width=2, dash="dash")
-    ))
-
-    fig_pledge.add_trace(go.Scatter(
-        x=df_bar.index, y=df_bar["safe_loan"] / 1e4,
-        name=f"安全質押額度 ({safe_ltv}% 成數 / 維持率 {maint_ratio:.0f}%)",
-        line=dict(color="#f43f5e", width=2.5)
-    ))
-
-    fig_pledge.update_layout(
-        title="不動底倉資金狀況與可股票質押金額趨勢（單位：萬元 TWD）",
-        barmode="stack",
-        height=460,
-        hovermode="x unified",
-        template="plotly_dark",
-        paper_bgcolor="#0f172a",
-        plot_bgcolor="#111827",
-        yaxis_title="金額 (萬元 TWD)",
-        margin=dict(l=55, r=30, t=55, b=40)
-    )
-    fig_pledge.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+        fig_pledge.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
+    fig_pledge.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="最高可質押額度 (60% 成數)", line=dict(color="#facc15", width=2, dash="dash")))
+    fig_pledge.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"安全質押額度 ({safe_ltv}% 成數 / 維持率 {maint_ratio:.0f}%)", line=dict(color="#f43f5e", width=2.5)))
+    fig_pledge.update_layout(title="不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD）", barmode="stack", height=460, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", yaxis_title="金額 (萬元 TWD)", margin=dict(l=55, r=30, t=55, b=40))
     st.plotly_chart(fig_pledge, use_container_width=True)
 
-    # 圖表 3：股市大跌壓力測試表 (維持率試算)
     st.divider()
     st.subheader("🛡️ 底倉質押維持率壓力測試表（依最新一期底倉試算）")
-    st.caption("假設：原型 ETF (0050/00662) 依股市跌幅下跌、美短債 (00865B) 跌幅 0%、正二 ETF (若納入) 以 2 倍跌幅計算。台股質押追繳線為 130%。")
-
-    stress_scenarios = [
-        ("目前水位 (0%)", 0.00),
-        ("中度修正 (-20%)", 0.20),
-        ("熊市大跌 (-30%)", 0.30),
-        ("極端股災 (-40%)", 0.40),
-        ("金融海嘯 (-50%)", 0.50),
-    ]
-
-    loan_safe = last_bar["safe_loan"]
-    loan_max = last_bar["max_loan_60"]
-
+    stress_scenarios = [("目前水位 (0%)", 0.00), ("中度修正 (-20%)", 0.20), ("熊市大跌 (-30%)", 0.30), ("極端股災 (-40%)", 0.40), ("金融海嘯 (-50%)", 0.50)]
+    loan_safe, loan_max = last_bar["safe_loan"], last_bar["max_loan_60"]
     def get_risk_badge(ratio):
-        if ratio < 130:
-            return "🔴 觸及追繳 (<130%)"
-        elif ratio < 160:
-            return "🟡 警戒區 (130%~160%)"
-        else:
-            return "🟢 安全 (≥160%)"
+        return "🔴 觸及追繳 (<130%)" if ratio < 130 else ("🟡 警戒區 (130%~160%)" if ratio < 160 else "🟢 安全 (≥160%)")
 
     stress_rows = []
     for label, drop in stress_scenarios:
         eq_1x_val = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drop)
         bond_val = last_bar["base_bond"]
-        eq_2x_val = (
-            (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drop)
-            if include_2x_base else 0.0
-        )
-        stressed_collateral = eq_1x_val + bond_val + eq_2x_val
-
-        mr_safe = (stressed_collateral / loan_safe) * 100 if loan_safe > 0 else 0
-        mr_max = (stressed_collateral / loan_max) * 100 if loan_max > 0 else 0
-        shortfall_safe = max(0.0, loan_safe * 1.30 - stressed_collateral)
-
+        eq_2x_val = (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drop) if include_2x_base else 0.0
+        stressed_col = eq_1x_val + bond_val + eq_2x_val
+        mr_safe = (stressed_col / loan_safe) * 100 if loan_safe > 0 else 0
+        mr_max = (stressed_col / loan_max) * 100 if loan_max > 0 else 0
         stress_rows.append({
-            "壓力情境": label,
-            "擔保品剩餘市值 (萬)": round(stressed_collateral / 1e4, 1),
-            f"安全借款 {safe_ltv}% 維持率 (%)": round(mr_safe, 1),
-            f"安全借款 {safe_ltv}% 狀態": get_risk_badge(mr_safe),
-            "借滿 60% 維持率 (%)": round(mr_max, 1),
-            "借滿 60% 狀態": get_risk_badge(mr_max),
-            "安全借款補繳缺口 (萬)": round(shortfall_safe / 1e4, 1),
+            "壓力情境": label, "擔保品剩餘市值 (萬)": round(stressed_col/1e4, 1),
+            f"安全借款 {safe_ltv}% 維持率 (%)": round(mr_safe, 1), f"安全借款 {safe_ltv}% 狀態": get_risk_badge(mr_safe),
+            "借滿 60% 維持率 (%)": round(mr_max, 1), "借滿 60% 狀態": get_risk_badge(mr_max),
+            "安全借款補繳缺口 (萬)": round(max(0.0, loan_safe * 1.30 - stressed_col)/1e4, 1),
         })
+    st.dataframe(pd.DataFrame(stress_rows), use_container_width=True, hide_index=True)
 
-    stress_df = pd.DataFrame(stress_rows)
-    st.dataframe(stress_df, use_container_width=True, hide_index=True)
+# ==========================================
+# 7. 第五分頁：個人金流與資金活用中樞
+# ==========================================
+with tab_hub:
+    # --- 串聯最新投資組合市值與不動底倉 ---
+    last_opt = res_opt.iloc[-1]
+    port_val_wan = last_opt["Equity"] / 1e4
+    div_m = port_val_wan * (div_yield / 100.0) / 12.0  # ETF 預估月配息 (萬)
+
+    # 計算各項月繳金額 (萬)
+    mort_pmt = calc_pmt_wan(mort_bal, mort_rate, mort_yrs * 12, grace_period=mort_grace)
+    pl_pmt = calc_pmt_wan(pl_bal, pl_rate, pl_months, grace_period=False)
+    pledge_int_m = pledge_used * (pledge_rate / 100.0) / 12.0
+    policy_int_m = policy_used * (policy_rate / 100.0) / 12.0
+    other_int_m = pledge_int_m + policy_int_m
+
+    total_income_m = salary_m + rent_m + div_m
+    total_debt_pmt_m = mort_pmt + pl_pmt + other_int_m
+    free_cf_m = total_income_m - living_m - total_debt_pmt_m
+
+    dti_pct = (total_debt_pmt_m / total_income_m * 100.0) if total_income_m > 0 else 0.0
+    passive_cov_pct = ((rent_m + div_m) / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
+
+    # 計算真實總槓桿倍數 (含正二 2x 曝險 + 房產)
+    invest_exposure_wan = (
+        (last_opt["v_tw_1x"] + last_opt["v_us_1x"] + last_opt["v_bond"]) * 1.0
+        + (last_opt["v_tw_2x"] + last_opt["v_us_2x"]) * 2.0
+    ) / 1e4
+    total_assets_wan = port_val_wan + house_val + cash_res
+    total_debt_wan = mort_bal + pl_bal + pledge_used + policy_used
+    net_worth_wan = total_assets_wan - total_debt_wan
+    real_leverage = (invest_exposure_wan + house_val) / net_worth_wan if net_worth_wan > 0 else 9.99
+
+    # 計算各融資工具「剩餘可動用安全額度」(萬)
+    avail_mort_refi = max(0.0, house_val * 0.70 - mort_bal)
+    pledge_base_wan = last_bar["pledge_base_total"] / 1e4
+    avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - pledge_used)
+    avail_policy = max(0.0, policy_lim - policy_used)
+    # 估算信貸法定上限 (約月薪 22 倍扣除已借)
+    avail_pl = max(0.0, salary_m * 22.0 - pl_bal)
+
+    # --- 頂部 4 張核心健康 KPI 卡片 ---
+    st.subheader("🏦 個人金流與資金活用中樞")
+    h1, h2, h3, h4 = st.columns(4)
+
+    with h1:
+        dca_status = "足夠支應 4~6 萬存股" if free_cf_m >= 6.0 else ("足夠常態 4 萬存股" if free_cf_m >= 4.0 else "低於 4 萬存股基準")
+        st.metric("每月自由現金流 (存股餘裕)", f"{free_cf_m:,.2f} 萬", dca_status)
+    with h2:
+        dti_badge = "🟢 安全綠燈" if dti_pct < 40 else ("🟡 警戒黃燈" if dti_pct <= 50 else "🔴 紅燈過高")
+        st.metric("負債收支比 DTI", f"{dti_pct:.1f}%", dti_badge, delta_color="off")
+    with h3:
+        lev_badge = "🟢 穩健" if real_leverage < 1.8 else ("🟡 積極" if real_leverage <= 2.4 else "🔴 高槓桿警戒")
+        st.metric("整體真實槓桿倍數", f"{real_leverage:.2f}x", f"{lev_badge}｜淨值 {net_worth_wan:,.0f} 萬", delta_color="off")
+    with h4:
+        st.metric("被動收入覆蓋率", f"{passive_cov_pct:.1f}%", f"租金+股息 {rent_m + div_m:,.2f} 萬/月")
+
+    st.divider()
+
+    # --- 中段雙圖表：每月現金流向桑基圖 + 資金成本階梯與可動用備用額度 ---
+    col_left, col_right = st.columns([1.15, 1.0])
+
+    with col_left:
+        labels = [
+            "薪資收入", "房屋租金", "ETF 預估股息",     # 0, 1, 2
+            "每月總收入",                               # 3
+            "固定生活費", "房貸月繳", "信貸月繳",       # 4, 5, 6
+            "質押與保單息", "存股餘裕"                  # 7, 8
+        ]
+        node_colors = [
+            "#06b6d4", "#10b981", "#22c55e",
+            "#3b82f6",
+            "#a855f7", "#ef4444", "#8b5cf6",
+            "#f59e0b", "#eab308"
+        ]
+        src, tgt, vals, l_colors = [], [], [], []
+
+        def add_link(s, t, v, c):
+            if v > 0.01:
+                src.append(s); tgt.append(t); vals.append(round(v, 2)); l_colors.append(c)
+
+        add_link(0, 3, salary_m, "rgba(6, 182, 212, 0.45)")
+        add_link(1, 3, rent_m,   "rgba(16, 185, 129, 0.45)")
+        add_link(2, 3, div_m,    "rgba(34, 197, 94, 0.45)")
+
+        add_link(3, 4, living_m,             "rgba(168, 85, 247, 0.45)")
+        add_link(3, 5, mort_pmt,             "rgba(239, 68, 68, 0.45)")
+        add_link(3, 6, pl_pmt,               "rgba(139, 92, 246, 0.45)")
+        add_link(3, 7, other_int_m,          "rgba(245, 158, 11, 0.45)")
+        add_link(3, 8, max(0.0, free_cf_m),  "rgba(234, 179, 8, 0.55)")
+
+        fig_sankey = go.Figure(data=[go.Sankey(
+            node=dict(
+                pad=18, thickness=18,
+                line=dict(color="#1e293b", width=0.5),
+                label=labels, color=node_colors
+            ),
+            link=dict(source=src, target=tgt, value=vals, color=l_colors)
+        )])
+        fig_sankey.update_layout(
+            title="每月現金流向圖（單位：萬元 TWD）",
+            height=400, template="plotly_dark",
+            paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+            font=dict(size=12, color="#f8fafc"),
+            margin=dict(l=15, r=15, t=50, b=20)
+        )
+        st.plotly_chart(fig_sankey, use_container_width=True)
+
+    with col_right:
+        ladder_df = pd.DataFrame([
+            {"工具": "房貸增貸空間 (7成)", "可用額度(萬)": avail_mort_refi, "利率(%)": mort_rate, "顏色": "#06b6d4"},
+            {"工具": f"底倉股票質押 ({safe_ltv}%安全)", "可用額度(萬)": avail_pledge_safe, "利率(%)": pledge_rate, "顏色": "#10b981"},
+            {"工具": "保單貸款空間", "可用額度(萬)": avail_policy, "利率(%)": policy_rate, "顏色": "#8b5cf6"},
+            {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": pl_rate, "顏色": "#ec4899"},
+        ]).sort_values("利率(%)", ascending=False)  # 讓最低利率排在最上方
+
+        fig_ladder = go.Figure()
+        fig_ladder.add_trace(go.Bar(
+            y=ladder_df["工具"],
+            x=ladder_df["可用額度(萬)"],
+            orientation="h",
+            marker_color=ladder_df["顏色"],
+            text=[f"{v:,.0f} 萬 (利率 {r:.2f}%)" for v, r in zip(ladder_df["可用額度(萬)"], ladder_df["利率(%)"])],
+            textposition="auto"
+        ))
+        fig_ladder.update_layout(
+            title="資金成本階梯與可動用備用額度（由低息至高息排序）",
+            xaxis_title="剩餘可動用額度 (萬元 TWD)",
+            height=400, template="plotly_dark",
+            paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+            margin=dict(l=15, r=25, t=50, b=40)
+        )
+        fig_ladder.update_xaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+        st.plotly_chart(fig_ladder, use_container_width=True)
+
+    # --- 底部：資金活用診斷與股災 -40% 存活壓力測試 ---
+    st.divider()
+    st.subheader("🧭 資金活用診斷與股災壓力測試")
+
+    diag_l, diag_r = st.columns([1.0, 1.35])
+
+    # 計算 -40% 股災維持率與 6 個月現金流防禦力
+    eq1x_base = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) / 1e4
+    bond_base = last_bar["base_bond"] / 1e4
+    eq2x_base = (last_bar["base_tw_2x"] + last_bar["base_us_2x"]) / 1e4 if include_2x_base else 0.0
+    crash40_col = eq1x_base * 0.60 + bond_base + eq2x_base * 0.20
+    crash40_mr = (crash40_col / pledge_used * 100.0) if pledge_used > 0 else 999.0
+
+    # 股災時假設租金短少 30%、股息減半，檢查手頭現金+短債是否夠付 6 個月房貸與信貸
+    stressed_monthly_need = max(0.0, (living_m + total_debt_pmt_m) - (salary_m + rent_m * 0.7 + div_m * 0.5))
+    liquid_buffer_wan = cash_res + (last_opt["v_bond"] / 1e4)
+    months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
+
+    with diag_l:
+        st.markdown("#### 🩺 財務健康診查燈號")
+        b1, b2 = st.columns(2)
+        if dti_pct < 40:
+            b1.success(f"🟢 負債比健康\n\nDTI = {dti_pct:.1f}%")
+        else:
+            b1.warning(f"🟡 負債比偏高\n\nDTI = {dti_pct:.1f}%")
+
+        if crash40_mr >= 130:
+            mr_txt = "無質押負債" if pledge_used == 0 else f"維持率 {crash40_mr:.0f}%"
+            b2.success(f"🟢 股災 -40% 過關\n\n{mr_txt}")
+        else:
+            b2.error(f"🔴 股災 -40% 追繳\n\n維持率 {crash40_mr:.0f}%")
+
+        b3, b4 = st.columns(2)
+        if real_leverage <= 2.2:
+            b3.success(f"🟢 真實槓桿可控\n\n{real_leverage:.2f}x")
+        else:
+            b3.warning(f"🟡 槓桿積極警戒\n\n{real_leverage:.2f}x")
+
+        if months_survived >= 6:
+            surv_txt = "現金流自給自足" if stressed_monthly_need == 0 else f"可撐 {months_survived:.1f} 個月"
+            b4.success(f"🟢 6個月防禦達標\n\n{surv_txt}")
+        else:
+            b4.error(f"🔴 預備金不足\n\n僅可撐 {months_survived:.1f} 個月")
+
+    with diag_r:
+        st.markdown("#### 💡 動態資金活用與債務優化建議")
+        suggestions = []
+
+        # 1. 高息信貸置換診斷
+        if pl_bal > 0:
+            best_alt_rate = min(mort_rate, pledge_rate)
+            best_alt_name = "房貸轉增貸" if mort_rate <= pledge_rate else "底倉股票質押"
+            best_alt_avail = avail_mort_refi if mort_rate <= pledge_rate else avail_pledge_safe
+            if pl_rate - best_alt_rate >= 0.5 and best_alt_avail >= 10:
+                swap_amt = min(pl_bal, best_alt_avail)
+                yearly_int_save = swap_amt * ((pl_rate - best_alt_rate) / 100.0)
+                new_int_only_m = swap_amt * (best_alt_rate / 100.0) / 12.0
+                old_part_pmt = pl_pmt * (swap_amt / pl_bal)
+                cf_release_m = old_part_pmt - new_int_only_m
+                suggestions.append(
+                    f"**【高息換低息】** 信貸利率（{pl_rate:.2f}%）高於 {best_alt_name}（{best_alt_rate:.2f}%）。"
+                    f"若以 {best_alt_name} 置換 **{swap_amt:,.0f} 萬** 信貸，每年可省息約 **{yearly_int_save:,.1f} 萬**，"
+                    f"並釋放每月約 **{cf_release_m:,.2f} 萬** 現金流投入存股。"
+                )
+
+        # 2. 結合大盤最新 S 值的槓桿調度建議
+        max_s = max(latest["tw_S"], latest["us_S"])
+        min_s = min(latest["tw_S"], latest["us_S"])
+
+        if max_s >= opt_delev:
+            suggestions.append(
+                f"**【高檔養額度】** 目前市場位於相對高檔（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
+                f"建議**不新增借款**，優先將多餘現金流或正二收割資金用於降低高息債務或累積 `00865B` 短債。"
+            )
+        elif min_s <= opt_rescue1:
+            if dti_pct < 40 and crash40_mr >= 140 and avail_pledge_safe >= 20:
+                suggestions.append(
+                    f"**【低檔啟動備用子彈】** 市場觸及低檔救援區（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
+                    f"且目前 DTI 與壓力測試皆安全；若短債池已打完，可評估分批動用底倉安全質押額度（剩餘可用 **{avail_pledge_safe:,.0f} 萬**）。"
+                )
+            else:
+                suggestions.append(
+                    "**【低檔風控優先】** 雖已進入低檔區，但目前負債比或質押維持率緩衝空間偏緊，建議僅動用 `00865B` 短債與月薪餘裕抄底，暫勿擴大融資。"
+                )
+        else:
+            suggestions.append(
+                f"**【常態複利運轉】** 目前市場處於常態緩衝區（台 S={latest['tw_S']:+.2f} / 美 S={latest['us_S']:+.2f}），"
+                f"維持每月自由現金流（**{free_cf_m:,.2f} 萬**）紀律存股，保留總計 **{avail_mort_refi + avail_pledge_safe + avail_policy:,.0f} 萬** 備用融資額度待股災運用。"
+            )
+
+        # 3. 股災保單備胎提醒
+        if pledge_used > 0 and crash40_mr < 140:
+            need_backup = max(0.0, pledge_used * 1.40 - crash40_col)
+            suggestions.append(
+                f"**【維持率防線提醒】** 若遇 -40% 股災，現有質押維持率將降至 {crash40_mr:.0f}%；"
+                f"建議預留至少 **{need_backup:,.0f} 萬** 保單貸款額度（目前可用 {avail_policy:,.0f} 萬）或現金作為緊急補保證金備胎。"
+            )
+
+        for s_item in suggestions:
+            st.info(s_item)
