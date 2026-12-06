@@ -223,10 +223,10 @@ with st.sidebar:
         opt_rescue2 = st.slider("二階抄底 (留5%債) S ≤", -3.0, -1.0, -1.80, 0.05)
         dca_bond_th = st.slider("月存轉短債 S >", 0.8, 2.5, 1.20, 0.05)
         dca_1x_th = st.slider("月存原型下緣 S >", 0.0, 1.2, 0.50, 0.05)
-        dca_2x_low = st.slider("月存2萬正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
-        dca_2x_disc = st.slider("2萬正二低於20W MA (%)", 0, 15, 5, 1) / 100.0
-        dca_boost_th = st.slider("加碼3萬正二 S ≤", -2.0, -0.5, -0.90, 0.05)
-        dca_boost_disc = st.slider("3萬正二低於20W MA (%)", 0, 20, 10, 1) / 100.0
+        dca_2x_low = st.slider("月存正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
+        dca_2x_disc = st.slider("常態存正二低於20W MA (%)", 0, 15, 5, 1) / 100.0
+        dca_boost_th = st.slider("1.5倍加碼正二 S ≤", -2.0, -0.5, -0.90, 0.05)
+        dca_boost_disc = st.slider("1.5倍加碼低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
     # 讀取 Gemini API Key 狀態
     try:
@@ -329,7 +329,7 @@ def fetch_and_prepare_data(start_str, end_str):
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
-def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_monthly=40_000.0):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0):
     p0 = df.iloc[0]
     asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
 
@@ -353,8 +353,6 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_monthly
 
     shares = {k: init_dollars[k] / p0[k] for k in asset_keys}
     total_invested = total_init
-    dca_pool = dca_monthly / 2.0
-    dca_boost = dca_pool * 1.5
     trade_count = 0
     history = []
 
@@ -384,26 +382,36 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_monthly
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
-        if row["is_month_end"] and dca_monthly > 0:
+        if row["is_month_end"] and (dca_tw > 0 or dca_us > 0):
             if mode == "baseline_1x":
-                buy_asset("tw_1x", dca_pool, row["tw_1x"]); buy_asset("us_1x", dca_pool, row["us_1x"])
-                total_invested += dca_monthly
+                if dca_tw > 0:
+                    buy_asset("tw_1x", dca_tw, row["tw_1x"]); total_invested += dca_tw
+                if dca_us > 0:
+                    buy_asset("us_1x", dca_us, row["us_1x"]); total_invested += dca_us
             elif mode == "baseline_2x":
-                buy_asset("tw_2x", dca_pool, row["tw_2x"]); buy_asset("us_2x", dca_pool, row["us_2x"])
-                total_invested += dca_monthly
+                if dca_tw > 0:
+                    buy_asset("tw_2x", dca_tw, row["tw_2x"]); total_invested += dca_tw
+                if dca_us > 0:
+                    buy_asset("us_2x", dca_us, row["us_2x"]); total_invested += dca_us
             elif mode == "optimized":
-                for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
+                for prefix, a1, a2, p_ref, dca_amt in [
+                    ("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw),
+                    ("us", "us_1x", "us_2x", row["qqq"], dca_us),
+                ]:
+                    if dca_amt <= 0:
+                        continue
+                    dca_boost_amt = dca_amt * 1.5
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
                     if s > params["dca_bond"]:
-                        buy_asset("bond", dca_pool, row["bond"]); total_invested += dca_pool; ev[f"{prefix}_dca_bond"] = True
+                        buy_asset("bond", dca_amt, row["bond"]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
-                        buy_asset(a1, dca_pool, row[a1]); total_invested += dca_pool; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
-                        buy_asset(a2, dca_boost, row[a2]); total_invested += dca_boost; ev[f"{prefix}_dca_boost"] = True
+                        buy_asset(a2, dca_boost_amt, row[a2]); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
-                        buy_asset(a2, dca_pool, row[a2]); total_invested += dca_pool; ev[f"{prefix}_dca_2x"] = True
+                        buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
-                        buy_asset(a1, dca_pool, row[a1]); total_invested += dca_pool; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
 
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
@@ -500,7 +508,7 @@ def calc_metrics(res_df, trade_count, name):
         "總交易次數": trade_count
     }
 
-def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略"):
+def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略", dca_wan=2.0):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
     top_title = f"{title_symbol} — 10-Year Weekly Price & {view_mode}"
@@ -530,11 +538,13 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         for yv, dash_t, col_hex in [(harv_th, "dash", "#f43f5e"), (params["delev"], "dot", "#fb923c"), (params["relev"], "dot", "#34d399"), (params["rescue1"], "dash", "#eab308"), (params["rescue2"], "dash", "#3b82f6")]:
             fig.add_hline(y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.1, row=2, col=1)
     else:
+        dca_lbl = f"{dca_wan:g}萬"
+        boost_lbl = f"{dca_wan * 1.5:g}萬"
         for mask_k, label, sym, sz, col_hex in [
-            ("dca_1x", "月存 2萬原型", "circle-open", 8, "#cbd5e1"),
-            ("dca_2x", "月存 2萬正二", "circle", 7, "#2dd4bf"),
-            ("dca_bond", "月存 2萬短債", "square", 7, "#93c5fd"),
-            ("dca_boost", "★ 加碼存 3萬正二", "star", 13, "#f97316"),
+            ("dca_1x", f"月存 {dca_lbl}原型", "circle-open", 8, "#cbd5e1"),
+            ("dca_2x", f"月存 {dca_lbl}正二", "circle", 7, "#2dd4bf"),
+            ("dca_bond", f"月存 {dca_lbl}短債", "square", 7, "#93c5fd"),
+            ("dca_boost", f"★ 加碼存 {boost_lbl}正二", "star", 13, "#f97316"),
         ]:
             m = df_events[f"{prefix}_{mask_k}"]
             fig.add_trace(go.Scatter(x=dates[m], y=df_price.loc[m, price_col], mode="markers", name=label, marker=dict(symbol=sym, size=sz, color=col_hex)), row=1, col=1)
@@ -1068,9 +1078,9 @@ elif nav_page == "📊 策略回測與圖表":
         return df_in.copy()
 
     with t_perf:
-        # --- 表格上方：時間區間、投資組合、各標的初始資金 & 每月定期定額控制列 ---
+        # --- 表格上方：時間區間、投資組合、台美獨立月存 & 各標的初始資金 ---
         with st.container(border=True):
-            fc1, fc2, fc3 = st.columns([1.1, 1.6, 1.0])
+            fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
             with fc1:
                 time_preset = st.selectbox(
                     "📅 選擇回測時間區間",
@@ -1087,14 +1097,21 @@ elif nav_page == "📊 策略回測與圖表":
                     key="perf_selected_strats"
                 )
             with fc3:
-                perf_dca_wan = st.number_input(
-                    "💵 每月定期定額總金額 (萬)",
-                    min_value=0.0, max_value=200.0, value=4.0, step=0.5,
-                    key="perf_dca_wan",
-                    help="平均分配至台美兩池（各 50%）；大跌加碼時自動以單池 1.5 倍投入。"
+                perf_dca_tw_wan = st.number_input(
+                    "🇹🇼 台股月存 (萬)",
+                    min_value=0.0, max_value=100.0, value=2.0, step=0.5,
+                    key="perf_dca_tw_wan",
+                    help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。"
+                )
+            with fc4:
+                perf_dca_us_wan = st.number_input(
+                    "🇺🇸 美股月存 (萬)",
+                    min_value=0.0, max_value=100.0, value=2.0, step=0.5,
+                    key="perf_dca_us_wan",
+                    help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。"
                 )
 
-            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.1）**")
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.2）**")
             ic1, ic2, ic3, ic4, ic5 = st.columns(5)
             with ic1:
                 init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
@@ -1108,9 +1125,11 @@ elif nav_page == "📊 策略回測與圖表":
                 init_00865B = st.number_input("00865B (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_00865B")
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
+            total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
             st.caption(
-                f"📌 初始總本金：**{total_init_wan:,.1f} 萬**（對照組自動以相同總本金 50%/50% 進場）｜"
-                f"單池常態月存：**{perf_dca_wan/2:,.2f} 萬**（大跌加碼：**{perf_dca_wan*0.75:,.2f} 萬**）"
+                f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜"
+                f"常態月存合計：**{total_dca_wan:,.1f} 萬**（🇹🇼 台股 {perf_dca_tw_wan:g} 萬 / 加碼 {perf_dca_tw_wan*1.5:g} 萬；"
+                f"🇺🇸 美股 {perf_dca_us_wan:g} 萬 / 加碼 {perf_dca_us_wan*1.5:g} 萬）"
             )
 
             min_dt = data.index[0].date()
@@ -1138,7 +1157,7 @@ elif nav_page == "📊 策略回測與圖表":
             st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
         elif sel_start >= sel_end:
             st.error("起始日必須早於結束日，請重新調整時間區間。")
-        elif total_init_wan <= 0 and perf_dca_wan <= 0:
+        elif total_init_wan <= 0 and total_dca_wan <= 0:
             st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
         else:
             custom_init_alloc = {
@@ -1148,16 +1167,17 @@ elif nav_page == "📊 策略回測與圖表":
                 "us_2x": init_00670L * 1e4,
                 "bond":  init_00865B * 1e4,
             }
-            custom_dca_twd = perf_dca_wan * 1e4
+            custom_dca_tw = perf_dca_tw_wan * 1e4
+            custom_dca_us = perf_dca_us_wan * 1e4
 
             sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
             if len(sub_data) < 2:
                 st.warning("所選區間資料筆數不足，請拉長日期範圍。")
                 st.stop()
 
-            p_res_1x, p_tc_1x = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
-            p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
-            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
+            p_res_1x, p_tc_1x = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
 
             strat_map = {
                 "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
@@ -1165,7 +1185,7 @@ elif nav_page == "📊 策略回測與圖表":
                 "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
             }
 
-            # --- 1. 績效總表 (連動時間、組合與投入資金) ---
+            # --- 1. 績效總表 ---
             st.caption(f"🔎 顯示區間：{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）")
             summary_rows = [
                 calc_metrics(strat_map[nm][0], strat_map[nm][1], nm)
@@ -1299,11 +1319,13 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_tw:
         tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
-        st.plotly_chart(plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view), use_container_width=True)
+        tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
+        st.plotly_chart(plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), use_container_width=True)
 
     with t_us:
         us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
-        st.plotly_chart(plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view), use_container_width=True)
+        us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
+        st.plotly_chart(plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), use_container_width=True)
 
     with t_val:
         st.caption("💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
