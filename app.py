@@ -421,13 +421,23 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
                     if prefix == "tw" and row["tw_lock"]:
                         continue
+                    val = {k: shares[k] * row[k] for k in shares}
+                    total_eq = sum(val.values())
+                    if total_eq <= 0:
+                        continue
                     s, mu, step = row[f"{prefix}_S"], row[f"{prefix}_ma20w"], total_eq * 0.05
                     if s >= params["delev"] and p_ref > mu:
                         if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1]):
                             ev[f"{prefix}_down"] = True
                     elif s <= params["relev"] and p_ref < mu:
-                        if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2]):
-                            ev[f"{prefix}_up"] = True
+                        bond_w_now = val["bond"] / total_eq
+                        # 當短債佔比 > 20% 時，提升正二 (+5%) 優先改用短債資金操作
+                        if bond_w_now > 0.20:
+                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
+                                ev[f"{prefix}_up"] = True
+                        else:
+                            if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2]):
+                                ev[f"{prefix}_up"] = True
 
                 if params.get("enable_pool_cap", True):
                     val = {k: shares[k] * row[k] for k in shares}
@@ -589,6 +599,7 @@ last_opt = res_opt.iloc[-1]
 port_val_wan = last_opt["Equity"] / 1e4
 val_0050_wan = last_opt["v_tw_1x"] / 1e4
 val_bond_wan = last_opt["v_bond"] / 1e4
+latest_bond_w = float(last_opt["w_bond"])
 
 # 不動底倉計算
 safe_ltv = cfg["safe_ltv"]
@@ -661,7 +672,7 @@ stressed_monthly_need = max(0.0, (cfg["living_expense"] + stressed_debt_pmt) - (
 liquid_buffer_wan = cfg["cash_reserve"] + val_bond_wan * (1 - fx_drop_pct / 100.0)
 months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
 
-def get_signal_text(s, p_ref, mu, harv_th):
+def get_signal_text(s, p_ref, mu, harv_th, bond_w_cur):
     if s >= harv_th:
         return f"🔴 極高檔 (S ≥ +{harv_th:.2f})：收割正二入短債 / 月存改買短債"
     elif s >= opt_delev and p_ref > mu:
@@ -671,12 +682,13 @@ def get_signal_text(s, p_ref, mu, harv_th):
     elif s <= opt_rescue1:
         return f"🔵 低檔一階 (S ≤ {opt_rescue1:.2f})：賣短債(留10%)抄底正二"
     elif s <= opt_relev and p_ref < mu:
-        return f"🟢 中低檔加槓桿 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四轉 5% 原型進正二"
+        src_txt = f"由 00865B 短債（現 {bond_w_cur*100:.1f}% > 20%）轉 5% 進正二" if bond_w_cur > 0.20 else "由原型轉 5% 進正二"
+        return f"🟢 中低檔加槓桿 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四{src_txt}"
     else:
         return "⚪ 緩衝觀望區：維持現有部位（不換倉）"
 
-tw_sig_txt = get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw)
-us_sig_txt = get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us)
+tw_sig_txt = get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw, latest_bond_w)
+us_sig_txt = get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us, latest_bond_w)
 diff_tw = (latest["tw_1x"] / latest["tw_ma20w"] - 1) * 100
 diff_us = (latest["qqq"] / latest["us_ma20w"] - 1) * 100
 
@@ -1116,7 +1128,7 @@ elif nav_page == "📊 策略回測與圖表":
                     help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。"
                 )
 
-            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.3）**")
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.4）**")
             ic1, ic2, ic3, ic4, ic5 = st.columns(5)
             with ic1:
                 init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
@@ -1134,7 +1146,8 @@ elif nav_page == "📊 策略回測與圖表":
             st.caption(
                 f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜"
                 f"常態月存合計：**{total_dca_wan:,.1f} 萬**（🇹🇼 台股 {perf_dca_tw_wan:g} 萬 / 加碼 {perf_dca_tw_wan*1.5:g} 萬；"
-                f"🇺🇸 美股 {perf_dca_us_wan:g} 萬 / 加碼 {perf_dca_us_wan*1.5:g} 萬）"
+                f"🇺🇸 美股 {perf_dca_us_wan:g} 萬 / 加碼 {perf_dca_us_wan*1.5:g} 萬）｜"
+                f"短債 >20% 時，提升正二 (+5%) 優先改由短債資金操作"
             )
 
             min_dt = data.index[0].date()
