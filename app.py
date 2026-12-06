@@ -210,7 +210,7 @@ with st.sidebar:
     with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
         start_date = st.date_input("回測起始日 (十年)", pd.to_datetime("2016-12-01"))
         end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-06"))
-        initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
+        initial_capital = st.number_input("預設初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
         fee_rate = st.number_input("手續費率 (%)", 0.0, 0.5, 0.05, 0.01) / 100
         tax_rate = st.number_input("賣出證交稅率 (%)", 0.0, 0.5, 0.10, 0.01) / 100
         enable_pool_cap = st.checkbox("啟用台美 40% 跨池再平衡", value=True)
@@ -329,17 +329,32 @@ def fetch_and_prepare_data(start_str, end_str):
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
     return weekly.loc[start_str:].dropna()
 
-def run_backtest(df, mode="optimized", params=None):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_monthly=40_000.0):
     p0 = df.iloc[0]
-    if mode == "baseline_1x":
-        weights = {"tw_1x": 0.50, "tw_2x": 0.0, "us_1x": 0.50, "us_2x": 0.0, "bond": 0.0}
-    elif mode == "baseline_2x":
-        weights = {"tw_1x": 0.0, "tw_2x": 0.50, "us_1x": 0.0, "us_2x": 0.50, "bond": 0.0}
-    else:
-        weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
+    asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
 
-    shares = {k: (initial_capital * w) / p0[k] for k, w in weights.items()}
-    total_invested = initial_capital
+    if init_alloc is not None:
+        total_init = sum(init_alloc.values())
+        if mode == "baseline_1x":
+            init_dollars = {"tw_1x": total_init * 0.50, "tw_2x": 0.0, "us_1x": total_init * 0.50, "us_2x": 0.0, "bond": 0.0}
+        elif mode == "baseline_2x":
+            init_dollars = {"tw_1x": 0.0, "tw_2x": total_init * 0.50, "us_1x": 0.0, "us_2x": total_init * 0.50, "bond": 0.0}
+        else:
+            init_dollars = {k: float(init_alloc.get(k, 0.0)) for k in asset_keys}
+    else:
+        total_init = initial_capital
+        if mode == "baseline_1x":
+            weights = {"tw_1x": 0.50, "tw_2x": 0.0, "us_1x": 0.50, "us_2x": 0.0, "bond": 0.0}
+        elif mode == "baseline_2x":
+            weights = {"tw_1x": 0.0, "tw_2x": 0.50, "us_1x": 0.0, "us_2x": 0.50, "bond": 0.0}
+        else:
+            weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
+        init_dollars = {k: total_init * w for k, w in weights.items()}
+
+    shares = {k: init_dollars[k] / p0[k] for k in asset_keys}
+    total_invested = total_init
+    dca_pool = dca_monthly / 2.0
+    dca_boost = dca_pool * 1.5
     trade_count = 0
     history = []
 
@@ -369,32 +384,32 @@ def run_backtest(df, mode="optimized", params=None):
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
-        if row["is_month_end"]:
+        if row["is_month_end"] and dca_monthly > 0:
             if mode == "baseline_1x":
-                buy_asset("tw_1x", 20_000, row["tw_1x"]); buy_asset("us_1x", 20_000, row["us_1x"])
-                total_invested += 40_000
+                buy_asset("tw_1x", dca_pool, row["tw_1x"]); buy_asset("us_1x", dca_pool, row["us_1x"])
+                total_invested += dca_monthly
             elif mode == "baseline_2x":
-                buy_asset("tw_2x", 20_000, row["tw_2x"]); buy_asset("us_2x", 20_000, row["us_2x"])
-                total_invested += 40_000
+                buy_asset("tw_2x", dca_pool, row["tw_2x"]); buy_asset("us_2x", dca_pool, row["us_2x"])
+                total_invested += dca_monthly
             elif mode == "optimized":
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
                     if s > params["dca_bond"]:
-                        buy_asset("bond", 20_000, row["bond"]); total_invested += 20_000; ev[f"{prefix}_dca_bond"] = True
+                        buy_asset("bond", dca_pool, row["bond"]); total_invested += dca_pool; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
-                        buy_asset(a1, 20_000, row[a1]); total_invested += 20_000; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_pool, row[a1]); total_invested += dca_pool; ev[f"{prefix}_dca_1x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
-                        buy_asset(a2, 30_000, row[a2]); total_invested += 30_000; ev[f"{prefix}_dca_boost"] = True
+                        buy_asset(a2, dca_boost, row[a2]); total_invested += dca_boost; ev[f"{prefix}_dca_boost"] = True
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
-                        buy_asset(a2, 20_000, row[a2]); total_invested += 20_000; ev[f"{prefix}_dca_2x"] = True
+                        buy_asset(a2, dca_pool, row[a2]); total_invested += dca_pool; ev[f"{prefix}_dca_2x"] = True
                     else:
-                        buy_asset(a1, 20_000, row[a1]); total_invested += 20_000; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_pool, row[a1]); total_invested += dca_pool; ev[f"{prefix}_dca_1x"] = True
 
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
 
-            if i % 2 == 0:
+            if total_eq > 0 and i % 2 == 0:
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
                     if prefix == "tw" and row["tw_lock"]:
                         continue
@@ -409,46 +424,50 @@ def run_backtest(df, mode="optimized", params=None):
                 if params.get("enable_pool_cap", True):
                     val = {k: shares[k] * row[k] for k in shares}
                     total_eq = sum(val.values())
-                    if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
-                        swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"])
-                    elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
-                        swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"])
+                    if total_eq > 0:
+                        if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
+                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"])
+                        elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
+                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"])
 
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
-            bond_w = val["bond"] / total_eq
+            if total_eq > 0:
+                bond_w = val["bond"] / total_eq
 
-            for prefix, a2, harv_th in [("tw", "tw_2x", params["harvest_tw"]), ("us", "us_2x", params["harvest_us"])]:
-                if prefix == "tw" and row["tw_lock"]:
-                    continue
-                if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
-                    harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
-                    if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
-                        ev[f"{prefix}_harvest"] = True
-                    val = {k: shares[k] * row[k] for k in shares}
-                    bond_w = val["bond"] / sum(val.values())
+                for prefix, a2, harv_th in [("tw", "tw_2x", params["harvest_tw"]), ("us", "us_2x", params["harvest_us"])]:
+                    if prefix == "tw" and row["tw_lock"]:
+                        continue
+                    if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
+                        harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
+                        if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
+                            ev[f"{prefix}_harvest"] = True
+                        val = {k: shares[k] * row[k] for k in shares}
+                        bond_w = val["bond"] / sum(val.values())
 
-            triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
-            triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
+                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
+                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
-            if triggers_t2 and bond_w > 0.05:
-                deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
-                for p, a2 in triggers_t2:
-                    if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
-                        ev[f"{p}_rescue"] = True
-            elif triggers_t1 and bond_w > 0.10:
-                deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
-                for p, a2 in triggers_t1:
-                    if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
-                        ev[f"{p}_rescue"] = True
+                if triggers_t2 and bond_w > 0.05:
+                    deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
+                    for p, a2 in triggers_t2:
+                        if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
+                            ev[f"{p}_rescue"] = True
+                elif triggers_t1 and bond_w > 0.10:
+                    deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
+                    for p, a2 in triggers_t1:
+                        if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
+                            ev[f"{p}_rescue"] = True
 
         final_val = {k: shares[k] * row[k] for k in shares}
         final_eq = sum(final_val.values())
         rec = {
             "Date": date, "Equity": final_eq, "Invested": total_invested,
-            "w_tw_1x": final_val["tw_1x"] / final_eq, "w_tw_2x": final_val["tw_2x"] / final_eq,
-            "w_us_1x": final_val["us_1x"] / final_eq, "w_us_2x": final_val["us_2x"] / final_eq,
-            "w_bond":  final_val["bond"]  / final_eq,
+            "w_tw_1x": final_val["tw_1x"] / final_eq if final_eq > 0 else 0.0,
+            "w_tw_2x": final_val["tw_2x"] / final_eq if final_eq > 0 else 0.0,
+            "w_us_1x": final_val["us_1x"] / final_eq if final_eq > 0 else 0.0,
+            "w_us_2x": final_val["us_2x"] / final_eq if final_eq > 0 else 0.0,
+            "w_bond":  final_val["bond"]  / final_eq if final_eq > 0 else 0.0,
             "v_tw_1x": final_val["tw_1x"], "v_tw_2x": final_val["tw_2x"],
             "v_us_1x": final_val["us_1x"], "v_us_2x": final_val["us_2x"],
             "v_bond":  final_val["bond"],
@@ -457,19 +476,23 @@ def run_backtest(df, mode="optimized", params=None):
         history.append(rec)
 
     res_df = pd.DataFrame(history).set_index("Date")
-    res_df["Drawdown"] = (res_df["Equity"] - res_df["Equity"].cummax()) / res_df["Equity"].cummax()
+    cummax_eq = res_df["Equity"].cummax()
+    res_df["Drawdown"] = np.where(cummax_eq > 0, (res_df["Equity"] - cummax_eq) / cummax_eq, 0.0)
     return res_df, trade_count
 
 def calc_metrics(res_df, trade_count, name):
-    ret_series = res_df["Equity"].pct_change().dropna()
+    valid_eq = res_df["Equity"].replace(0, np.nan).dropna()
+    ret_series = valid_eq.pct_change().dropna()
     mdd = res_df["Drawdown"].min()
-    total_roi = (res_df["Equity"].iloc[-1] / res_df["Invested"].iloc[-1]) - 1
-    ann_vol = ret_series.std() * np.sqrt(52)
-    sharpe = (ret_series.mean() * 52) / ann_vol if ann_vol > 0 else 0
+    inv_last = res_df["Invested"].iloc[-1]
+    eq_last = res_df["Equity"].iloc[-1]
+    total_roi = (eq_last / inv_last) - 1 if inv_last > 0 else 0.0
+    ann_vol = ret_series.std() * np.sqrt(52) if len(ret_series) > 1 else 0.0
+    sharpe = (ret_series.mean() * 52) / ann_vol if ann_vol > 0 else 0.0
     return {
         "策略名稱": name,
-        "總投入本金 (萬)": round(res_df["Invested"].iloc[-1] / 10000, 1),
-        "期末總資產 (萬)": round(res_df["Equity"].iloc[-1] / 10000, 1),
+        "總投入本金 (萬)": round(inv_last / 10000, 1),
+        "期末總資產 (萬)": round(eq_last / 10000, 1),
         "累積報酬率 (%)": round(total_roi * 100, 2),
         "最大回撤 MDD (%)": round(mdd * 100, 2),
         "年化波動率 (%)": round(ann_vol * 100, 2),
@@ -1045,9 +1068,9 @@ elif nav_page == "📊 策略回測與圖表":
         return df_in.copy()
 
     with t_perf:
-        # --- 表格上方：時間區間 & 投資組合連動控制列 ---
+        # --- 表格上方：時間區間、投資組合、各標的初始資金 & 每月定期定額控制列 ---
         with st.container(border=True):
-            fc1, fc2 = st.columns([1.2, 1.8])
+            fc1, fc2, fc3 = st.columns([1.1, 1.6, 1.0])
             with fc1:
                 time_preset = st.selectbox(
                     "📅 選擇回測時間區間",
@@ -1063,6 +1086,32 @@ elif nav_page == "📊 策略回測與圖表":
                     default=all_strats,
                     key="perf_selected_strats"
                 )
+            with fc3:
+                perf_dca_wan = st.number_input(
+                    "💵 每月定期定額總金額 (萬)",
+                    min_value=0.0, max_value=200.0, value=4.0, step=0.5,
+                    key="perf_dca_wan",
+                    help="平均分配至台美兩池（各 50%）；大跌加碼時自動以單池 1.5 倍投入。"
+                )
+
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.1）**")
+            ic1, ic2, ic3, ic4, ic5 = st.columns(5)
+            with ic1:
+                init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
+            with ic2:
+                init_00662 = st.number_input("00662 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_00662")
+            with ic3:
+                init_00685L = st.number_input("00685L (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_00685L")
+            with ic4:
+                init_00670L = st.number_input("00670L (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_00670L")
+            with ic5:
+                init_00865B = st.number_input("00865B (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_00865B")
+
+            total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
+            st.caption(
+                f"📌 初始總本金：**{total_init_wan:,.1f} 萬**（對照組自動以相同總本金 50%/50% 進場）｜"
+                f"單池常態月存：**{perf_dca_wan/2:,.2f} 萬**（大跌加碼：**{perf_dca_wan*0.75:,.2f} 萬**）"
+            )
 
             min_dt = data.index[0].date()
             max_dt = data.index[-1].date()
@@ -1089,19 +1138,26 @@ elif nav_page == "📊 策略回測與圖表":
             st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
         elif sel_start >= sel_end:
             st.error("起始日必須早於結束日，請重新調整時間區間。")
+        elif total_init_wan <= 0 and perf_dca_wan <= 0:
+            st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
         else:
-            if sel_start == min_dt and sel_end == max_dt:
-                p_res_1x, p_tc_1x = res_1x, tc_1x
-                p_res_2x, p_tc_2x = res_2x, tc_2x
-                p_res_opt, p_tc_opt = res_opt, tc_opt
-            else:
-                sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
-                if len(sub_data) < 2:
-                    st.warning("所選區間資料筆數不足，請拉長日期範圍。")
-                    st.stop()
-                p_res_1x, p_tc_1x = run_backtest(sub_data, "baseline_1x")
-                p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x")
-                p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params)
+            custom_init_alloc = {
+                "tw_1x": init_0050 * 1e4,
+                "us_1x": init_00662 * 1e4,
+                "tw_2x": init_00685L * 1e4,
+                "us_2x": init_00670L * 1e4,
+                "bond":  init_00865B * 1e4,
+            }
+            custom_dca_twd = perf_dca_wan * 1e4
+
+            sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
+            if len(sub_data) < 2:
+                st.warning("所選區間資料筆數不足，請拉長日期範圍。")
+                st.stop()
+
+            p_res_1x, p_tc_1x = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
+            p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
+            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_monthly=custom_dca_twd)
 
             strat_map = {
                 "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
@@ -1109,7 +1165,7 @@ elif nav_page == "📊 策略回測與圖表":
                 "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
             }
 
-            # --- 1. 績效總表 (連動時間與組合) ---
+            # --- 1. 績效總表 (連動時間、組合與投入資金) ---
             st.caption(f"🔎 顯示區間：{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）")
             summary_rows = [
                 calc_metrics(strat_map[nm][0], strat_map[nm][1], nm)
@@ -1117,7 +1173,7 @@ elif nav_page == "📊 策略回測與圖表":
             ]
             st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-            # --- 2. 淨值、回撤與動態配置整合圖 (連動時間與組合) ---
+            # --- 2. 淨值、回撤與動態配置整合圖 ---
             show_alloc = "優化策略" in selected_strats
             if show_alloc:
                 fig_comb = make_subplots(
@@ -1177,19 +1233,19 @@ elif nav_page == "📊 策略回測與圖表":
                 fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], row=3, col=1)
             st.plotly_chart(fig_comb, use_container_width=True)
 
-            # --- 3. 累積報酬率 & 年化報酬率 Trend Charts (連動時間與組合) ---
+            # --- 3. 累積報酬率 & 年化報酬率 Trend Charts ---
             st.divider()
             perf_freq = st.radio("報酬率趨勢圖週期：", ["月底", "季底", "每週"], horizontal=True, key="perf_roi_freq")
             start_ts = p_res_opt.index[0]
 
             def add_return_cols(df_in):
                 d = df_in.copy()
-                ratio = d["Equity"] / d["Invested"]
+                ratio = np.where(d["Invested"] > 0, d["Equity"] / d["Invested"], 1.0)
                 d["cum_roi"] = (ratio - 1.0) * 100.0
                 years_elapsed = (d.index - start_ts).days / 365.25
                 safe_years = np.where(years_elapsed >= 1.0, years_elapsed, 1.0)
                 d["ann_roi"] = np.where(
-                    years_elapsed >= 1.0,
+                    (years_elapsed >= 1.0) & (d["Invested"] > 0),
                     (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_years) - 1.0) * 100.0,
                     np.nan
                 )
