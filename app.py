@@ -1,4 +1,6 @@
-import os
+import ast
+
+code = r'''import os
 import json
 import streamlit as st
 import yfinance as yf
@@ -209,7 +211,7 @@ with st.sidebar:
     # 策略回測參數（預設收合，保持畫面乾淨）
     with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
         start_date = st.date_input("回測起始日 (十年)", pd.to_datetime("2016-12-01"))
-        end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-05"))
+        end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-06"))
         initial_capital = st.number_input("初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
         fee_rate = st.number_input("手續費率 (%)", 0.0, 0.5, 0.05, 0.01) / 100
         tax_rate = st.number_input("賣出證交稅率 (%)", 0.0, 0.5, 0.10, 0.01) / 100
@@ -711,7 +713,6 @@ if nav_page == "🏠 今日決策總覽":
     st.title("🏠 今日決策總覽")
     st.caption(f"資料基準日：{latest_date} ｜ {is_me_badge}")
 
-    # 區塊 1：FIRE 進度條卡片
     with st.container(border=True):
         f1, f2 = st.columns([2.3, 1.0])
         with f1:
@@ -724,7 +725,6 @@ if nav_page == "🏠 今日決策總覽":
             else:
                 st.success(f"✅ 真實槓桿 **{real_leverage:.2f}x** 符合安全區間（≤{target_lev_range[1]:.1f}x）")
 
-    # 區塊 2：本週四 ETF 操作訊號
     st.subheader("📡 本週四操作訊號")
     s1, s2 = st.columns(2)
     with s1:
@@ -736,7 +736,6 @@ if nav_page == "🏠 今日決策總覽":
             st.metric("🇺🇸 美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
             st.info(us_sig_txt)
 
-    # 區塊 3：四大財務健康核心 KPI
     st.subheader("🩺 財務與槓桿健康燈號")
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("每月自由現金流", f"{free_cf_m:,.2f} 萬", "足夠 4~6 萬存股" if free_cf_m >= 6.0 else ("足夠 4 萬存股" if free_cf_m >= 4.0 else "低於 4 萬基準"))
@@ -745,7 +744,6 @@ if nav_page == "🏠 今日決策總覽":
     mr_disp = "無質押" if cfg["pledge_used"] == 0 else f"{crash40_mr:.0f}%"
     k4.metric("股災-40%維持率", mr_disp, "🟢 安全 (≥130%)" if crash40_mr >= 130 else "🔴 觸及追繳", delta_color="off")
 
-    # 區塊 4：本週最優先待辦提示
     st.subheader("⚡ 系統即時重點提示")
     if cfg["personal_loan_bal"] > 0 and (cfg["personal_loan_rate"] - min(cfg["mortgage_rate"], cfg["pledge_rate"]) >= 0.5):
         best_r = min(cfg["mortgage_rate"], cfg["pledge_rate"])
@@ -970,7 +968,7 @@ elif nav_page == "🏦 金流、負債與置換":
                     {"評估項目": "總月繳負債 (萬/月)", "置換前": f"{total_debt_pmt_m:,.2f}", "置換後": f"{after_debt_pmt:,.2f}", "差異": f"{after_debt_pmt - total_debt_pmt_m:+,.2f} 萬"},
                     {"評估項目": "每月存股餘裕 (萬/月)", "置換前": f"{free_cf_m:,.2f}", "置換後": f"{after_free_cf:,.2f}", "差異": f"{cf_rel:+,.2f} 萬"},
                     {"評估項目": "負債收支比 DTI (%)", "置換前": f"{dti_pct:.1f}%", "置換後": f"{after_dti:.1f}%", "差異": f"{after_dti - dti_pct:+.1f}%"},
-                    {"評估項目": f"股災-40%+匯損維持率", "置換前": "無質押" if cfg["pledge_used"]==0 else f"{crash40_mr:.0f}%", "置換後": "無質押" if new_pledge_used==0 else f"{new_crash40_mr:.0f}%", "差異": "不變" if not is_pledge_swap else f"變動至 {new_crash40_mr:.0f}%"},
+                    {"評估項目": "股災-40%+匯損維持率", "置換前": "無質押" if cfg["pledge_used"]==0 else f"{crash40_mr:.0f}%", "置換後": "無質押" if new_pledge_used==0 else f"{new_crash40_mr:.0f}%", "差異": "不變" if not is_pledge_swap else f"變動至 {new_crash40_mr:.0f}%"},
                 ])
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
@@ -1072,7 +1070,15 @@ elif nav_page == "📊 策略回測與圖表":
     with t_val:
         st.caption("💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
         bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True)
-        df_bar = res_opt.resample("ME").last().dropna() if bar_freq == "月底" else (res_opt.resample("QE").last().dropna() if bar_freq == "季底" else res_opt.copy())
+
+        def resample_by_freq(df_in, freq_label):
+            if freq_label == "月底":
+                return df_in.resample("ME").last().dropna()
+            elif freq_label == "季底":
+                return df_in.resample("QE").last().dropna()
+            return df_in.copy()
+
+        df_bar = resample_by_freq(res_opt, bar_freq)
 
         df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
         df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
@@ -1091,6 +1097,7 @@ elif nav_page == "📊 策略回測與圖表":
         v3.metric("最高可貸 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬")
         v4.metric(f"安全額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%")
 
+        # 圖表 1：各標的實際金額配置柱狀圖
         fig_vb = go.Figure()
         for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", "00865B", "#34d399")]:
             fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
@@ -1098,6 +1105,7 @@ elif nav_page == "📊 策略回測與圖表":
         fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         st.plotly_chart(fig_vb, use_container_width=True)
 
+        # 圖表 2：不動底倉資金狀況與可股票質押金額趨勢
         fig_pl = go.Figure()
         b_items = [("base_tw_1x", "0050 底倉", "#38bdf8"), ("base_us_1x", "00662 底倉", "#a78bfa"), ("base_bond", "00865B 底倉", "#34d399")]
         if include_2x_base:
@@ -1108,6 +1116,79 @@ elif nav_page == "📊 策略回測與圖表":
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"安全額度 ({safe_ltv}%)", line=dict(color="#f43f5e", width=2.5)))
         fig_pl.update_layout(title="不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         st.plotly_chart(fig_pl, use_container_width=True)
+
+        # 圖表 3 & 4：累積報酬率 & 年化報酬率 Trend Charts
+        start_ts = res_opt.index[0]
+
+        def add_return_cols(df_in):
+            d = df_in.copy()
+            ratio = d["Equity"] / d["Invested"]
+            d["cum_roi"] = (ratio - 1.0) * 100.0
+            years_elapsed = (d.index - start_ts).days / 365.25
+            safe_years = np.where(years_elapsed >= 1.0, years_elapsed, 1.0)
+            d["ann_roi"] = np.where(
+                years_elapsed >= 1.0,
+                (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_years) - 1.0) * 100.0,
+                np.nan
+            )
+            return d
+
+        df_r_opt = add_return_cols(df_bar)
+        df_r_1x  = add_return_cols(resample_by_freq(res_1x, bar_freq))
+        df_r_2x  = add_return_cols(resample_by_freq(res_2x, bar_freq))
+
+        # 圖表 3：累積報酬率趨勢圖
+        fig_cum = go.Figure()
+        fig_cum.add_trace(go.Scatter(
+            x=df_r_1x.index, y=df_r_1x["cum_roi"],
+            name="0050+00662", line=dict(color="#94a3b8", width=1.5, dash="dash")
+        ))
+        fig_cum.add_trace(go.Scatter(
+            x=df_r_2x.index, y=df_r_2x["cum_roi"],
+            name="00685L + 00670L", line=dict(color="#f59e0b", width=1.6)
+        ))
+        fig_cum.add_trace(go.Scatter(
+            x=df_r_opt.index, y=df_r_opt["cum_roi"],
+            name="優化策略", line=dict(color="#10b981", width=2.5),
+            fill="tozeroy", fillcolor="rgba(16, 185, 129, 0.08)"
+        ))
+        fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
+        fig_cum.update_layout(
+            title=f"累積報酬率趨勢圖（%｜{bar_freq}）",
+            yaxis_title="累積報酬率 (%)",
+            height=380, hovermode="x unified",
+            template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+            margin=dict(l=50, r=25, t=50, b=35)
+        )
+        fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+        st.plotly_chart(fig_cum, use_container_width=True)
+
+        # 圖表 4：年化報酬率趨勢圖
+        fig_ann = go.Figure()
+        fig_ann.add_trace(go.Scatter(
+            x=df_r_1x.index, y=df_r_1x["ann_roi"],
+            name="0050+00662", line=dict(color="#94a3b8", width=1.5, dash="dash")
+        ))
+        fig_ann.add_trace(go.Scatter(
+            x=df_r_2x.index, y=df_r_2x["ann_roi"],
+            name="00685L + 00670L", line=dict(color="#f59e0b", width=1.6)
+        ))
+        fig_ann.add_trace(go.Scatter(
+            x=df_r_opt.index, y=df_r_opt["ann_roi"],
+            name="優化策略", line=dict(color="#38bdf8", width=2.5),
+            fill="tozeroy", fillcolor="rgba(56, 189, 248, 0.08)"
+        ))
+        fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
+        fig_ann.update_layout(
+            title=f"年化報酬率趨勢圖（%｜{bar_freq}｜滿 1 年起繪製）",
+            yaxis_title="年化報酬率 (%)",
+            height=380, hovermode="x unified",
+            template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+            margin=dict(l=50, r=25, t=50, b=35)
+        )
+        fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+        st.plotly_chart(fig_ann, use_container_width=True)
+        st.caption("ℹ️ 報酬率皆以「總投入本金（含每月定期定額）」為分母計算，屬保守口徑；實際時間加權報酬率（TWRR）與內部報酬率（IRR）會更高。")
 
         with st.expander("🛡️ 展開：底倉質押維持率壓力測試表（含美元匯損）", expanded=True):
             scenarios = [("目前 (0%)", 0.00, 0.00), ("中度修正 (-20%)", 0.20, fx_drop_pct / 200.0), ("熊市大跌 (-30%)", 0.30, fx_drop_pct / 100.0), ("極端股災 (-40%)", 0.40, fx_drop_pct / 100.0), ("金融海嘯 (-50%)", 0.50, fx_drop_pct / 100.0)]
@@ -1120,3 +1201,9 @@ elif nav_page == "📊 策略回測與圖表":
                 mrs, mrm = (col_v / l_safe * 100) if l_safe > 0 else 0, (col_v / l_max * 100) if l_max > 0 else 0
                 s_rows.append({"壓力情境": lbl, "短債匯損": f"-{fxd*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"安全{safe_ltv}%維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
             st.dataframe(pd.DataFrame(s_rows), use_container_width=True, hide_index=True)
+'''
+
+ast.parse(code)
+with open("app.py", "w", encoding="utf-8") as f:
+    f.write(code)
+print("Syntax OK! Saved app.py, total lines:", len(code.splitlines()))
