@@ -511,7 +511,7 @@ def calc_metrics(res_df, trade_count, name):
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略", dca_wan=2.0):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
-    top_title = f"{title_symbol} — 10-Year Weekly Price & {view_mode}"
+    top_title = f"{title_symbol} — Weekly Price & {view_mode}"
     bot_title = f"{title_symbol} — 每週四 S 值走勢"
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.66, 0.34], subplot_titles=(top_title, bot_title))
@@ -1077,6 +1077,11 @@ elif nav_page == "📊 策略回測與圖表":
             return df_in.resample("QE").last().dropna()
         return df_in.copy()
 
+    # 預設連動資料（將於 t_perf 依使用者選擇的時間區間即時更新）
+    linked_data = data
+    linked_res_opt = res_opt
+    linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
+
     with t_perf:
         # --- 表格上方：時間區間、投資組合、台美獨立月存 & 各標的初始資金 ---
         with st.container(border=True):
@@ -1111,7 +1116,7 @@ elif nav_page == "📊 策略回測與圖表":
                     help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。"
                 )
 
-            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.2）**")
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.3）**")
             ic1, ic2, ic3, ic4, ic5 = st.columns(5)
             with ic1:
                 init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
@@ -1153,9 +1158,7 @@ elif nav_page == "📊 策略回測與圖表":
                 with dc2:
                     sel_end = st.date_input("結束日", value=max_dt, min_value=min_dt, max_value=max_dt, key="perf_custom_end")
 
-        if not selected_strats:
-            st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
-        elif sel_start >= sel_end:
+        if sel_start >= sel_end:
             st.error("起始日必須早於結束日，請重新調整時間區間。")
         elif total_init_wan <= 0 and total_dca_wan <= 0:
             st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
@@ -1179,153 +1182,163 @@ elif nav_page == "📊 策略回測與圖表":
             p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
 
-            strat_map = {
-                "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
-                "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
-                "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
-            }
+            # 更新連動資料供後方台股、美股訊號圖使用
+            linked_data = sub_data
+            linked_res_opt = p_res_opt
+            linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
-            # --- 1. 績效總表 ---
-            st.caption(f"🔎 顯示區間：{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）")
-            summary_rows = [
-                calc_metrics(strat_map[nm][0], strat_map[nm][1], nm)
-                for nm in selected_strats
-            ]
-            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
-
-            # --- 2. 淨值、回撤與動態配置整合圖 ---
-            show_alloc = "優化策略" in selected_strats
-            if show_alloc:
-                fig_comb = make_subplots(
-                    rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
-                    row_heights=[0.46, 0.22, 0.32],
-                    subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)")
-                )
+            if not selected_strats:
+                st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
-                fig_comb = make_subplots(
-                    rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
-                    row_heights=[0.65, 0.35],
-                    subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)")
-                )
+                strat_map = {
+                    "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
+                    "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
+                    "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
+                }
 
-            for nm in selected_strats:
-                rdf, _, col_hex, dash_t = strat_map[nm]
-                fig_comb.add_trace(
-                    go.Scatter(
-                        x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p",
-                        line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)
-                    ),
-                    row=1, col=1
-                )
-                fig_comb.add_trace(
-                    go.Scatter(
-                        x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p",
-                        showlegend=False, line=dict(color=col_hex, dash=dash_t)
-                    ),
-                    row=2, col=1
-                )
+                # --- 1. 績效總表 ---
+                st.caption(f"🔎 顯示區間：{linked_range_str}")
+                summary_rows = [
+                    calc_metrics(strat_map[nm][0], strat_map[nm][1], nm)
+                    for nm in selected_strats
+                ]
+                st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-            if show_alloc:
-                for col, label, color in [
-                    ("w_tw_1x", "0050", "#38bdf8"),
-                    ("w_tw_2x", "00685L", "#0284c7"),
-                    ("w_us_1x", "00662", "#a78bfa"),
-                    ("w_us_2x", "00670L", "#7c3aed"),
-                    ("w_bond", "00865B", "#34d399"),
-                ]:
-                    fig_comb.add_trace(
-                        go.Scatter(
-                            x=p_res_opt.index, y=p_res_opt[col] * 100, name=label,
-                            legendgroup="a", stackgroup="one", mode="none", fillcolor=color
-                        ),
-                        row=3, col=1
+                # --- 2. 淨值、回撤與動態配置整合圖 ---
+                show_alloc = "優化策略" in selected_strats
+                if show_alloc:
+                    fig_comb = make_subplots(
+                        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                        row_heights=[0.46, 0.22, 0.32],
+                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)")
+                    )
+                else:
+                    fig_comb = make_subplots(
+                        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                        row_heights=[0.65, 0.35],
+                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)")
                     )
 
-            fig_comb.update_layout(
-                height=820 if show_alloc else 580,
-                hovermode="x unified", template="plotly_dark",
-                paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                margin=dict(l=55, r=25, t=45, b=35)
-            )
-            fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
-            fig_comb.update_yaxes(title_text="MDD (%)", row=2, col=1)
-            if show_alloc:
-                fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], row=3, col=1)
-            st.plotly_chart(fig_comb, use_container_width=True)
+                for nm in selected_strats:
+                    rdf, _, col_hex, dash_t = strat_map[nm]
+                    fig_comb.add_trace(
+                        go.Scatter(
+                            x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p",
+                            line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)
+                        ),
+                        row=1, col=1
+                    )
+                    fig_comb.add_trace(
+                        go.Scatter(
+                            x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p",
+                            showlegend=False, line=dict(color=col_hex, dash=dash_t)
+                        ),
+                        row=2, col=1
+                    )
 
-            # --- 3. 累積報酬率 & 年化報酬率 Trend Charts ---
-            st.divider()
-            perf_freq = st.radio("報酬率趨勢圖週期：", ["月底", "季底", "每週"], horizontal=True, key="perf_roi_freq")
-            start_ts = p_res_opt.index[0]
+                if show_alloc:
+                    for col, label, color in [
+                        ("w_tw_1x", "0050", "#38bdf8"),
+                        ("w_tw_2x", "00685L", "#0284c7"),
+                        ("w_us_1x", "00662", "#a78bfa"),
+                        ("w_us_2x", "00670L", "#7c3aed"),
+                        ("w_bond", "00865B", "#34d399"),
+                    ]:
+                        fig_comb.add_trace(
+                            go.Scatter(
+                                x=p_res_opt.index, y=p_res_opt[col] * 100, name=label,
+                                legendgroup="a", stackgroup="one", mode="none", fillcolor=color
+                            ),
+                            row=3, col=1
+                        )
 
-            def add_return_cols(df_in):
-                d = df_in.copy()
-                ratio = np.where(d["Invested"] > 0, d["Equity"] / d["Invested"], 1.0)
-                d["cum_roi"] = (ratio - 1.0) * 100.0
-                years_elapsed = (d.index - start_ts).days / 365.25
-                safe_years = np.where(years_elapsed >= 1.0, years_elapsed, 1.0)
-                d["ann_roi"] = np.where(
-                    (years_elapsed >= 1.0) & (d["Invested"] > 0),
-                    (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_years) - 1.0) * 100.0,
-                    np.nan
+                fig_comb.update_layout(
+                    height=820 if show_alloc else 580,
+                    hovermode="x unified", template="plotly_dark",
+                    paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+                    margin=dict(l=55, r=25, t=45, b=35)
                 )
-                return d
+                fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
+                fig_comb.update_yaxes(title_text="MDD (%)", row=2, col=1)
+                if show_alloc:
+                    fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], row=3, col=1)
+                st.plotly_chart(fig_comb, use_container_width=True)
 
-            # 累積報酬率趨勢圖
-            fig_cum = go.Figure()
-            for nm in selected_strats:
-                rdf, _, col_hex, dash_t = strat_map[nm]
-                df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                fig_cum.add_trace(go.Scatter(
-                    x=df_r.index, y=df_r["cum_roi"], name=nm,
-                    line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t),
-                    fill="tozeroy" if nm == "優化策略" else None,
-                    fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None
-                ))
-            fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
-            fig_cum.update_layout(
-                title=f"累積報酬率趨勢圖（%｜{perf_freq}）",
-                yaxis_title="累積報酬率 (%)",
-                height=380, hovermode="x unified",
-                template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                margin=dict(l=50, r=25, t=50, b=35)
-            )
-            fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
-            st.plotly_chart(fig_cum, use_container_width=True)
+                # --- 3. 累積報酬率 & 年化報酬率 Trend Charts ---
+                st.divider()
+                perf_freq = st.radio("報酬率趨勢圖週期：", ["月底", "季底", "每週"], horizontal=True, key="perf_roi_freq")
+                start_ts = p_res_opt.index[0]
 
-            # 年化報酬率趨勢圖
-            fig_ann = go.Figure()
-            for nm in selected_strats:
-                rdf, _, col_hex, dash_t = strat_map[nm]
-                df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-                fig_ann.add_trace(go.Scatter(
-                    x=df_r.index, y=df_r["ann_roi"], name=nm,
-                    line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t),
-                    fill="tozeroy" if nm == "優化策略" else None,
-                    fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None
-                ))
-            fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
-            fig_ann.update_layout(
-                title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）",
-                yaxis_title="年化報酬率 (%)",
-                height=380, hovermode="x unified",
-                template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                margin=dict(l=50, r=25, t=50, b=35)
-            )
-            fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
-            st.plotly_chart(fig_ann, use_container_width=True)
-            st.caption("ℹ️ 報酬率皆以所選區間之「總投入本金（含每月定期定額）」為分母計算，屬保守口徑；若選擇「近 1 年」區間，年化報酬率僅於滿 1 年點位顯示。")
+                def add_return_cols(df_in):
+                    d = df_in.copy()
+                    ratio = np.where(d["Invested"] > 0, d["Equity"] / d["Invested"], 1.0)
+                    d["cum_roi"] = (ratio - 1.0) * 100.0
+                    years_elapsed = (d.index - start_ts).days / 365.25
+                    safe_years = np.where(years_elapsed >= 1.0, years_elapsed, 1.0)
+                    d["ann_roi"] = np.where(
+                        (years_elapsed >= 1.0) & (d["Invested"] > 0),
+                        (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_years) - 1.0) * 100.0,
+                        np.nan
+                    )
+                    return d
+
+                # 累積報酬率趨勢圖
+                fig_cum = go.Figure()
+                for nm in selected_strats:
+                    rdf, _, col_hex, dash_t = strat_map[nm]
+                    df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
+                    fig_cum.add_trace(go.Scatter(
+                        x=df_r.index, y=df_r["cum_roi"], name=nm,
+                        line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t),
+                        fill="tozeroy" if nm == "優化策略" else None,
+                        fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None
+                    ))
+                fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
+                fig_cum.update_layout(
+                    title=f"累積報酬率趨勢圖（%｜{perf_freq}）",
+                    yaxis_title="累積報酬率 (%)",
+                    height=380, hovermode="x unified",
+                    template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+                    margin=dict(l=50, r=25, t=50, b=35)
+                )
+                fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+                st.plotly_chart(fig_cum, use_container_width=True)
+
+                # 年化報酬率趨勢圖
+                fig_ann = go.Figure()
+                for nm in selected_strats:
+                    rdf, _, col_hex, dash_t = strat_map[nm]
+                    df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
+                    ann_color = "#38bdf8" if nm == "優化策略" else col_hex
+                    fig_ann.add_trace(go.Scatter(
+                        x=df_r.index, y=df_r["ann_roi"], name=nm,
+                        line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t),
+                        fill="tozeroy" if nm == "優化策略" else None,
+                        fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None
+                    ))
+                fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
+                fig_ann.update_layout(
+                    title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）",
+                    yaxis_title="年化報酬率 (%)",
+                    height=380, hovermode="x unified",
+                    template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+                    margin=dict(l=50, r=25, t=50, b=35)
+                )
+                fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+                st.plotly_chart(fig_ann, use_container_width=True)
+                st.caption("ℹ️ 報酬率皆以所選區間之「總投入本金（含每月定期定額）」為分母計算，屬保守口徑；若選擇「近 1 年」區間，年化報酬率僅於滿 1 年點位顯示。")
 
     with t_tw:
+        st.caption(f"🔎 連動顯示區間：{linked_range_str}")
         tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        st.plotly_chart(plot_signal_chart(data, res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), use_container_width=True)
+        st.plotly_chart(plot_signal_chart(linked_data, linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), use_container_width=True)
 
     with t_us:
+        st.caption(f"🔎 連動顯示區間：{linked_range_str}")
         us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        st.plotly_chart(plot_signal_chart(data, res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), use_container_width=True)
+        st.plotly_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), use_container_width=True)
 
     with t_val:
         st.caption("💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
