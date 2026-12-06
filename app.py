@@ -30,20 +30,25 @@ if "nav_page_state" not in st.session_state:
 # 主畫面最上方：一鍵切換手機版 / 電腦版
 top_c1, top_c2 = st.columns([2.2, 1.0])
 with top_c2:
-    is_mobile = st.toggle("📱 手機版模式", value=False, key="ui_mobile_toggle", help="開啟後自動改為單欄/雙欄大字排版，並將導覽移至頂部，免開側邊欄")
+    is_mobile = st.toggle(
+        "📱 手機版模式",
+        value=False,
+        key="ui_mobile_toggle",
+        help="開啟後自動改為單欄/雙欄大字排版，並將導覽移至頂部，免開側邊欄"
+    )
 
-# 依模式動態載入 CSS（同時保留 @media 自動響應）
+# 依模式動態載入 CSS（預留足夠 padding-top 避開 Streamlit 頂部固定列）
 mobile_css = """
     .block-container {
-        padding-top: 0.8rem !important;
+        padding-top: 4.2rem !important;
         padding-left: 0.75rem !important;
         padding-right: 0.75rem !important;
-        padding-bottom: 2.2rem !important;
+        padding-bottom: 2.5rem !important;
         max-width: 100% !important;
     }
-    h1 { font-size: 1.55rem !important; }
-    h2 { font-size: 1.25rem !important; }
-    h3 { font-size: 1.10rem !important; }
+    h1 { font-size: 1.5rem !important; }
+    h2 { font-size: 1.22rem !important; }
+    h3 { font-size: 1.08rem !important; }
     div[data-testid="stMetric"] {
         padding: 10px 12px !important;
     }
@@ -54,12 +59,12 @@ mobile_css = """
         font-size: 1.25rem !important;
     }
     .stTabs [data-baseweb="tab"] {
-        padding: 6px 10px !important;
+        padding: 8px 12px !important;
         font-size: 0.85rem !important;
     }
 """ if is_mobile else """
     .block-container {
-        padding-top: 1.2rem;
+        padding-top: 2.8rem;
         padding-bottom: 2.5rem;
         max-width: 1400px;
     }
@@ -108,6 +113,7 @@ st.markdown(f"""
     }}
     @media (max-width: 768px) {{
         .block-container {{
+            padding-top: 4.2rem !important;
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
         }}
@@ -1522,7 +1528,7 @@ elif nav_page == "🏦 金流、負債與置換":
     sub_flow, sub_swap, sub_edit = st.tabs([
         "💸 金流與10年月付金",
         "🔄 債務置換試算",
-        "⚙️ 編輯持股與負債 (v3.5)"
+        "⚙️ 編輯持股與負債 (v3.5.1)"
     ])
 
     with sub_flow:
@@ -1730,7 +1736,7 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
     with sub_edit:
-        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.5）")
+        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.5.1）")
         st.caption("新增股票/ETF代號與張數後，點底部「🔄 依代號自動帶入最新配息率與月份」即可自動抓取真實配息！")
 
         with st.form("finance_editor_form"):
@@ -1962,7 +1968,7 @@ elif nav_page == "📊 策略回測與圖表":
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
 
-                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5）**")
+                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5.1）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
                 with ic1:
                     init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
