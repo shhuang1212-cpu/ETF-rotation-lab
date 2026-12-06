@@ -70,11 +70,30 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# 2. 設定檔管理與多筆貸款／持股精算引擎 (相容舊版 JSON)
+# 2. 固定策略常數與設定檔管理 (相容舊版 JSON)
 # ==========================================
+start_date = datetime.date(2016, 12, 1)
+end_date = datetime.date.today() + datetime.timedelta(days=1)
+initial_capital = 1_000_000
+fee_rate = 0.05 / 100
+tax_rate = 0.10 / 100
+enable_pool_cap = True
+
+opt_delev = 1.80
+opt_relev = 0.20
+opt_harvest_tw = 2.20
+opt_harvest_us = 2.00
+opt_rescue1 = -1.20
+opt_rescue2 = -1.80
+dca_bond_th = 1.20
+dca_1x_th = 0.50
+dca_2x_low = -0.80
+dca_2x_disc = 0.05
+dca_boost_th = -0.90
+dca_boost_disc = 0.10
+
 CONFIG_FILE = "finance_config.json"
 
-# 常見 ETF 屬性對照（輔助判斷槓桿倍數與海外免健保）
 KNOWN_ETF_ATTRS = {
     "0050":   {"lev": "1x", "foreign": False},
     "006208": {"lev": "1x", "foreign": False},
@@ -442,7 +461,6 @@ def build_10y_payment_timeline(mortgages, personal_loans, other_int_m, horizon_m
 
 @st.cache_data(ttl=1800)
 def fetch_holding_market_info(symbols_tuple):
-    """自動抓取持股最新收盤價，並依過去 12 個月真實配息紀錄計算年化殖利率、配息頻率與配息月份"""
     info = {}
     cutoff = pd.Timestamp.today() - pd.Timedelta(days=370)
     for sym in symbols_tuple:
@@ -530,7 +548,7 @@ TICKERS = {
 }
 
 # ==========================================
-# 3. 精簡清爽側邊欄 (導覽 + 快捷備份 + 策略微調)
+# 3. 精簡清爽側邊欄 (導覽 + 快捷備份 + AI 金鑰)
 # ==========================================
 with st.sidebar:
     st.markdown("## 📈 財富自由決策中樞")
@@ -572,27 +590,6 @@ with st.sidebar:
             mime="application/json",
             use_container_width=True
         )
-
-    with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
-        start_date = st.date_input("回測起始日 (十年)", pd.to_datetime("2016-12-01"))
-        end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-06"))
-        initial_capital = st.number_input("預設初始本金 (TWD)", min_value=100_000, value=1_000_000, step=100_000)
-        fee_rate = st.number_input("手續費率 (%)", 0.0, 0.5, 0.05, 0.01) / 100
-        tax_rate = st.number_input("賣出證交稅率 (%)", 0.0, 0.5, 0.10, 0.01) / 100
-        enable_pool_cap = st.checkbox("啟用台美 40% 跨池再平衡", value=True)
-
-        opt_delev = st.slider("高檔降槓桿 (>20W MA) S ≥", 1.0, 2.5, 1.80, 0.05)
-        opt_relev = st.slider("中低檔加槓桿 (<20W MA) S ≤", -0.5, 1.0, 0.20, 0.05)
-        opt_harvest_tw = st.slider("台股收割入短債 S ≥", 1.5, 3.0, 2.20, 0.05)
-        opt_harvest_us = st.slider("美股收割入短債 S ≥", 1.5, 3.0, 2.00, 0.05)
-        opt_rescue1 = st.slider("一階抄底 (留10%債) S ≤", -2.0, -0.5, -1.20, 0.05)
-        opt_rescue2 = st.slider("二階抄底 (留5%債) S ≤", -3.0, -1.0, -1.80, 0.05)
-        dca_bond_th = st.slider("月存轉短債 S >", 0.8, 2.5, 1.20, 0.05)
-        dca_1x_th = st.slider("月存原型下緣 S >", 0.0, 1.2, 0.50, 0.05)
-        dca_2x_low = st.slider("月存正二下緣 S >", -1.5, 0.0, -0.80, 0.05)
-        dca_2x_disc = st.slider("常態存正二低於20W MA (%)", 0, 15, 5, 1) / 100.0
-        dca_boost_th = st.slider("1.5倍加碼正二 S ≤", -2.0, -0.5, -0.90, 0.05)
-        dca_boost_disc = st.slider("1.5倍加碼低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
     try:
         secret_api_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -1432,7 +1429,7 @@ elif nav_page == "🏦 金流、負債與置換":
     sub_flow, sub_swap, sub_edit = st.tabs([
         "💸 金流桑基圖、領息日曆與10年月付金",
         "🔄 債務置換試算（前 vs 後）",
-        "⚙️ 編輯持股、負債與財務參數 (v3.3)"
+        "⚙️ 編輯持股、負債與財務參數 (v3.4)"
     ])
 
     with sub_flow:
@@ -1492,7 +1489,6 @@ elif nav_page == "🏦 金流、負債與置換":
             fig_lad.update_layout(title="資金成本階梯與剩餘可動用額度", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
             st.plotly_chart(fig_lad, use_container_width=True)
 
-        # --- 1~12 月預估領息月份分布圖 ---
         st.divider()
         st.subheader("🗓️ 1～12 月預估實領股息日曆（依真實持股明細精算｜已扣二代健保）")
         months_x = [f"{i}月" for i in range(1, 13)]
@@ -1530,7 +1526,6 @@ elif nav_page == "🏦 金流、負債與置換":
         else:
             st.info("目前真實持股明細中皆為不配息累積型 ETF（或年化配息率為 0%）；若持有配息型 ETF，可於「⚙️ 編輯持股」分頁填入代號並點擊「自動帶入配息」。")
 
-        # --- 未來 10 年每月總月付金走勢圖 ---
         st.divider()
         st.subheader("📅 未來 10 年每月總月付金時間軸（寬限期到期與信貸清償預警）")
         fig_tl = go.Figure()
@@ -1655,7 +1650,7 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
     with sub_edit:
-        st.subheader("⚙️ 持股、多筆負債與個人財務參數表單（v3.3）")
+        st.subheader("⚙️ 持股、多筆負債與個人財務參數表單（v3.4）")
         st.caption("新增股票/ETF代號與張數後，點擊底部「🔄 依代號自動帶入最新配息率與月份」即可由 Yahoo Finance 自動抓取真實配息率與配息月份！")
 
         with st.form("finance_editor_form"):
@@ -1684,7 +1679,6 @@ elif nav_page == "🏦 金流、負債與置換":
                     f_use_real = st.checkbox("使用下方真實持股計算個人金流", value=bool(cfg["use_real_holdings"]))
                     f_inc2x = st.checkbox("回測模式底倉納入正二", value=bool(cfg["include_2x_base"]))
 
-            # --- 區塊 2：現有股票 / ETF 持股明細表（含質押張數）---
             with st.container(border=True):
                 st.markdown("##### 📈 2. 現有股票／ETF 持股明細表（含質押張數｜支援一鍵自動帶入配息）")
                 h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(
@@ -1876,7 +1870,7 @@ elif nav_page == "📊 策略回測與圖表":
                     help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。"
                 )
 
-            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.3）**")
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.4）**")
             ic1, ic2, ic3, ic4, ic5 = st.columns(5)
             with ic1:
                 init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
