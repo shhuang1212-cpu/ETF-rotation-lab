@@ -1,5 +1,6 @@
 import os
 import json
+import datetime
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -69,7 +70,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# 2. 設定檔管理 (完全相容舊版 finance_config.json)
+# 2. 設定檔管理與多筆貸款精算引擎 (相容舊版 JSON)
 # ==========================================
 CONFIG_FILE = "finance_config.json"
 DEFAULT_FIN_CONFIG = {
@@ -83,38 +84,155 @@ DEFAULT_FIN_CONFIG = {
     "fx_drop_pct": 5.0,
     "safe_ltv": 40,
     "include_2x_base": False,
-    "house_value": 1800.0,
-    "mortgage_bal": 900.0,
-    "mortgage_rate": 2.25,
-    "mortgage_years": 25,
-    "mortgage_grace": False,
-    "personal_loan_bal": 120.0,
-    "personal_loan_rate": 3.80,
-    "personal_loan_months": 60,
     "pledge_used": 100.0,
     "pledge_rate": 2.65,
-    "policy_limit": 150.0,
-    "policy_used": 0.0,
-    "policy_rate": 3.50,
-    "cash_reserve": 60.0
+    "cash_reserve": 60.0,
+    "mortgages": [
+        {
+            "名稱": "自住房貸",
+            "房屋估值(萬)": 1800.0,
+            "原始貸款(萬)": 900.0,
+            "起貸日期": "2023-01-01",
+            "年期(年)": 30,
+            "寬限期(年)": 3,
+            "年利率(%)": 2.25
+        }
+    ],
+    "personal_loans": [
+        {
+            "名稱": "信貸A",
+            "原始貸款(萬)": 120.0,
+            "起貸日期": "2025-01-01",
+            "總期數(月)": 84,
+            "寬限期(月)": 0,
+            "年利率(%)": 3.80
+        }
+    ],
+    "policy_loans": [
+        {
+            "保單名稱": "儲蓄險保單A",
+            "可貸總額度(萬)": 150.0,
+            "目前已借(萬)": 0.0,
+            "起貸日期": "2026-01-01",
+            "年利率(%)": 3.50
+        }
+    ]
 }
 
-INT_FIELDS = {"mortgage_years", "personal_loan_months", "fire_multiple", "safe_ltv"}
-BOOL_FIELDS = {"mortgage_grace", "include_2x_base"}
+SCALAR_INT_FIELDS = {"fire_multiple", "safe_ltv"}
+SCALAR_BOOL_FIELDS = {"include_2x_base"}
+SCALAR_FLOAT_FIELDS = {
+    "salary_monthly", "rent_monthly", "div_0050_pct", "div_bond_pct",
+    "living_expense", "rate_hike_pct", "fx_drop_pct", "pledge_used",
+    "pledge_rate", "cash_reserve"
+}
+
+def _to_date_str(val, fallback="2025-01-01"):
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return fallback
+    if isinstance(val, (datetime.date, datetime.datetime, pd.Timestamp)):
+        return val.strftime("%Y-%m-%d")
+    try:
+        return pd.to_datetime(str(val)).strftime("%Y-%m-%d")
+    except Exception:
+        return fallback
 
 def sanitize_config(raw_cfg):
     clean = {}
-    for k, default_val in DEFAULT_FIN_CONFIG.items():
-        v = raw_cfg.get(k, default_val)
+    for k in SCALAR_FLOAT_FIELDS:
         try:
-            if k in BOOL_FIELDS:
-                clean[k] = bool(v)
-            elif k in INT_FIELDS:
-                clean[k] = int(round(float(v)))
-            else:
-                clean[k] = float(v)
+            clean[k] = float(raw_cfg.get(k, DEFAULT_FIN_CONFIG[k]))
         except Exception:
-            clean[k] = default_val
+            clean[k] = DEFAULT_FIN_CONFIG[k]
+    for k in SCALAR_INT_FIELDS:
+        try:
+            clean[k] = int(round(float(raw_cfg.get(k, DEFAULT_FIN_CONFIG[k]))))
+        except Exception:
+            clean[k] = DEFAULT_FIN_CONFIG[k]
+    for k in SCALAR_BOOL_FIELDS:
+        clean[k] = bool(raw_cfg.get(k, DEFAULT_FIN_CONFIG[k]))
+
+    # 向下相容舊版單一房貸欄位
+    if "mortgages" in raw_cfg and isinstance(raw_cfg["mortgages"], list):
+        m_list = []
+        for item in raw_cfg["mortgages"]:
+            if not isinstance(item, dict):
+                continue
+            m_list.append({
+                "名稱": str(item.get("名稱") or "房貸"),
+                "房屋估值(萬)": float(item.get("房屋估值(萬)", 0.0) or 0.0),
+                "原始貸款(萬)": float(item.get("原始貸款(萬)", 0.0) or 0.0),
+                "起貸日期": _to_date_str(item.get("起貸日期"), "2023-01-01"),
+                "年期(年)": int(round(float(item.get("年期(年)", 30) or 30))),
+                "寬限期(年)": int(round(float(item.get("寬限期(年)", 0) or 0))),
+                "年利率(%)": float(item.get("年利率(%)", 2.25) or 2.25),
+            })
+        clean["mortgages"] = m_list
+    elif "mortgage_bal" in raw_cfg:
+        clean["mortgages"] = [{
+            "名稱": "主要房貸",
+            "房屋估值(萬)": float(raw_cfg.get("house_value", 1800.0)),
+            "原始貸款(萬)": float(raw_cfg.get("mortgage_bal", 900.0)),
+            "起貸日期": datetime.date.today().strftime("%Y-%m-%d"),
+            "年期(年)": int(round(float(raw_cfg.get("mortgage_years", 25)))),
+            "寬限期(年)": 3 if raw_cfg.get("mortgage_grace", False) else 0,
+            "年利率(%)": float(raw_cfg.get("mortgage_rate", 2.25)),
+        }]
+    else:
+        clean["mortgages"] = DEFAULT_FIN_CONFIG["mortgages"]
+
+    # 向下相容舊版單一信貸欄位
+    if "personal_loans" in raw_cfg and isinstance(raw_cfg["personal_loans"], list):
+        p_list = []
+        for item in raw_cfg["personal_loans"]:
+            if not isinstance(item, dict):
+                continue
+            p_list.append({
+                "名稱": str(item.get("名稱") or "信貸"),
+                "原始貸款(萬)": float(item.get("原始貸款(萬)", 0.0) or 0.0),
+                "起貸日期": _to_date_str(item.get("起貸日期"), "2025-01-01"),
+                "總期數(月)": int(round(float(item.get("總期數(月)", 84) or 84))),
+                "寬限期(月)": int(round(float(item.get("寬限期(月)", 0) or 0))),
+                "年利率(%)": float(item.get("年利率(%)", 3.80) or 3.80),
+            })
+        clean["personal_loans"] = p_list
+    elif "personal_loan_bal" in raw_cfg and float(raw_cfg.get("personal_loan_bal", 0)) > 0:
+        clean["personal_loans"] = [{
+            "名稱": "主要信貸",
+            "原始貸款(萬)": float(raw_cfg.get("personal_loan_bal", 120.0)),
+            "起貸日期": datetime.date.today().strftime("%Y-%m-%d"),
+            "總期數(月)": int(round(float(raw_cfg.get("personal_loan_months", 60)))),
+            "寬限期(月)": 0,
+            "年利率(%)": float(raw_cfg.get("personal_loan_rate", 3.80)),
+        }]
+    else:
+        clean["personal_loans"] = DEFAULT_FIN_CONFIG["personal_loans"]
+
+    # 向下相容舊版單一保單貸款欄位
+    if "policy_loans" in raw_cfg and isinstance(raw_cfg["policy_loans"], list):
+        pol_list = []
+        for item in raw_cfg["policy_loans"]:
+            if not isinstance(item, dict):
+                continue
+            pol_list.append({
+                "保單名稱": str(item.get("保單名稱") or "保單"),
+                "可貸總額度(萬)": float(item.get("可貸總額度(萬)", 0.0) or 0.0),
+                "目前已借(萬)": float(item.get("目前已借(萬)", 0.0) or 0.0),
+                "起貸日期": _to_date_str(item.get("起貸日期"), "2026-01-01"),
+                "年利率(%)": float(item.get("年利率(%)", 3.50) or 3.50),
+            })
+        clean["policy_loans"] = pol_list
+    elif "policy_limit" in raw_cfg:
+        clean["policy_loans"] = [{
+            "保單名稱": "主要保單",
+            "可貸總額度(萬)": float(raw_cfg.get("policy_limit", 150.0)),
+            "目前已借(萬)": float(raw_cfg.get("policy_used", 0.0)),
+            "起貸日期": datetime.date.today().strftime("%Y-%m-%d"),
+            "年利率(%)": float(raw_cfg.get("policy_rate", 3.50)),
+        }]
+    else:
+        clean["policy_loans"] = DEFAULT_FIN_CONFIG["policy_loans"]
+
     return clean
 
 def load_finance_config():
@@ -149,6 +267,53 @@ def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=Fals
         return principal_wan / total_months
     return principal_wan * (r * (1 + r) ** total_months) / ((1 + r) ** total_months - 1)
 
+def calc_loan_status(principal_wan, annual_rate_pct, total_months, grace_months, start_date_str, rate_hike_pct=0.0):
+    """依起貸日期、總期數與寬限期，精算目前剩餘本金、當期月付金、寬限期後月付金與升息後月付金"""
+    if principal_wan <= 0 or total_months <= 0:
+        return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False}
+
+    today = pd.Timestamp.today().normalize()
+    try:
+        st_dt = pd.to_datetime(start_date_str)
+    except Exception:
+        st_dt = today
+
+    elapsed = max(0, (today.year - st_dt.year) * 12 + (today.month - st_dt.month))
+    if elapsed >= total_months:
+        return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False}
+
+    grace_m = min(max(0, int(grace_months)), total_months - 1)
+    amort_months = total_months - grace_m
+    r = max(0.0, annual_rate_pct / 100.0) / 12.0
+
+    post_grace_pmt = calc_pmt_wan(principal_wan, annual_rate_pct, amort_months, grace_period=False)
+    rem_months = total_months - elapsed
+
+    if elapsed < grace_m:
+        in_grace = True
+        rem_bal = principal_wan
+        cur_pmt = principal_wan * r
+        stressed_pmt = rem_bal * (max(0.0, (annual_rate_pct + rate_hike_pct) / 100.0) / 12.0)
+    else:
+        in_grace = False
+        k = elapsed - grace_m
+        if r == 0:
+            rem_bal = principal_wan * (1.0 - k / amort_months)
+        else:
+            rem_bal = principal_wan * (((1 + r) ** amort_months - (1 + r) ** k) / ((1 + r) ** amort_months - 1))
+        rem_bal = max(0.0, rem_bal)
+        cur_pmt = post_grace_pmt
+        stressed_pmt = calc_pmt_wan(rem_bal, annual_rate_pct + rate_hike_pct, rem_months, grace_period=False)
+
+    return {
+        "rem_bal": rem_bal,
+        "cur_pmt": cur_pmt,
+        "post_grace_pmt": post_grace_pmt,
+        "stressed_pmt": stressed_pmt,
+        "rem_months": rem_months,
+        "in_grace": in_grace
+    }
+
 TICKERS = {
     "tw_1x":   "0050.TW",
     "tw_2x":   "00685L.TW",
@@ -181,7 +346,6 @@ with st.sidebar:
 
     st.divider()
 
-    # 快捷設定檔備份/還原
     with st.expander("💾 個人設定檔備份 / 還原", expanded=False):
         uploaded_cfg = st.file_uploader("⬆️ 上傳 .json 還原", type=["json"])
         if uploaded_cfg is not None:
@@ -206,7 +370,6 @@ with st.sidebar:
             use_container_width=True
         )
 
-    # 策略回測參數（預設收合，保持畫面乾淨）
     with st.expander("🎛️ 回測與 ETF 策略參數", expanded=False):
         start_date = st.date_input("回測起始日 (十年)", pd.to_datetime("2016-12-01"))
         end_date = st.date_input("回測結束日", pd.to_datetime("2026-12-06"))
@@ -228,7 +391,6 @@ with st.sidebar:
         dca_boost_th = st.slider("1.5倍加碼正二 S ≤", -2.0, -0.5, -0.90, 0.05)
         dca_boost_disc = st.slider("1.5倍加碼低於20W MA (%)", 0, 20, 10, 1) / 100.0
 
-    # 讀取 Gemini API Key 狀態
     try:
         secret_api_key = st.secrets.get("GEMINI_API_KEY", "")
     except Exception:
@@ -431,7 +593,6 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                             ev[f"{prefix}_down"] = True
                     elif s <= params["relev"] and p_ref < mu:
                         bond_w_now = val["bond"] / total_eq
-                        # 當短債佔比 > 20% 時，提升正二 (+5%) 優先改用短債資金操作
                         if bond_w_now > 0.20:
                             if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
                                 ev[f"{prefix}_up"] = True
@@ -568,7 +729,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
     return fig
 
 # ==========================================
-# 5. 核心計算管線 (所有頁面共用同一份精準數據)
+# 5. 核心計算管線 (彙整多筆房貸 / 信貸 / 保單貸款)
 # ==========================================
 with st.spinner("正在同步十年市場資料與個人財務快照..."):
     data = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
@@ -590,7 +751,6 @@ res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
 res_2x,  tc_2x  = run_backtest(data, "baseline_2x")
 res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
 
-# 讀取個人財務設定並執行統一運算
 cfg = st.session_state["cfg"]
 latest = data.iloc[-1]
 latest_date = data.index[-1].strftime("%Y-%m-%d")
@@ -600,6 +760,60 @@ port_val_wan = last_opt["Equity"] / 1e4
 val_0050_wan = last_opt["v_tw_1x"] / 1e4
 val_bond_wan = last_opt["v_bond"] / 1e4
 latest_bond_w = float(last_opt["w_bond"])
+fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
+
+# --- 彙整多筆房貸 ---
+mort_details = []
+house_val_total = 0.0
+mort_bal_total = 0.0
+mort_pmt_total = 0.0
+mort_post_grace_total = 0.0
+stressed_mort_pmt_total = 0.0
+for m in cfg["mortgages"]:
+    st_m = calc_loan_status(
+        m["原始貸款(萬)"], m["年利率(%)"], m["年期(年)"] * 12,
+        m["寬限期(年)"] * 12, m["起貸日期"], rate_hike_pct=rate_hike_pct
+    )
+    house_val_total += m["房屋估值(萬)"]
+    mort_bal_total += st_m["rem_bal"]
+    mort_pmt_total += st_m["cur_pmt"]
+    mort_post_grace_total += st_m["post_grace_pmt"]
+    stressed_mort_pmt_total += st_m["stressed_pmt"]
+    mort_details.append({**m, **st_m})
+
+avg_mort_rate = (
+    sum(x["rem_bal"] * x["年利率(%)"] for x in mort_details) / mort_bal_total
+    if mort_bal_total > 0 else 2.25
+)
+
+# --- 彙整多筆信貸 ---
+pl_details = []
+pl_bal_total = 0.0
+pl_pmt_total = 0.0
+for p in cfg["personal_loans"]:
+    st_p = calc_loan_status(
+        p["原始貸款(萬)"], p["年利率(%)"], p["總期數(月)"],
+        p["寬限期(月)"], p["起貸日期"], rate_hike_pct=0.0
+    )
+    pl_bal_total += st_p["rem_bal"]
+    pl_pmt_total += st_p["cur_pmt"]
+    pl_details.append({**p, **st_p})
+
+avg_pl_rate = (
+    sum(x["rem_bal"] * x["年利率(%)"] for x in pl_details) / pl_bal_total
+    if pl_bal_total > 0 else 3.80
+)
+
+# --- 彙整多筆保單貸款 ---
+policy_lim_total = sum(x["可貸總額度(萬)"] for x in cfg["policy_loans"])
+policy_used_total = sum(x["目前已借(萬)"] for x in cfg["policy_loans"])
+policy_int_m = sum(x["目前已借(萬)"] * (x["年利率(%)"] / 100.0) / 12.0 for x in cfg["policy_loans"])
+avg_policy_rate = (
+    sum(x["目前已借(萬)"] * x["年利率(%)"] for x in cfg["policy_loans"]) / policy_used_total
+    if policy_used_total > 0 else (
+        np.mean([x["年利率(%)"] for x in cfg["policy_loans"]]) if cfg["policy_loans"] else 3.50
+    )
+)
 
 # 不動底倉計算
 safe_ltv = cfg["safe_ltv"]
@@ -619,30 +833,27 @@ net_bond_yr = val_bond_wan * (cfg["div_bond_pct"] / 100.0)
 div_m = (net_0050_yr + net_bond_yr) / 12.0
 
 # 每月收支與負債
-mort_pmt = calc_pmt_wan(cfg["mortgage_bal"], cfg["mortgage_rate"], cfg["mortgage_years"] * 12, grace_period=cfg["mortgage_grace"])
-pl_pmt = calc_pmt_wan(cfg["personal_loan_bal"], cfg["personal_loan_rate"], cfg["personal_loan_months"], grace_period=False)
 pledge_int_m = cfg["pledge_used"] * (cfg["pledge_rate"] / 100.0) / 12.0
-policy_int_m = cfg["policy_used"] * (cfg["policy_rate"] / 100.0) / 12.0
 other_int_m = pledge_int_m + policy_int_m
 
 total_income_m = cfg["salary_monthly"] + cfg["rent_monthly"] + div_m
-total_debt_pmt_m = mort_pmt + pl_pmt + other_int_m
+total_debt_pmt_m = mort_pmt_total + pl_pmt_total + other_int_m
 free_cf_m = total_income_m - cfg["living_expense"] - total_debt_pmt_m
 dti_pct = (total_debt_pmt_m / total_income_m * 100.0) if total_income_m > 0 else 0.0
 passive_cov_pct = ((cfg["rent_monthly"] + div_m) / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
 
 # 淨值與真實槓桿
 invest_exposure_wan = ((last_opt["v_tw_1x"] + last_opt["v_us_1x"] + last_opt["v_bond"]) + (last_opt["v_tw_2x"] + last_opt["v_us_2x"]) * 2.0) / 1e4
-total_assets_wan = port_val_wan + cfg["house_value"] + cfg["cash_reserve"]
-total_debt_wan = cfg["mortgage_bal"] + cfg["personal_loan_bal"] + cfg["pledge_used"] + cfg["policy_used"]
+total_assets_wan = port_val_wan + house_val_total + cfg["cash_reserve"]
+total_debt_wan = mort_bal_total + pl_bal_total + cfg["pledge_used"] + policy_used_total
 net_worth_wan = total_assets_wan - total_debt_wan
-real_leverage = (invest_exposure_wan + cfg["house_value"]) / net_worth_wan if net_worth_wan > 0 else 9.99
+real_leverage = (invest_exposure_wan + house_val_total) / net_worth_wan if net_worth_wan > 0 else 9.99
 
 # 各工具剩餘可動用額度
-avail_mort_refi = max(0.0, cfg["house_value"] * 0.70 - cfg["mortgage_bal"])
+avail_mort_refi = max(0.0, house_val_total * 0.70 - mort_bal_total)
 avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - cfg["pledge_used"])
-avail_policy = max(0.0, cfg["policy_limit"] - cfg["policy_used"])
-avail_pl = max(0.0, cfg["salary_monthly"] * 22.0 - cfg["personal_loan_bal"])
+avail_policy = max(0.0, policy_lim_total - policy_used_total)
+avail_pl = max(0.0, cfg["salary_monthly"] * 22.0 - pl_bal_total)
 
 # FIRE 進度與階段
 fire_target_wan = cfg["living_expense"] * 12.0 * cfg["fire_multiple"]
@@ -658,13 +869,11 @@ else:
     stage_guide = "已達標！建議逐步解除正二與質押部位，轉為原型 ETF + 短債並啟動 4% 提領。"
 
 # 三重壓力測試 (-40% 股災 + 升息 + 短債匯損)
-fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
 crash40_col = (base_tw_1x + base_us_1x) * 0.60 + base_bond * (1 - fx_drop_pct / 100.0) + ((base_tw_2x + base_us_2x) * 0.20 if include_2x_base else 0.0)
 crash40_mr = (crash40_col / cfg["pledge_used"] * 100.0) if cfg["pledge_used"] > 0 else 999.0
 
-stressed_mort_pmt = calc_pmt_wan(cfg["mortgage_bal"], cfg["mortgage_rate"] + rate_hike_pct, cfg["mortgage_years"] * 12, grace_period=cfg["mortgage_grace"])
 stressed_pledge_int = cfg["pledge_used"] * ((cfg["pledge_rate"] + rate_hike_pct) / 100.0) / 12.0
-stressed_debt_pmt = stressed_mort_pmt + pl_pmt + stressed_pledge_int + policy_int_m
+stressed_debt_pmt = stressed_mort_pmt_total + pl_pmt_total + stressed_pledge_int + policy_int_m
 stressed_dti = (stressed_debt_pmt / total_income_m * 100.0) if total_income_m > 0 else 0.0
 extra_pmt_hike = stressed_debt_pmt - total_debt_pmt_m
 
@@ -712,7 +921,7 @@ financial_snapshot = {
         "00670L市值": round(last_opt["v_us_2x"] / 1e4, 1),
         "00865B短債市值": round(val_bond_wan, 1),
         "不動底倉可質押市值": round(pledge_base_wan, 1),
-        "房屋估值": cfg["house_value"],
+        "房屋總估值": round(house_val_total, 1),
         "手頭現金預備金": cfg["cash_reserve"],
         "總負債": round(total_debt_wan, 1),
         "整體淨資產": round(net_worth_wan, 1),
@@ -723,23 +932,24 @@ financial_snapshot = {
         "真實ETF月股息_已扣健保": round(div_m, 2),
         "每月總收入": round(total_income_m, 2),
         "固定生活費": cfg["living_expense"],
-        "房貸月繳": round(mort_pmt, 2),
-        "信貸月繳": round(pl_pmt, 2),
+        "房貸總月繳": round(mort_pmt_total, 2),
+        "房貸寬限期後總月繳": round(mort_post_grace_total, 2),
+        "信貸總月繳": round(pl_pmt_total, 2),
         "質押與保單月息": round(other_int_m, 2),
         "總月繳負債": round(total_debt_pmt_m, 2),
         "每月自由現金流_存股餘裕": round(free_cf_m, 2),
         "負債收支比DTI(%)": round(dti_pct, 1),
         "被動收入覆蓋率(%)": round(passive_cov_pct, 1),
     },
-    "負債與剩餘可動用額度_萬元": {
-        "房貸餘額與利率": f"{cfg['mortgage_bal']}萬 / {cfg['mortgage_rate']}% (可增貸 {avail_mort_refi:.0f}萬)",
-        "信貸餘額與利率": f"{cfg['personal_loan_bal']}萬 / {cfg['personal_loan_rate']}% (剩{cfg['personal_loan_months']}期)",
-        "質押已借與利率": f"{cfg['pledge_used']}萬 / {cfg['pledge_rate']}% (安全成數{safe_ltv}%下剩餘可用 {avail_pledge_safe:.0f}萬)",
-        "保單已借與利率": f"{cfg['policy_used']}萬 / {cfg['policy_rate']}% (剩餘可用 {avail_policy:.0f}萬)",
+    "多筆負債明細_萬元": {
+        "房貸筆數與總餘額": f"{len(mort_details)}筆 / 總餘額 {mort_bal_total:,.1f}萬 / 加權利率 {avg_mort_rate:.2f}% (可增貸 {avail_mort_refi:,.0f}萬)",
+        "信貸筆數與總餘額": f"{len(pl_details)}筆 / 總餘額 {pl_bal_total:,.1f}萬 / 加權利率 {avg_pl_rate:.2f}%",
+        "質押已借與利率": f"{cfg['pledge_used']}萬 / {cfg['pledge_rate']}% (安全成數{safe_ltv}%下剩餘可用 {avail_pledge_safe:,.0f}萬)",
+        "保單筆數與額度": f"{len(cfg['policy_loans'])}張 / 已借 {policy_used_total:,.1f}萬 / 剩餘可用 {avail_policy:,.0f}萬",
     },
     "槓桿與三重壓力測試": {
         "整體真實槓桿倍數": round(real_leverage, 2),
-        "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:.0f}萬)",
+        "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:,.0f}萬)",
         "本階段建議槓桿上限": target_lev_range[1],
         "升息幅度(%)": rate_hike_pct,
         "升息後DTI(%)": round(stressed_dti, 1),
@@ -749,7 +959,7 @@ financial_snapshot = {
 }
 
 # ==========================================
-# 6. 工作區 1：🏠 今日決策總覽 (3秒看懂核心重點)
+# 6. 工作區 1：🏠 今日決策總覽
 # ==========================================
 if nav_page == "🏠 今日決策總覽":
     is_me_badge = "📅 本週為月底存股週" if latest["is_month_end"] else "⏳ 非月底存股週（僅檢視週四換倉）"
@@ -788,14 +998,16 @@ if nav_page == "🏠 今日決策總覽":
     k4.metric("股災-40%維持率", mr_disp, "🟢 安全 (≥130%)" if crash40_mr >= 130 else "🔴 觸及追繳", delta_color="off")
 
     st.subheader("⚡ 系統即時重點提示")
-    if cfg["personal_loan_bal"] > 0 and (cfg["personal_loan_rate"] - min(cfg["mortgage_rate"], cfg["pledge_rate"]) >= 0.5):
-        best_r = min(cfg["mortgage_rate"], cfg["pledge_rate"])
-        best_n = "房貸轉增貸" if cfg["mortgage_rate"] <= cfg["pledge_rate"] else "底倉股票質押"
-        st.success(f"💡 **高息債務優化機會**：信貸利率 ({cfg['personal_loan_rate']:.2f}%) 高於 {best_n} ({best_r:.2f}%)，建議切換至「🏦 金流、負債與置換」試算置換效益。")
+    if mort_post_grace_total > mort_pmt_total + 0.05:
+        st.warning(f"⏳ **房貸寬限期提醒**：目前有房貸處於寬限期（月付 {mort_pmt_total:,.2f} 萬）；寬限期結束後總房貸月付將升至 **{mort_post_grace_total:,.2f} 萬**（月增 +{mort_post_grace_total - mort_pmt_total:,.2f} 萬），請提前預留現金流。")
+    if pl_bal_total > 0 and (avg_pl_rate - min(avg_mort_rate, cfg["pledge_rate"]) >= 0.5):
+        best_r = min(avg_mort_rate, cfg["pledge_rate"])
+        best_n = "房貸轉增貸" if avg_mort_rate <= cfg["pledge_rate"] else "底倉股票質押"
+        st.success(f"💡 **高息債務優化機會**：信貸加權利率 ({avg_pl_rate:.2f}%) 高於 {best_n} ({best_r:.2f}%)，建議至「🏦 金流、負債與置換」試算單筆置換效益。")
     st.info("🤖 想獲得整合總經、槓桿風控與 FIRE 退場的深度解析？請點擊左側 **「🤖 AI 財務顧問中樞」** 執行雙代理健檢。")
 
 # ==========================================
-# 7. 工作區 2：🤖 AI 財務顧問中樞 (規劃師 + 風控審查員 Critic)
+# 7. 工作區 2：🤖 AI 財務顧問中樞
 # ==========================================
 elif nav_page == "🤖 AI 財務顧問中樞":
     st.title("🤖 AI 財務顧問中樞（規劃師 × 風控審查員 Critic）")
@@ -870,7 +1082,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 
 【輸出格式】
 1. **風控審查判決**：明確標示「🟢 通過」、「🟡 有條件通過」或「🔴 駁回並修正」。
-2. **盲點與風險提示**：指出草案中忽略的現金流、匯率、升息或報酬順序風險（最多 3 點）。
+2. **盲點與風險提示**：指出草案中忽略的現金流、匯率、升息、寬限期到期或報酬順序風險（最多 3 點）。
 3. **最終核定行動清單**：綜合規劃師與風控意見，給出使用者「這週就可以直接照做」的最終 3 步行動清單。
 """
                     resp_critic = client.models.generate_content(model=ai_model_name, contents=critic_prompt)
@@ -904,7 +1116,7 @@ elif nav_page == "🏦 金流、負債與置換":
     sub_flow, sub_swap, sub_edit = st.tabs([
         "💸 金流桑基圖與三重壓力測試",
         "🔄 債務置換試算（前 vs 後）",
-        "⚙️ 編輯個人財務與負債參數"
+        "⚙️ 編輯多筆負債與財務參數 (v3.0)"
     ])
 
     with sub_flow:
@@ -915,11 +1127,11 @@ elif nav_page == "🏦 金流、負債與置換":
         nhi_note = f"已扣健保 {nhi_fee_yr:.2f}萬/年" if nhi_fee_yr > 0 else "免扣健保"
         h4.metric("被動收入覆蓋率", f"{passive_cov_pct:.1f}%", f"實領息+租 {cfg['rent_monthly'] + div_m:,.2f} 萬/月｜{nhi_note}")
 
-        st.caption(f"🔎 真實配息明細：0050（實領 {net_0050_yr/12:.2f} 萬/月）＋ 00865B（實領 {net_bond_yr/12:.2f} 萬/月）；00662、00670L、00685L 為不配息 ETF。")
+        st.caption(f"🔎 真實配息明細：0050（實領 {net_0050_yr/12:.2f} 萬/月）＋ 00865B（實領 {net_bond_yr/12:.2f} 萬/月）；房貸共 {len(mort_details)} 筆、信貸共 {len(pl_details)} 筆、保單共 {len(cfg['policy_loans'])} 張。")
 
         col_l, col_r = st.columns([1.15, 1.0])
         with col_l:
-            labels = ["薪資收入", "房屋租金", "實領 ETF 股息", "每月總收入", "固定生活費", "房貸月繳", "信貸月繳", "質押與保單息", "存股餘裕"]
+            labels = ["薪資收入", "房屋租金", "實領 ETF 股息", "每月總收入", "固定生活費", "房貸總月繳", "信貸總月繳", "質押與保單息", "存股餘裕"]
             n_colors = ["#06b6d4", "#10b981", "#22c55e", "#3b82f6", "#a855f7", "#ef4444", "#8b5cf6", "#f59e0b", "#eab308"]
             src, tgt, vals, l_cols = [], [], [], []
             def add_l(s, t, v, c):
@@ -929,8 +1141,8 @@ elif nav_page == "🏦 金流、負債與置換":
             add_l(1, 3, cfg["rent_monthly"], "rgba(16,185,129,0.45)")
             add_l(2, 3, div_m, "rgba(34,197,94,0.45)")
             add_l(3, 4, cfg["living_expense"], "rgba(168,85,247,0.45)")
-            add_l(3, 5, mort_pmt, "rgba(239,68,68,0.45)")
-            add_l(3, 6, pl_pmt, "rgba(139,92,246,0.45)")
+            add_l(3, 5, mort_pmt_total, "rgba(239,68,68,0.45)")
+            add_l(3, 6, pl_pmt_total, "rgba(139,92,246,0.45)")
             add_l(3, 7, other_int_m, "rgba(245,158,11,0.45)")
             add_l(3, 8, max(0.0, free_cf_m), "rgba(234,179,8,0.55)")
 
@@ -940,10 +1152,10 @@ elif nav_page == "🏦 金流、負債與置換":
 
         with col_r:
             ladder_df = pd.DataFrame([
-                {"工具": "房貸增貸空間 (7成)", "可用額度(萬)": avail_mort_refi, "利率(%)": cfg["mortgage_rate"], "顏色": "#06b6d4"},
+                {"工具": "房貸增貸空間 (7成)", "可用額度(萬)": avail_mort_refi, "利率(%)": avg_mort_rate, "顏色": "#06b6d4"},
                 {"工具": f"底倉股票質押 ({safe_ltv}%安全)", "可用額度(萬)": avail_pledge_safe, "利率(%)": cfg["pledge_rate"], "顏色": "#10b981"},
-                {"工具": "保單貸款空間", "可用額度(萬)": avail_policy, "利率(%)": cfg["policy_rate"], "顏色": "#8b5cf6"},
-                {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": cfg["personal_loan_rate"], "顏色": "#ec4899"},
+                {"工具": "保單貸款總空間", "可用額度(萬)": avail_policy, "利率(%)": avg_policy_rate, "顏色": "#8b5cf6"},
+                {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": avg_pl_rate, "顏色": "#ec4899"},
             ]).sort_values("利率(%)", ascending=False)
             fig_lad = go.Figure(go.Bar(y=ladder_df["工具"], x=ladder_df["可用額度(萬)"], orientation="h", marker_color=ladder_df["顏色"], text=[f"{v:,.0f} 萬 ({r:.2f}%)" for v, r in zip(ladder_df["可用額度(萬)"], ladder_df["利率(%)"])], textposition="auto"))
             fig_lad.update_layout(title="資金成本階梯與剩餘可動用額度", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
@@ -958,16 +1170,25 @@ elif nav_page == "🏦 金流、負債與置換":
 
     with sub_swap:
         st.subheader("🔄 債務置換試算：「置換前 vs 置換後」月付金與年化報酬對比")
-        pl_bal, pl_rate, pl_months = cfg["personal_loan_bal"], cfg["personal_loan_rate"], cfg["personal_loan_months"]
-        if pl_bal <= 0:
-            st.info("目前個人信貸餘額為 0 萬，無需進行高息信貸置換。")
+        active_pls = [x for x in pl_details if x["rem_bal"] > 0.1]
+        if not active_pls:
+            st.info("目前無剩餘個人信貸餘額，無需進行高息信貸置換。")
         else:
+            pl_options = [f"{x['名稱']}（餘額 {x['rem_bal']:,.1f}萬｜利率 {x['年利率(%)']:.2f}%｜剩 {x['rem_months']}期）" for x in active_pls]
+            sel_pl_idx = st.selectbox("🎯 選擇要置換的高息信貸：", range(len(active_pls)), format_func=lambda idx: pl_options[idx])
+            target_pl = active_pls[sel_pl_idx]
+
+            pl_bal = target_pl["rem_bal"]
+            pl_rate = target_pl["年利率(%)"]
+            pl_months = max(1, target_pl["rem_months"])
+            target_pl_pmt = target_pl["cur_pmt"]
+
             sw1, sw2, sw3, sw4 = st.columns([1.3, 1.2, 1.2, 1.0])
             with sw1:
-                swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (依房貸設定)"], horizontal=True)
+                swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (30年期估算)"], horizontal=True)
             is_pledge_swap = swap_tool.startswith("底倉股票質押")
             tool_avail = avail_pledge_safe if is_pledge_swap else avail_mort_refi
-            tool_rate = cfg["pledge_rate"] if is_pledge_swap else cfg["mortgage_rate"]
+            tool_rate = cfg["pledge_rate"] if is_pledge_swap else avg_mort_rate
             max_swap_amt = min(pl_bal, tool_avail)
 
             if max_swap_amt < 1.0:
@@ -987,11 +1208,11 @@ elif nav_page == "🏦 金流、負債與置換":
                     new_pledge_used = cfg["pledge_used"] + swap_amt
                     new_crash40_mr = (crash40_col / new_pledge_used * 100.0) if new_pledge_used > 0 else 999.0
                 else:
-                    added_pmt = calc_pmt_wan(swap_amt, cfg["mortgage_rate"], cfg["mortgage_years"] * 12, grace_period=cfg["mortgage_grace"])
+                    added_pmt = calc_pmt_wan(swap_amt, avg_mort_rate, 30 * 12, grace_period=False)
                     new_pledge_used = cfg["pledge_used"]
                     new_crash40_mr = crash40_mr
 
-                after_debt_pmt = total_debt_pmt_m - (pl_pmt - rem_pl_pmt) + added_pmt
+                after_debt_pmt = total_debt_pmt_m - (target_pl_pmt - rem_pl_pmt) + added_pmt
                 after_free_cf = total_income_m - cfg["living_expense"] - after_debt_pmt
                 after_dti = (after_debt_pmt / total_income_m * 100.0) if total_income_m > 0 else 0.0
                 cf_rel = after_free_cf - free_cf_m
@@ -1007,7 +1228,7 @@ elif nav_page == "🏦 金流、負債與置換":
                 m3.metric(f"{sim_years} 年釋放資金複利終值", f"{fv:,.1f} 萬", f"純獲利 +{profit:,.1f} 萬")
 
                 comp_df = pd.DataFrame([
-                    {"評估項目": "信貸餘額 (萬)", "置換前": f"{pl_bal:,.1f}", "置換後": f"{rem_pl_bal:,.1f}", "差異": f"{-swap_amt:+,.1f} 萬"},
+                    {"評估項目": f"{target_pl['名稱']} 餘額 (萬)", "置換前": f"{pl_bal:,.1f}", "置換後": f"{rem_pl_bal:,.1f}", "差異": f"{-swap_amt:+,.1f} 萬"},
                     {"評估項目": "總月繳負債 (萬/月)", "置換前": f"{total_debt_pmt_m:,.2f}", "置換後": f"{after_debt_pmt:,.2f}", "差異": f"{after_debt_pmt - total_debt_pmt_m:+,.2f} 萬"},
                     {"評估項目": "每月存股餘裕 (萬/月)", "置換前": f"{free_cf_m:,.2f}", "置換後": f"{after_free_cf:,.2f}", "差異": f"{cf_rel:+,.2f} 萬"},
                     {"評估項目": "負債收支比 DTI (%)", "置換前": f"{dti_pct:.1f}%", "置換後": f"{after_dti:.1f}%", "差異": f"{after_dti - dti_pct:+.1f}%"},
@@ -1016,57 +1237,125 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
     with sub_edit:
-        st.subheader("⚙️ 個人財務與負債參數表單")
-        st.caption("修改完成後點擊底部「💾 套用設定」，所有分頁與 AI 快照將同步更新（建議順手於左側下載 `.json` 備份）。")
+        st.subheader("⚙️ 多筆負債與個人財務參數表單（v3.0）")
+        st.caption("表格最下方點擊「+」可自由新增多筆房貸、信貸或保單貸款；編輯完成後請點擊底部「💾 套用設定」，再於左側下載 `.json` 備份。")
+
         with st.form("finance_editor_form"):
-            e1, e2, e3 = st.columns(3)
-            with e1:
-                st.markdown("##### 💵 收支與 FIRE 目標")
-                f_salary = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, float(cfg["salary_monthly"]), 0.5)
-                f_rent = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, float(cfg["rent_monthly"]), 0.5)
-                f_living = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, float(cfg["living_expense"]), 0.5)
-                f_cash = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, float(cfg["cash_reserve"]), 10.0)
-                f_div50 = st.number_input("0050 年化配息率 (%)", 0.0, 8.0, float(cfg["div_0050_pct"]), 0.1)
-                f_divbd = st.number_input("00865B 年化配息率 (%)", 0.0, 8.0, float(cfg["div_bond_pct"]), 0.1)
-                f_fire = st.number_input("FIRE 目標倍率 (年支出倍數)", 15, 35, int(cfg["fire_multiple"]), 1)
+            # --- 區塊 1：基本收支、配息與壓力測試 ---
+            with st.container(border=True):
+                st.markdown("##### 💵 1. 基本收支、FIRE 與壓力測試參數")
+                r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+                with r1c1:
+                    f_salary = st.number_input("月薪資含獎金月攤 (萬)", 0.0, 200.0, float(cfg["salary_monthly"]), 0.5)
+                    f_div50 = st.number_input("0050 年化配息率 (%)", 0.0, 8.0, float(cfg["div_0050_pct"]), 0.1)
+                with r1c2:
+                    f_rent = st.number_input("每月房屋租金淨收入 (萬)", 0.0, 100.0, float(cfg["rent_monthly"]), 0.5)
+                    f_divbd = st.number_input("00865B 年化配息率 (%)", 0.0, 8.0, float(cfg["div_bond_pct"]), 0.1)
+                with r1c3:
+                    f_living = st.number_input("每月固定生活費 (萬)", 0.0, 100.0, float(cfg["living_expense"]), 0.5)
+                    f_fire = st.number_input("FIRE 目標倍率 (年支出倍數)", 15, 35, int(cfg["fire_multiple"]), 1)
+                with r1c4:
+                    f_cash = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, float(cfg["cash_reserve"]), 10.0)
+                    f_hike = st.number_input("壓力測試：升息幅度 (+%)", 0.0, 3.0, float(cfg["rate_hike_pct"]), 0.25)
 
-            with e2:
-                st.markdown("##### 🏠 房貸與個人信貸")
-                f_house = st.number_input("房屋目前估值 (萬)", 0.0, 20000.0, float(cfg["house_value"]), 50.0)
-                f_mbal = st.number_input("房貸剩餘本金 (萬)", 0.0, 15000.0, float(cfg["mortgage_bal"]), 10.0)
-                f_mrate = st.number_input("房貸年利率 (%)", 0.5, 10.0, float(cfg["mortgage_rate"]), 0.05)
-                f_myrs = st.number_input("房貸剩餘年限 (年)", 1, 40, int(cfg["mortgage_years"]), 1)
-                f_mgrace = st.checkbox("房貸寬限期中 (僅繳息)", value=bool(cfg["mortgage_grace"]))
-                f_pbal = st.number_input("個人信貸餘額 (萬)", 0.0, 1000.0, float(cfg["personal_loan_bal"]), 10.0)
-                f_prate = st.number_input("信貸年利率 (%)", 1.0, 15.0, float(cfg["personal_loan_rate"]), 0.1)
-                f_pmon = st.number_input("信貸剩餘期數 (月)", 1, 120, int(cfg["personal_loan_months"]), 6)
+                r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+                with r2c1:
+                    f_plg_u = st.number_input("股票質押已借金額 (萬)", 0.0, 5000.0, float(cfg["pledge_used"]), 10.0)
+                with r2c2:
+                    f_plg_r = st.number_input("股票質押年利率 (%)", 1.0, 10.0, float(cfg["pledge_rate"]), 0.05)
+                with r2c3:
+                    f_ltv = st.slider("安全質押成數 (%)", 20, 60, int(cfg["safe_ltv"]), 5)
+                with r2c4:
+                    f_fx = st.number_input("壓力測試：短債匯損 (-%)", 0.0, 15.0, float(cfg["fx_drop_pct"]), 1.0)
+                    f_inc2x = st.checkbox("質押底倉納入正二底倉", value=bool(cfg["include_2x_base"]))
 
-            with e3:
-                st.markdown("##### 🛡️ 質押、保單與壓力測試")
-                f_plg_u = st.number_input("目前已質押借款 (萬)", 0.0, 5000.0, float(cfg["pledge_used"]), 10.0)
-                f_plg_r = st.number_input("股票質押年利率 (%)", 1.0, 10.0, float(cfg["pledge_rate"]), 0.05)
-                f_ltv = st.slider("安全質押成數 (%)", 20, 60, int(cfg["safe_ltv"]), 5)
-                f_inc2x = st.checkbox("質押底倉納入正二底倉", value=bool(cfg["include_2x_base"]))
-                f_pol_l = st.number_input("保單可貸總額度 (萬)", 0.0, 2000.0, float(cfg["policy_limit"]), 10.0)
-                f_pol_u = st.number_input("保單目前已借 (萬)", 0.0, 2000.0, float(cfg["policy_used"]), 10.0)
-                f_pol_r = st.number_input("保單貸款年利率 (%)", 1.0, 10.0, float(cfg["policy_rate"]), 0.1)
-                f_hike = st.number_input("壓力測試：升息幅度 (+%)", 0.0, 3.0, float(cfg["rate_hike_pct"]), 0.25)
-                f_fx = st.number_input("壓力測試：短債匯損 (-%)", 0.0, 15.0, float(cfg["fx_drop_pct"]), 1.0)
+            # --- 區塊 2：多筆房貸明細表 ---
+            with st.container(border=True):
+                st.markdown("##### 🏠 2. 房貸明細表（支援多筆｜自動依起貸日與寬限期精算剩餘本金與月付金）")
+                m_df_in = pd.DataFrame(cfg["mortgages"]) if cfg["mortgages"] else pd.DataFrame(
+                    columns=["名稱", "房屋估值(萬)", "原始貸款(萬)", "起貸日期", "年期(年)", "寬限期(年)", "年利率(%)"]
+                )
+                if not m_df_in.empty:
+                    m_df_in["起貸日期"] = pd.to_datetime(m_df_in["起貸日期"]).dt.date
+                edited_m_df = st.data_editor(
+                    m_df_in,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    column_config={
+                        "名稱": st.column_config.TextColumn("房貸名稱", default="房貸B", required=True),
+                        "房屋估值(萬)": st.column_config.NumberColumn("房屋估值(萬)", min_value=0.0, max_value=20000.0, step=50.0, format="%.0f", default=1500.0),
+                        "原始貸款(萬)": st.column_config.NumberColumn("原始貸款(萬)", min_value=0.0, max_value=15000.0, step=10.0, format="%.1f", default=800.0),
+                        "起貸日期": st.column_config.DateColumn("起貸日期", format="YYYY-MM-DD", default=datetime.date(2024, 1, 1)),
+                        "年期(年)": st.column_config.SelectboxColumn("年期(年)", options=[15, 20, 25, 30, 35, 40], default=30),
+                        "寬限期(年)": st.column_config.NumberColumn("寬限期(年)", min_value=0, max_value=10, step=1, default=3),
+                        "年利率(%)": st.column_config.NumberColumn("年利率(%)", min_value=0.5, max_value=10.0, step=0.05, format="%.2f", default=2.25),
+                    },
+                    key="editor_mortgages"
+                )
+                st.caption(f"📊 目前房貸試算合計：總估值 **{house_val_total:,.0f} 萬**｜目前剩餘本金 **{mort_bal_total:,.1f} 萬**｜目前月付 **{mort_pmt_total:,.2f} 萬**（寬限期結束後月付 **{mort_post_grace_total:,.2f} 萬**）")
+
+            # --- 區塊 3：多筆個人信貸明細表 ---
+            with st.container(border=True):
+                st.markdown("##### 💳 3. 個人信貸明細表（支援多筆｜自動精算剩餘期數與本金）")
+                p_df_in = pd.DataFrame(cfg["personal_loans"]) if cfg["personal_loans"] else pd.DataFrame(
+                    columns=["名稱", "原始貸款(萬)", "起貸日期", "總期數(月)", "寬限期(月)", "年利率(%)"]
+                )
+                if not p_df_in.empty:
+                    p_df_in["起貸日期"] = pd.to_datetime(p_df_in["起貸日期"]).dt.date
+                edited_p_df = st.data_editor(
+                    p_df_in,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    column_config={
+                        "名稱": st.column_config.TextColumn("信貸名稱", default="信貸B", required=True),
+                        "原始貸款(萬)": st.column_config.NumberColumn("原始貸款(萬)", min_value=0.0, max_value=1000.0, step=5.0, format="%.1f", default=100.0),
+                        "起貸日期": st.column_config.DateColumn("起貸日期", format="YYYY-MM-DD", default=datetime.date(2025, 1, 1)),
+                        "總期數(月)": st.column_config.SelectboxColumn("總期數(月)", options=[24, 36, 48, 60, 72, 84, 96, 120], default=84),
+                        "寬限期(月)": st.column_config.NumberColumn("寬限期(月)", min_value=0, max_value=24, step=1, default=0),
+                        "年利率(%)": st.column_config.NumberColumn("年利率(%)", min_value=1.0, max_value=16.0, step=0.1, format="%.2f", default=3.80),
+                    },
+                    key="editor_personal_loans"
+                )
+                st.caption(f"📊 目前信貸試算合計：目前總剩餘本金 **{pl_bal_total:,.1f} 萬**｜目前總月付 **{pl_pmt_total:,.2f} 萬**｜加權利率 **{avg_pl_rate:.2f}%**")
+
+            # --- 區塊 4：多筆保單貸款明細表 ---
+            with st.container(border=True):
+                st.markdown("##### 📄 4. 保單貸款明細表（支援多張保單｜僅繳息、備用救援額度）")
+                pol_df_in = pd.DataFrame(cfg["policy_loans"]) if cfg["policy_loans"] else pd.DataFrame(
+                    columns=["保單名稱", "可貸總額度(萬)", "目前已借(萬)", "起貸日期", "年利率(%)"]
+                )
+                if not pol_df_in.empty:
+                    pol_df_in["起貸日期"] = pd.to_datetime(pol_df_in["起貸日期"]).dt.date
+                edited_pol_df = st.data_editor(
+                    pol_df_in,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    column_config={
+                        "保單名稱": st.column_config.TextColumn("保單名稱", default="保單B", required=True),
+                        "可貸總額度(萬)": st.column_config.NumberColumn("可貸總額度(萬)", min_value=0.0, max_value=2000.0, step=10.0, format="%.1f", default=100.0),
+                        "目前已借(萬)": st.column_config.NumberColumn("目前已借(萬)", min_value=0.0, max_value=2000.0, step=10.0, format="%.1f", default=0.0),
+                        "起貸日期": st.column_config.DateColumn("起貸日期", format="YYYY-MM-DD", default=datetime.date(2026, 1, 1)),
+                        "年利率(%)": st.column_config.NumberColumn("年利率(%)", min_value=1.0, max_value=10.0, step=0.1, format="%.2f", default=3.50),
+                    },
+                    key="editor_policy_loans"
+                )
+                st.caption(f"📊 目前保單試算合計：總可貸額度 **{policy_lim_total:,.1f} 萬**｜目前已借 **{policy_used_total:,.1f} 萬**｜剩餘可用 **{avail_policy:,.1f} 萬**｜月息 **{policy_int_m:,.2f} 萬**")
 
             submitted = st.form_submit_button("💾 套用設定並更新全部圖表", type="primary", use_container_width=True)
             if submitted:
+                m_records = edited_m_df.dropna(how="all").to_dict("records")
+                p_records = edited_p_df.dropna(how="all").to_dict("records")
+                pol_records = edited_pol_df.dropna(how="all").to_dict("records")
                 new_cfg = {
                     "salary_monthly": f_salary, "rent_monthly": f_rent, "living_expense": f_living, "cash_reserve": f_cash,
                     "div_0050_pct": f_div50, "div_bond_pct": f_divbd, "fire_multiple": f_fire,
-                    "house_value": f_house, "mortgage_bal": f_mbal, "mortgage_rate": f_mrate, "mortgage_years": f_myrs, "mortgage_grace": f_mgrace,
-                    "personal_loan_bal": f_pbal, "personal_loan_rate": f_prate, "personal_loan_months": f_pmon,
                     "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "safe_ltv": f_ltv, "include_2x_base": f_inc2x,
-                    "policy_limit": f_pol_l, "policy_used": f_pol_u, "policy_rate": f_pol_r,
-                    "rate_hike_pct": f_hike, "fx_drop_pct": f_fx
+                    "rate_hike_pct": f_hike, "fx_drop_pct": f_fx,
+                    "mortgages": m_records, "personal_loans": p_records, "policy_loans": pol_records
                 }
                 st.session_state["cfg"] = sanitize_config(new_cfg)
                 save_finance_config(st.session_state["cfg"])
-                st.toast("✅ 財務參數已更新！", icon="💾")
+                st.toast("✅ 多筆負債與財務參數已更新！", icon="💾")
                 st.rerun()
 
 # ==========================================
@@ -1089,13 +1378,11 @@ elif nav_page == "📊 策略回測與圖表":
             return df_in.resample("QE").last().dropna()
         return df_in.copy()
 
-    # 預設連動資料（將於 t_perf 依使用者選擇的時間區間即時更新）
     linked_data = data
     linked_res_opt = res_opt
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     with t_perf:
-        # --- 表格上方：時間區間、投資組合、台美獨立月存 & 各標的初始資金 ---
         with st.container(border=True):
             fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
             with fc1:
@@ -1128,7 +1415,7 @@ elif nav_page == "📊 策略回測與圖表":
                     help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。"
                 )
 
-            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v2.4）**")
+            st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.0）**")
             ic1, ic2, ic3, ic4, ic5 = st.columns(5)
             with ic1:
                 init_0050 = st.number_input("0050 (萬)", min_value=0.0, max_value=5000.0, value=20.0, step=5.0, key="init_0050")
@@ -1195,7 +1482,6 @@ elif nav_page == "📊 策略回測與圖表":
             p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
 
-            # 更新連動資料供後方台股、美股訊號圖使用
             linked_data = sub_data
             linked_res_opt = p_res_opt
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
@@ -1209,7 +1495,6 @@ elif nav_page == "📊 策略回測與圖表":
                     "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
                 }
 
-                # --- 1. 績效總表 ---
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
                 summary_rows = [
                     calc_metrics(strat_map[nm][0], strat_map[nm][1], nm)
@@ -1217,7 +1502,6 @@ elif nav_page == "📊 策略回測與圖表":
                 ]
                 st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-                # --- 2. 淨值、回撤與動態配置整合圖 ---
                 show_alloc = "優化策略" in selected_strats
                 if show_alloc:
                     fig_comb = make_subplots(
@@ -1277,7 +1561,6 @@ elif nav_page == "📊 策略回測與圖表":
                     fig_comb.update_yaxes(title_text="佔比 (%)", range=[0, 100], row=3, col=1)
                 st.plotly_chart(fig_comb, use_container_width=True)
 
-                # --- 3. 累積報酬率 & 年化報酬率 Trend Charts ---
                 st.divider()
                 perf_freq = st.radio("報酬率趨勢圖週期：", ["月底", "季底", "每週"], horizontal=True, key="perf_roi_freq")
                 start_ts = p_res_opt.index[0]
@@ -1295,7 +1578,6 @@ elif nav_page == "📊 策略回測與圖表":
                     )
                     return d
 
-                # 累積報酬率趨勢圖
                 fig_cum = go.Figure()
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
@@ -1317,7 +1599,6 @@ elif nav_page == "📊 策略回測與圖表":
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
                 st.plotly_chart(fig_cum, use_container_width=True)
 
-                # 年化報酬率趨勢圖
                 fig_ann = go.Figure()
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
@@ -1375,7 +1656,6 @@ elif nav_page == "📊 策略回測與圖表":
         v3.metric("最高可貸 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬")
         v4.metric(f"安全額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%")
 
-        # 圖表 1：各標的實際金額配置柱狀圖
         fig_vb = go.Figure()
         for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", "00865B", "#34d399")]:
             fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
@@ -1383,7 +1663,6 @@ elif nav_page == "📊 策略回測與圖表":
         fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         st.plotly_chart(fig_vb, use_container_width=True)
 
-        # 圖表 2：不動底倉資金狀況與可股票質押金額趨勢
         fig_pl = go.Figure()
         b_items = [("base_tw_1x", "0050 底倉", "#38bdf8"), ("base_us_1x", "00662 底倉", "#a78bfa"), ("base_bond", "00865B 底倉", "#34d399")]
         if include_2x_base:
