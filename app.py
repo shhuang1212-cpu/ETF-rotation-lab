@@ -1528,7 +1528,7 @@ elif nav_page == "🏦 金流、負債與置換":
     sub_flow, sub_swap, sub_edit = st.tabs([
         "💸 金流與10年月付金",
         "🔄 債務置換試算",
-        "⚙️ 編輯持股與負債 (v3.5.1)"
+        "⚙️ 編輯持股與負債 (v3.5.2)"
     ])
 
     with sub_flow:
@@ -1736,7 +1736,7 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
     with sub_edit:
-        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.5.1）")
+        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.5.2）")
         st.caption("新增股票/ETF代號與張數後，點底部「🔄 依代號自動帶入最新配息率與月份」即可自動抓取真實配息！")
 
         with st.form("finance_editor_form"):
@@ -1968,7 +1968,7 @@ elif nav_page == "📊 策略回測與圖表":
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
 
-                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5.1）**")
+                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5.2）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
                 with ic1:
                     init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
@@ -2121,9 +2121,11 @@ elif nav_page == "📊 策略回測與圖表":
         show_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), mobile_height=500)
 
     with t_val:
-        st.caption("💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
         bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
-        df_bar = resample_by_freq(res_opt, bar_freq)
+        df_bar = resample_by_freq(linked_res_opt, bar_freq)
+        if df_bar.empty:
+            df_bar = linked_res_opt.copy()
 
         df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
         df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
