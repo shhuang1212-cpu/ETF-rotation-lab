@@ -27,7 +27,6 @@ st.set_page_config(
 if "nav_page_state" not in st.session_state:
     st.session_state["nav_page_state"] = "🏠 今日決策總覽"
 
-# 主畫面最上方：一鍵切換手機版 / 電腦版
 top_c1, top_c2 = st.columns([2.2, 1.0])
 with top_c2:
     is_mobile = st.toggle(
@@ -37,7 +36,6 @@ with top_c2:
         help="開啟後自動改為單欄/雙欄大字排版，並將導覽移至頂部，免開側邊欄"
     )
 
-# 依模式動態載入 CSS（預留足夠 padding-top 避開 Streamlit 頂部固定列）
 mobile_css = """
     .block-container {
         padding-top: 4.2rem !important;
@@ -704,7 +702,7 @@ with st.sidebar:
         st.caption("⚪ 尚未設定 Gemini API Key")
 
 # ==========================================
-# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 複合積分)
+# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 恐慌轉折)
 # ==========================================
 def fix_split_anomaly(series, drop_threshold=-0.45):
     s = series.dropna().copy()
@@ -737,32 +735,41 @@ def backfill_series(target_s, proxy_s):
         prices.iloc[k] = prices.iloc[k + 1] / (1 + r_next) if (1 + r_next) != 0 else prices.iloc[k + 1]
     return pd.concat([prices.iloc[:-1], target_clean])
 
-def calc_vix_composite_zscore(daily_s: pd.Series, window: int = 20) -> pd.Series:
-    """計算 20日(50%) + 20週(35%) + 20月(15%) 對數複合恐慌積分（無未來函數）"""
+def calc_vix_daily_score(daily_s: pd.Series, window: int = 20) -> pd.Series:
+    """計算日線 VIX 恐慌積分：20日(50%) + 20週(35%) + 20月(15%) 對數複合 Z-score（無未來函數）"""
     s = daily_s.dropna().sort_index()
     s = s[s > 0]
     if len(s) < 30:
         return pd.Series(dtype=float)
 
     x = np.log(s)
-
-    # 1. 20 日 Z-score
     z_20d = (x - x.rolling(window).mean()) / x.rolling(window).std()
 
-    # 2. 20 週 Z-score（以前一完整週五收盤計算統計量，對齊至日頻）
     w_close = x.resample("W-FRI").last().dropna()
     mu_w = w_close.rolling(window).mean().shift(1).reindex(x.index, method="ffill")
     sd_w = w_close.rolling(window).std().shift(1).reindex(x.index, method="ffill")
     z_20w = (x - mu_w) / sd_w
 
-    # 3. 20 月 Z-score（以前一完整月底收盤計算統計量，對齊至日頻）
     m_close = x.resample("ME").last().dropna()
     mu_m = m_close.rolling(window).mean().shift(1).reindex(x.index, method="ffill")
     sd_m = m_close.rolling(window).std().shift(1).reindex(x.index, method="ffill")
     z_20m = (x - mu_m) / sd_m
 
-    score = (0.50 * z_20d + 0.35 * z_20w + 0.15 * z_20m).replace([np.inf, -np.inf], np.nan)
+    score = (0.50 * z_20d + 0.35 * z_20w + 0.15 * z_20m).replace([np.inf, -np.inf], np.nan).clip(-3.5, 3.5)
     return score
+
+def calc_vix_reversal_weekly(daily_raw: pd.Series, daily_score: pd.Series, target_weekly_index: pd.DatetimeIndex,
+                             drop_pct: float = 15.0, consec_days: int = 3) -> pd.Series:
+    """依動態滑桿即時計算 VIX 恐慌轉折訊號（自近5日高點回落 >= drop_pct% 且連續 consec_days 日恐慌積分下降）"""
+    if daily_raw.empty or daily_score.empty:
+        return pd.Series(False, index=target_weekly_index)
+    high_5d = daily_raw.rolling(5).max()
+    cond_drop = daily_raw <= high_5d * (1.0 - drop_pct / 100.0)
+    score_down = daily_score.diff() < 0
+    cond_consec = score_down.rolling(int(consec_days)).sum() == int(consec_days)
+    rev_daily = (cond_drop & cond_consec).reindex(daily_raw.index).fillna(False)
+    rev_5d_win = rev_daily.rolling(5).max().fillna(0).astype(bool)
+    return rev_5d_win.reindex(target_weekly_index, method="ffill").fillna(False)
 
 @st.cache_data(ttl=3600)
 def fetch_and_prepare_data(start_str, end_str):
@@ -807,7 +814,7 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    # --- 抓取並計算優化版 VIX 恐慌積分（不跑 fix_split_anomaly） ---
+    # --- 抓取日線 VIX（不經過 fix_split_anomaly） ---
     def _dl_vix(ticker_sym):
         try:
             vdf = yf.download(ticker_sym, start=fetch_start, end=end_str, auto_adjust=False, progress=False)
@@ -818,20 +825,13 @@ def fetch_and_prepare_data(start_str, end_str):
             s = vdf["Close"].dropna()
             if s.index.tz is not None:
                 s.index = s.index.tz_localize(None)
-            return s
+            return s[s > 0].sort_index()
         except Exception:
             return pd.Series(dtype=float)
 
-    # 美股：優先用 ^VXN（那斯達克 100 波動率，對應 QQQ）
     us_vix_daily = _dl_vix("^VXN")
-    if not us_vix_daily.empty:
-        weekly["us_vix_raw"] = us_vix_daily.reindex(weekly.index, method="ffill")
-        weekly["us_vix_S"] = calc_vix_composite_zscore(us_vix_daily).reindex(weekly.index, method="ffill")
-    else:
-        weekly["us_vix_raw"] = np.nan
-        weekly["us_vix_S"] = np.nan
+    us_vix_score_daily = calc_vix_daily_score(us_vix_daily) if not us_vix_daily.empty else pd.Series(dtype=float)
 
-    # 台股：若有本地 vixtwn.csv 則用 VIXTWN，否則自動降級用 ^VIX
     used_vixtwn = False
     tw_vix_daily = pd.Series(dtype=float)
     if os.path.exists(VIXTWN_CSV_FILE):
@@ -840,27 +840,33 @@ def fetch_and_prepare_data(start_str, end_str):
             tw_vix_daily = pd.to_numeric(twn_df["Close"], errors="coerce").dropna().sort_index()
             if tw_vix_daily.index.tz is not None:
                 tw_vix_daily.index = tw_vix_daily.index.tz_localize(None)
+            tw_vix_daily = tw_vix_daily[tw_vix_daily > 0]
             used_vixtwn = not tw_vix_daily.empty
         except Exception:
             tw_vix_daily = pd.Series(dtype=float)
 
     if tw_vix_daily.empty:
         tw_vix_daily = _dl_vix("^VIX")
+    tw_vix_score_daily = calc_vix_daily_score(tw_vix_daily) if not tw_vix_daily.empty else pd.Series(dtype=float)
 
-    if not tw_vix_daily.empty:
-        weekly["tw_vix_raw"] = tw_vix_daily.reindex(weekly.index, method="ffill")
-        weekly["tw_vix_S"] = calc_vix_composite_zscore(tw_vix_daily).reindex(weekly.index, method="ffill")
-    else:
-        weekly["tw_vix_raw"] = np.nan
-        weekly["tw_vix_S"] = np.nan
-
+    weekly["us_vix_raw"] = us_vix_daily.reindex(weekly.index, method="ffill") if not us_vix_daily.empty else np.nan
+    weekly["us_vix_S"] = us_vix_score_daily.reindex(weekly.index, method="ffill") if not us_vix_score_daily.empty else np.nan
+    weekly["tw_vix_raw"] = tw_vix_daily.reindex(weekly.index, method="ffill") if not tw_vix_daily.empty else np.nan
+    weekly["tw_vix_S"] = tw_vix_score_daily.reindex(weekly.index, method="ffill") if not tw_vix_score_daily.empty else np.nan
     weekly["tw_vix_is_twn"] = used_vixtwn
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
 
-    # 只對核心價格與 S 值 dropna，避免部分區間缺少 VIX 資料影響 10 年回測
-    return weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
+    weekly_clean = weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
+    vix_daily_cache = {
+        "us_raw": us_vix_daily,
+        "us_score": us_vix_score_daily,
+        "tw_raw": tw_vix_daily,
+        "tw_score": tw_vix_score_daily,
+    }
+    return weekly_clean, vix_daily_cache
 
-def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0,
+                 use_vix_filter=False, vix_high_th=1.0):
     p0 = df.iloc[0]
     asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
 
@@ -913,6 +919,13 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
+        def is_high_panic_no_rev(p):
+            if not use_vix_filter:
+                return False
+            vs = row.get(f"{p}_vix_S", np.nan)
+            vr = bool(row.get(f"{p}_vix_rev", False))
+            return bool(pd.notna(vs) and (vs >= vix_high_th) and (not vr))
+
         if row["is_month_end"] and (dca_tw > 0 or dca_us > 0):
             if mode == "baseline_1x":
                 if dca_tw > 0:
@@ -933,13 +946,14 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         continue
                     dca_boost_amt = dca_amt * 1.5
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
+                    block_2x = is_high_panic_no_rev(prefix)
                     if s > params["dca_bond"]:
                         buy_asset("bond", dca_amt, row["bond"]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
+                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]) and not block_2x:
                         buy_asset(a2, dca_boost_amt, row[a2]); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
-                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
+                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]) and not block_2x:
                         buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
@@ -960,7 +974,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     if s >= params["delev"] and p_ref > mu:
                         if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1]):
                             ev[f"{prefix}_down"] = True
-                    elif s <= params["relev"] and p_ref < mu:
+                    elif s <= params["relev"] and p_ref < mu and not is_high_panic_no_rev(prefix):
                         bond_w_now = val["bond"] / total_eq
                         if bond_w_now > 0.20:
                             if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
@@ -993,8 +1007,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         val = {k: shares[k] * row[k] for k in shares}
                         bond_w = val["bond"] / sum(val.values())
 
-                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
-                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
+                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"] and not is_high_panic_no_rev(p)]
+                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"] and not is_high_panic_no_rev(p)]
 
                 if triggers_t2 and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
@@ -1048,9 +1062,10 @@ def calc_metrics(res_df, trade_count, name):
         "總交易次數": trade_count
     }
 
-def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略", dca_wan=2.0):
+def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
+                      view_mode="周_ETF轉換策略", dca_wan=2.0, vix_high_th=1.0):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
-    vix_s_col, vix_raw_col = f"{prefix}_vix_S", f"{prefix}_vix_raw"
+    vix_s_col, vix_raw_col, vix_rev_col = f"{prefix}_vix_S", f"{prefix}_vix_raw", f"{prefix}_vix_rev"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
 
     if prefix == "us":
@@ -1110,7 +1125,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
     # Row 2: 每週四 S 值走勢
     fig.add_trace(go.Scatter(x=dates, y=df_price[s_col], name="綜合積分 S", line=dict(color="#60a5fa", width=1.6)), row=2, col=1)
 
-    # Row 3: 優化版 VIX 恐慌積分
+    # Row 3: VIX 恐慌積分 + 恐慌轉折星號
     if vix_s_col in df_price.columns:
         raw_vals = df_price[vix_raw_col] if vix_raw_col in df_price.columns else np.nan
         fig.add_trace(
@@ -1124,11 +1139,24 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             ),
             row=3, col=1
         )
+        if vix_rev_col in df_price.columns:
+            m_rev = df_price[vix_rev_col].astype(bool)
+            fig.add_trace(
+                go.Scatter(
+                    x=dates[m_rev],
+                    y=df_price.loc[m_rev, vix_s_col],
+                    mode="markers",
+                    name="★ 恐慌轉折",
+                    marker=dict(symbol="star", size=11, color="#22d3ee", line=dict(color="#ffffff", width=0.5)),
+                    hovertemplate="恐慌轉折 %{y:+.2f}σ<extra></extra>",
+                ),
+                row=3, col=1
+            )
         for yv, dash_t, col_hex, ann_txt in [
-            (2.0,  "dash", "#ef4444", "極度恐慌 +2.0"),
-            (1.0,  "dot",  "#f97316", "警戒 +1.0"),
-            (0.0,  "dot",  "#64748b", None),
-            (-1.0, "dash", "#10b981", "過度樂觀 -1.0"),
+            (2.0,         "dash", "#ef4444", "極度恐慌 +2.0"),
+            (vix_high_th, "dot",  "#f97316", f"高恐慌門檻 +{vix_high_th:.1f}"),
+            (0.0,         "dot",  "#64748b", None),
+            (-1.0,        "dash", "#10b981", "過度樂觀 -1.0"),
         ]:
             fig.add_hline(
                 y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.1,
@@ -1144,7 +1172,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         plot_bgcolor="#111827",
         hovermode="x unified",
         legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)),
-        margin=dict(l=50, r=85, t=95, b=35)
+        margin=dict(l=50, r=95, t=95, b=35)
     )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
@@ -1155,11 +1183,20 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
 # 5. 核心計算管線 (真實持股 + 質押張數 + 多筆負債)
 # ==========================================
 with st.spinner("正在同步市場資料、真實持股報價與個人財務快照..."):
-    data = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
+    data, vix_daily_cache = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
 
 if data.empty:
     st.error("無法取得指定區間的資料，請確認日期範圍或網路連線。")
     st.stop()
+
+# 預設 VIX 濾網參數（供首頁與 AI 快照使用；回測頁可由滑桿即時覆蓋）
+default_vix_high_th = float(st.session_state.get("vix_high_th_slider", 1.0))
+default_vix_drop_pct = float(st.session_state.get("vix_drop_pct_slider", 15.0))
+default_vix_consec_days = int(st.session_state.get("vix_consec_days_slider", 3))
+
+data = data.copy()
+data["us_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["us_raw"], vix_daily_cache["us_score"], data.index, default_vix_drop_pct, default_vix_consec_days)
+data["tw_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["tw_raw"], vix_daily_cache["tw_score"], data.index, default_vix_drop_pct, default_vix_consec_days)
 
 opt_params = {
     "enable_pool_cap": enable_pool_cap, "delev": opt_delev, "relev": opt_relev,
@@ -1172,7 +1209,8 @@ opt_params = {
 
 res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
 res_2x,  tc_2x  = run_backtest(data, "baseline_2x")
-res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
+res_opt, tc_opt = run_backtest(data, "optimized", opt_params, use_vix_filter=False)
+res_vix, tc_vix = run_backtest(data, "optimized", opt_params, use_vix_filter=True, vix_high_th=default_vix_high_th)
 
 cfg = st.session_state["cfg"]
 latest = data.iloc[-1]
@@ -1418,10 +1456,12 @@ financial_snapshot = {
         "台股距20W均線(%)": round(float(diff_tw), 1),
         "台股系統指令": tw_sig_txt,
         "台股VIX恐慌積分": None if pd.isna(latest["tw_vix_S"]) else round(float(latest["tw_vix_S"]), 2),
+        "台股VIX恐慌轉折": bool(latest["tw_vix_rev"]),
         "美股QQQ_S值": round(float(latest["us_S"]), 2),
         "美股距20W均線(%)": round(float(diff_us), 1),
         "美股系統指令": us_sig_txt,
         "美股VXN恐慌積分": None if pd.isna(latest["us_vix_S"]) else round(float(latest["us_vix_S"]), 2),
+        "美股VXN恐慌轉折": bool(latest["us_vix_rev"]),
     },
     "資產總覽_萬元": {
         "股票ETF總市值": round(port_val_wan, 1),
@@ -1520,17 +1560,20 @@ if nav_page == "🏠 今日決策總覽":
 
     st.subheader("📡 本週四操作訊號")
     tw_vix_name = "VIXTWN" if bool(latest["tw_vix_is_twn"]) else "^VIX"
+    tw_rev_badge = "｜★ 恐慌轉折" if bool(latest["tw_vix_rev"]) else ""
+    us_rev_badge = "｜★ 恐慌轉折" if bool(latest["us_vix_rev"]) else ""
+
     if is_mobile:
         with st.container(border=True):
             st.metric("🇹🇼 台股 0050 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
             st.info(tw_sig_txt)
             if pd.notna(latest["tw_vix_S"]):
-                st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）")
+                st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）{tw_rev_badge}")
         with st.container(border=True):
             st.metric("🇺🇸 美股 QQQ 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
             st.info(us_sig_txt)
             if pd.notna(latest["us_vix_S"]):
-                st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）")
+                st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）{us_rev_badge}")
     else:
         s1, s2 = st.columns(2)
         with s1:
@@ -1538,13 +1581,13 @@ if nav_page == "🏠 今日決策總覽":
                 st.metric("🇹🇼 台股核心池 (0050) 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
                 st.info(tw_sig_txt)
                 if pd.notna(latest["tw_vix_S"]):
-                    st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）")
+                    st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）{tw_rev_badge}")
         with s2:
             with st.container(border=True):
                 st.metric("🇺🇸 美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
                 st.info(us_sig_txt)
                 if pd.notna(latest["us_vix_S"]):
-                    st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）")
+                    st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）{us_rev_badge}")
 
     st.subheader("🩺 財務與槓桿健康燈號")
     mr_disp = "無質押" if cfg["pledge_used"] == 0 else f"{crash40_mr:.0f}%"
@@ -2078,11 +2121,13 @@ elif nav_page == "📊 策略回測與圖表":
 
     linked_data = data
     linked_res_opt = res_opt
+    linked_res_vix = res_vix
+    linked_vix_high_th = default_vix_high_th
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略"]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", "優化策略 (含VIX濾網)"]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
@@ -2091,6 +2136,11 @@ elif nav_page == "📊 策略回測與圖表":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
                 with mc2:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan")
+
+                with st.expander("🌡️ 調整 VIX 恐慌轉折濾網參數", expanded=False):
+                    vix_high_th = st.slider("高恐慌門檻 (VIX_S ≥)", 0.5, 2.5, 1.0, 0.1, key="vix_high_th_slider")
+                    vix_drop_pct = st.slider("自近 5 日高點回落 (%)", 5, 30, 15, 1, key="vix_drop_pct_slider")
+                    vix_consec_days = st.slider("恐慌積分連降天數 (日)", 1, 5, 3, 1, key="vix_consec_days_slider")
 
                 with st.expander("💰 展開：自訂各標的初始資金 (萬元)", expanded=False):
                     ic1, ic2 = st.columns(2)
@@ -2102,7 +2152,7 @@ elif nav_page == "📊 策略回測與圖表":
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
             else:
-                fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
+                fc1, fc2, fc3, fc4 = st.columns([1.0, 1.55, 0.72, 0.72])
                 with fc1:
                     time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 with fc2:
@@ -2111,6 +2161,15 @@ elif nav_page == "📊 策略回測與圖表":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan", help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。")
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
+
+                st.markdown("**🌡️ VIX 恐慌轉折濾網參數（高恐慌未轉折時暫緩接刀，確認轉折後解鎖）**")
+                vc1, vc2, vc3 = st.columns(3)
+                with vc1:
+                    vix_high_th = st.slider("高恐慌門檻 (VIX_S ≥)", 0.5, 2.5, 1.0, 0.1, key="vix_high_th_slider")
+                with vc2:
+                    vix_drop_pct = st.slider("轉折條件：自近 5 日高點回落 (%)", 5, 30, 15, 1, key="vix_drop_pct_slider")
+                with vc3:
+                    vix_consec_days = st.slider("轉折條件：恐慌積分連降天數 (日)", 1, 5, 3, 1, key="vix_consec_days_slider")
 
                 st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5.2）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
@@ -2127,7 +2186,7 @@ elif nav_page == "📊 策略回測與圖表":
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）")
+            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜VIX 濾網：`VIX_S ≥ {vix_high_th:.1f}`、回落 `{vix_drop_pct}%`＋連降 `{vix_consec_days}日`")
 
             min_dt = data.index[0].date()
             max_dt = data.index[-1].date()
@@ -2161,38 +2220,49 @@ elif nav_page == "📊 策略回測與圖表":
             }
             custom_dca_tw, custom_dca_us = perf_dca_tw_wan * 1e4, perf_dca_us_wan * 1e4
 
-            sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
+            sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")].copy()
             if len(sub_data) < 2:
                 st.warning("所選區間資料筆數不足，請拉長日期範圍。")
                 st.stop()
 
-            p_res_1x, p_tc_1x = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_2x, p_tc_2x = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            # 依滑桿即時重算恐慌轉折訊號
+            sub_data["us_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["us_raw"], vix_daily_cache["us_score"], sub_data.index, vix_drop_pct, vix_consec_days)
+            sub_data["tw_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["tw_raw"], vix_daily_cache["tw_score"], sub_data.index, vix_drop_pct, vix_consec_days)
+
+            p_res_1x,  p_tc_1x  = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_2x,  p_tc_2x  = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, use_vix_filter=False)
+            p_res_vix, p_tc_vix = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, use_vix_filter=True, vix_high_th=vix_high_th)
 
             linked_data = sub_data
             linked_res_opt = p_res_opt
+            linked_res_vix = p_res_vix
+            linked_vix_high_th = vix_high_th
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
-                    "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
-                    "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
+                    "0050+00662":        (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
+                    "00685L + 00670L":   (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
+                    "優化策略":            (p_res_opt, p_tc_opt, "#10b981", "solid"),
+                    "優化策略 (含VIX濾網)": (p_res_vix, p_tc_vix, "#22d3ee", "solid"),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
                 summary_rows = [calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]
                 st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-                show_alloc = "優化策略" in selected_strats
+                show_alloc = ("優化策略" in selected_strats) or ("優化策略 (含VIX濾網)" in selected_strats)
+                alloc_df = p_res_vix if ("優化策略 (含VIX濾網)" in selected_strats and "優化策略" not in selected_strats) else p_res_opt
+                alloc_title = "優化策略 (含VIX濾網) 動態配置佔比 (%)" if alloc_df is p_res_vix else "優化策略動態配置佔比 (%)"
+
                 if show_alloc:
                     fig_comb = make_subplots(
                         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
                         row_heights=[0.46, 0.22, 0.32],
-                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)")
+                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title)
                     )
                 else:
                     fig_comb = make_subplots(
@@ -2203,12 +2273,13 @@ elif nav_page == "📊 策略回測與圖表":
 
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)), row=1, col=1)
+                    lw = 2.4 if nm.startswith("優化策略") else 1.6
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=lw)), row=1, col=1)
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t)), row=2, col=1)
 
                 if show_alloc:
                     for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", "00865B", "#34d399")]:
-                        fig_comb.add_trace(go.Scatter(x=p_res_opt.index, y=p_res_opt[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
+                        fig_comb.add_trace(go.Scatter(x=alloc_df.index, y=alloc_df[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
                 fig_comb.update_layout(height=820 if show_alloc else 580, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=55, r=25, t=45, b=35))
                 fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
@@ -2234,7 +2305,7 @@ elif nav_page == "📊 策略回測與圖表":
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
+                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.4 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
                 fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_cum.update_layout(title=f"累積報酬率趨勢圖（%｜{perf_freq}）", yaxis_title="累積報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2245,7 +2316,7 @@ elif nav_page == "📊 策略回測與圖表":
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
                     ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
+                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.4 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
                 fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_ann.update_layout(title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）", yaxis_title="年化報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2254,15 +2325,25 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_tw:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
+        c_m1, c_m2 = st.columns([1.2, 1.2])
+        with c_m1:
+            tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
+        with c_m2:
+            tw_src = st.radio("訊號來源：", ["優化策略 (含VIX濾網)", "優化策略"], horizontal=True, key="tw_src")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), mobile_height=680)
+        tw_ev_df = linked_res_vix if tw_src == "優化策略 (含VIX濾網)" else linked_res_opt
+        show_chart(plot_signal_chart(linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, vix_high_th=linked_vix_high_th), mobile_height=680)
 
     with t_us:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
+        c_u1, c_u2 = st.columns([1.2, 1.2])
+        with c_u1:
+            us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
+        with c_u2:
+            us_src = st.radio("訊號來源：", ["優化策略 (含VIX濾網)", "優化策略"], horizontal=True, key="us_src")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), mobile_height=680)
+        us_ev_df = linked_res_vix if us_src == "優化策略 (含VIX濾網)" else linked_res_opt
+        show_chart(plot_signal_chart(linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, vix_high_th=linked_vix_high_th), mobile_height=680)
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
