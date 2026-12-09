@@ -534,7 +534,7 @@ if is_mobile:
 
 with st.sidebar:
     st.markdown("## 📈 財富自由決策中樞")
-    st.caption("動態輪動 × v2.1 結構提效 × AI 雙代理顧問")
+    st.caption("動態輪動 × 槓桿風控 × AI 雙代理顧問")
     if not is_mobile:
         nav_page = st.radio("選擇工作區", PAGES, key="nav_page_state", label_visibility="collapsed")
     else:
@@ -576,7 +576,7 @@ with st.sidebar:
         st.caption("⚪ 尚未設定 Gemini API Key")
 
 # ==========================================
-# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + v2.1 結構提效)
+# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 情緒燈號)
 # ==========================================
 def fix_split_anomaly(series, drop_threshold=-0.45):
     s = series.dropna().copy()
@@ -763,7 +763,6 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
-        # --- 月底定期定額 ---
         if row["is_month_end"] and (dca_tw > 0 or dca_us > 0):
             if mode == "baseline_1x":
                 if dca_tw > 0:
@@ -791,32 +790,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-            elif mode == "optimized_v21":
-                # v2.1 結構提效：短債佔比未滿 15% 才月存短債；滿 15% 後高檔月存改買原型，避免牛市現金拖累
-                for prefix, a1, a2, p_ref, dca_amt in [("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw), ("us", "us_1x", "us_2x", row["qqq"], dca_us)]:
-                    if dca_amt <= 0:
-                        continue
-                    val_now = {k: shares[k] * row[k] for k in shares}
-                    teq_now = sum(val_now.values())
-                    bond_w_now = (val_now["bond"] / teq_now) if teq_now > 0 else 0.0
 
-                    dca_boost_amt = dca_amt * 1.5
-                    s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
-                    if s > params["dca_bond"]:
-                        if bond_w_now < 0.15:
-                            buy_asset("bond", dca_amt, row["bond"]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
-                        else:
-                            buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-                    elif params["dca_1x"] < s <= params["dca_bond"]:
-                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
-                        buy_asset(a2, dca_boost_amt, row[a2]); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
-                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
-                        buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
-                    else:
-                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-
-        # --- 原版優化策略 (v1) 週輪動 ---
         if mode == "optimized":
             val = {k: shares[k] * row[k] for k in shares}
             total_eq = sum(val.values())
@@ -880,73 +854,6 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
                             ev[f"{p}_rescue"] = True
 
-        # --- v2.1 結構提效版（保留 v1 左側減碼 ＋ 多頭正二底倉提高至 20% ＋ 短債滿 15% 月存改買原型） ---
-        elif mode == "optimized_v21":
-            val = {k: shares[k] * row[k] for k in shares}
-            total_eq = sum(val.values())
-
-            if total_eq > 0 and i % 2 == 0:
-                for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
-                    if prefix == "tw" and row["tw_lock"]:
-                        continue
-                    val = {k: shares[k] * row[k] for k in shares}
-                    total_eq = sum(val.values())
-                    if total_eq <= 0:
-                        continue
-                    s, mu, step = row[f"{prefix}_S"], row[f"{prefix}_ma20w"], total_eq * 0.06
-                    # 左側高檔減碼：站穩 20W MA 長多架構下，單邊正二最低保留 20% 底倉（原 v1 為 10%）
-                    if s >= params["delev"] and p_ref > mu:
-                        if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.20)), row[a2], row[a1]):
-                            ev[f"{prefix}_down"] = True
-                    elif s <= params["relev"] and p_ref < mu:
-                        bond_w_now = val["bond"] / total_eq
-                        if bond_w_now > 0.20:
-                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
-                                ev[f"{prefix}_up"] = True
-                        else:
-                            if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2]):
-                                ev[f"{prefix}_up"] = True
-
-                if params.get("enable_pool_cap", True):
-                    val = {k: shares[k] * row[k] for k in shares}
-                    total_eq = sum(val.values())
-                    if total_eq > 0:
-                        if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
-                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.06, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"])
-                        elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
-                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.06, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"])
-
-            val = {k: shares[k] * row[k] for k in shares}
-            total_eq = sum(val.values())
-            if total_eq > 0:
-                bond_w = val["bond"] / total_eq
-
-                for prefix, a2, p_ref, harv_th in [("tw", "tw_2x", row["tw_1x"], params["harvest_tw"]), ("us", "us_2x", row["qqq"], params["harvest_us"])]:
-                    if prefix == "tw" and row["tw_lock"]:
-                        continue
-                    if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
-                        floor_2x = 0.20 if p_ref > row[f"{prefix}_ma20w"] else 0.10
-                        avail_2x_harv = max(0.0, val[a2] - total_eq * floor_2x)
-                        harvest = min(total_eq * 0.06, avail_2x_harv, (0.20 - bond_w) * total_eq)
-                        if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
-                            ev[f"{prefix}_harvest"] = True
-                        val = {k: shares[k] * row[k] for k in shares}
-                        bond_w = val["bond"] / sum(val.values())
-
-                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
-                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
-
-                if triggers_t2 and bond_w > 0.05:
-                    deploy = min(total_eq * 0.06, (bond_w - 0.05) * total_eq)
-                    for p, a2 in triggers_t2:
-                        if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
-                            ev[f"{p}_rescue"] = True
-                elif triggers_t1 and bond_w > 0.10:
-                    deploy = min(total_eq * 0.06, (bond_w - 0.10) * total_eq)
-                    for p, a2 in triggers_t1:
-                        if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
-                            ev[f"{p}_rescue"] = True
-
         final_val = {k: shares[k] * row[k] for k in shares}
         final_eq = sum(final_val.values())
         rec = {
@@ -985,11 +892,10 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
-                      view_mode="周_ETF轉換策略", dca_wan=2.0, strat_tag=""):
+                      view_mode="周_ETF轉換策略", dca_wan=2.0):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
-    tag_suffix = f"｜{strat_tag}" if strat_tag else ""
-    top_title = f"{title_symbol} — Weekly Price & {view_mode}{tag_suffix}"
+    top_title = f"{title_symbol} — Weekly Price & {view_mode}"
     bot_title = f"{title_symbol} — 每週四 S 值走勢"
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.66, 0.34], subplot_titles=(top_title, bot_title))
@@ -1006,9 +912,9 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
 
     if view_mode == "周_ETF轉換策略":
         for mask_k, label, sym, col_hex in [
-            ("up", "提升正二", "triangle-up", "#4ade80"),
-            ("down", "調降正二", "triangle-down", "#f87171"),
-            ("harvest", "00865B 收割入債", "diamond", "#60a5fa"),
+            ("up", "提升正二 (+5%)", "triangle-up", "#4ade80"),
+            ("down", "調降正二 (-5%)", "triangle-down", "#f87171"),
+            ("harvest", "00865B 收割 (+5%入債)", "diamond", "#60a5fa"),
             ("rescue", "00865B 賣債買正二", "diamond", "#facc15"),
         ]:
             m = df_events[f"{prefix}_{mask_k}"]
@@ -1047,26 +953,6 @@ def get_vix_leverage_light(vix_s):
     else:
         return "success", f"⚪ 情緒中性 ({vix_s:+.2f}σ)", "波動處於常態區間，維持既有質押成數與紀律輪動即可。"
 
-def get_v21_signal_text(row, prefix, harv_th, bond_w_cur):
-    s = row[f"{prefix}_S"]
-    p_ref = row["tw_1x"] if prefix == "tw" else row["qqq"]
-    mu = row[f"{prefix}_ma20w"]
-
-    if s >= harv_th:
-        bond_note = f"短債已滿15%(現{bond_w_cur*100:.1f}%)月存改買原型" if bond_w_cur >= 0.15 else "月存改買短債"
-        return f"🔴 極高檔 (S ≥ +{harv_th:.2f})：收割 6% 正二入短債(留20%多頭底倉) / {bond_note}"
-    elif s >= opt_delev and p_ref > mu:
-        return f"🟠 高檔降槓桿 (S ≥ +{opt_delev:.2f} 且 > 20W MA)：隔週四轉 6% 正二回原型（多頭正二底倉保留 20%）"
-    elif s <= opt_rescue2:
-        return f"🔵 極低檔二階 (S ≤ {opt_rescue2:.2f})：賣短債(留5%)抄底正二 6%"
-    elif s <= opt_rescue1:
-        return f"🔵 低檔一階 (S ≤ {opt_rescue1:.2f})：賣短債(留10%)抄底正二 6%"
-    elif s <= opt_relev and p_ref < mu:
-        src_txt = f"由 00865B 短債（現 {bond_w_cur*100:.1f}% > 20%）轉 6% 進正二" if bond_w_cur > 0.20 else "由原型轉 6% 進正二"
-        return f"🟢 中低檔加槓桿 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四{src_txt}"
-    else:
-        return "⚪ 緩衝觀望區：維持現有部位（不換倉）"
-
 # ==========================================
 # 5. 核心計算管線
 # ==========================================
@@ -1089,15 +975,12 @@ opt_params = {
 res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
 res_2x,  tc_2x  = run_backtest(data, "baseline_2x")
 res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
-res_v21, tc_v21 = run_backtest(data, "optimized_v21", opt_params)
 
 cfg = st.session_state["cfg"]
 latest = data.iloc[-1]
 latest_date = data.index[-1].strftime("%Y-%m-%d")
 last_opt = res_opt.iloc[-1]
-last_v21 = res_v21.iloc[-1]
 latest_bond_w = float(last_opt["w_bond"])
-latest_bond_w_v21 = float(last_v21["w_bond"])
 fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
 safe_ltv = cfg["safe_ltv"]
 include_2x_base = cfg["include_2x_base"]
@@ -1277,8 +1160,6 @@ def get_signal_text(s, p_ref, mu, harv_th, bond_w_cur):
 
 tw_sig_txt = get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw, latest_bond_w)
 us_sig_txt = get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us, latest_bond_w)
-tw_sig_v21_txt = get_v21_signal_text(latest, "tw", opt_harvest_tw, latest_bond_w_v21)
-us_sig_v21_txt = get_v21_signal_text(latest, "us", opt_harvest_us, latest_bond_w_v21)
 diff_tw = (latest["tw_1x"] / latest["tw_ma20w"] - 1) * 100
 diff_us = (latest["qqq"] / latest["us_ma20w"] - 1) * 100
 
@@ -1289,13 +1170,11 @@ financial_snapshot = {
     "市場位階與訊號": {
         "台股0050_S值": round(float(latest["tw_S"]), 2),
         "台股距20W均線(%)": round(float(diff_tw), 1),
-        "台股系統指令_v1": tw_sig_txt,
-        "台股系統指令_v2.1結構提效": tw_sig_v21_txt,
+        "台股系統指令": tw_sig_txt,
         "台股VIX恐慌積分_風控參考": None if pd.isna(latest["tw_vix_S"]) else round(float(latest["tw_vix_S"]), 2),
         "美股QQQ_S值": round(float(latest["us_S"]), 2),
         "美股距20W均線(%)": round(float(diff_us), 1),
-        "美股系統指令_v1": us_sig_txt,
-        "美股系統指令_v2.1結構提效": us_sig_v21_txt,
+        "美股系統指令": us_sig_txt,
         "美股VXN恐慌積分_風控參考": None if pd.isna(latest["us_vix_S"]) else round(float(latest["us_vix_S"]), 2),
     },
     "資產總覽_萬元": {
@@ -1371,24 +1250,20 @@ if nav_page == "🏠 今日決策總覽":
     if is_mobile:
         with st.container(border=True):
             st.metric("🇹🇼 台股 0050 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
-            st.info(f"**原策略 (v1)：** {tw_sig_txt}")
-            st.caption(f"⚡ **v2.1 結構提效：** {tw_sig_v21_txt}")
+            st.info(tw_sig_txt)
         with st.container(border=True):
             st.metric("🇺🇸 美股 QQQ 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
-            st.info(f"**原策略 (v1)：** {us_sig_txt}")
-            st.caption(f"⚡ **v2.1 結構提效：** {us_sig_v21_txt}")
+            st.info(us_sig_txt)
     else:
         s1, s2 = st.columns(2)
         with s1:
             with st.container(border=True):
                 st.metric("🇹🇼 台股核心池 (0050) 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
-                st.info(f"**原策略 (v1)：** {tw_sig_txt}")
-                st.caption(f"⚡ **v2.1 結構提效：** {tw_sig_v21_txt}")
+                st.info(tw_sig_txt)
         with s2:
             with st.container(border=True):
                 st.metric("🇺🇸 美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
-                st.info(f"**原策略 (v1)：** {us_sig_txt}")
-                st.caption(f"⚡ **v2.1 結構提效：** {us_sig_v21_txt}")
+                st.info(us_sig_txt)
 
     st.subheader("🌡️ 市場情緒與質押／融資風控燈號")
     st.caption("不干擾上方輪動紀律，僅供評估質押成數、融資安全度與場外大額資金進場節奏。")
@@ -1877,12 +1752,11 @@ elif nav_page == "📊 策略回測與圖表":
 
     linked_data = data
     linked_res_opt = res_opt
-    linked_res_v21 = res_v21
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", "優化策略 v2.1 (結構提效)"]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略"]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
@@ -1901,7 +1775,7 @@ elif nav_page == "📊 策略回測與圖表":
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
             else:
-                fc1, fc2, fc3, fc4 = st.columns([0.95, 1.65, 0.70, 0.70])
+                fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
                 with fc1:
                     time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 with fc2:
@@ -1911,7 +1785,7 @@ elif nav_page == "📊 策略回測與圖表":
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
 
-                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.7 結構提效對照版）**")
+                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.8 定案版）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
                 with ic1:
                     init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
@@ -1960,53 +1834,36 @@ elif nav_page == "📊 策略回測與圖表":
             p_res_1x,  p_tc_1x  = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_2x,  p_tc_2x  = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_v21, p_tc_v21 = run_backtest(sub_data, "optimized_v21", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
 
-            linked_data, linked_res_opt, linked_res_v21 = sub_data, p_res_opt, p_res_v21
+            linked_data, linked_res_opt = sub_data, p_res_opt
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":              (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
-                    "00685L + 00670L":         (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
-                    "優化策略":                  (p_res_opt, p_tc_opt, "#10b981", "solid"),
-                    "優化策略 v2.1 (結構提效)":  (p_res_v21, p_tc_v21, "#22d3ee", "solid"),
+                    "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
+                    "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
+                    "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
                 st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]), use_container_width=True, hide_index=True)
 
-                has_v1 = "優化策略" in selected_strats
-                has_v21 = "優化策略 v2.1 (結構提效)" in selected_strats
-                show_alloc = has_v1 or has_v21
-
-                if has_v1 and has_v21:
-                    alloc_choice = st.radio("下圖動態配置佔比來源：", ["優化策略 v2.1 (結構提效)", "優化策略 (v1)"], horizontal=True, key="perf_alloc_src")
-                    alloc_df = p_res_v21 if alloc_choice.startswith("優化策略 v2.1") else p_res_opt
-                    alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
-                elif has_v21:
-                    alloc_df = p_res_v21
-                    alloc_title = "優化策略 v2.1 (結構提效) 動態配置佔比 (%)"
-                else:
-                    alloc_df = p_res_opt
-                    alloc_title = "優化策略動態配置佔比 (%)"
-
+                show_alloc = "優化策略" in selected_strats
                 if show_alloc:
-                    fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title))
+                    fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)"))
                 else:
                     fig_comb = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)"))
 
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
-                    lw = 2.6 if nm == "優化策略 v2.1 (結構提效)" else (2.2 if nm == "優化策略" else 1.6)
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=lw)), row=1, col=1)
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=lw if nm.startswith("優化策略") else 1.4)), row=2, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)), row=1, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t)), row=2, col=1)
 
                 if show_alloc:
                     for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", "00865B", "#34d399")]:
-                        fig_comb.add_trace(go.Scatter(x=alloc_df.index, y=alloc_df[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
+                        fig_comb.add_trace(go.Scatter(x=p_res_opt.index, y=p_res_opt[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
                 fig_comb.update_layout(height=820 if show_alloc else 580, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=55, r=25, t=45, b=35))
                 fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
@@ -2032,7 +1889,7 @@ elif nav_page == "📊 策略回測與圖表":
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略 v2.1 (結構提效)" else None, fillcolor="rgba(34, 211, 238, 0.08)" if nm == "優化策略 v2.1 (結構提效)" else None))
+                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
                 fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_cum.update_layout(title=f"累積報酬率趨勢圖（%｜{perf_freq}）", yaxis_title="累積報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2042,7 +1899,8 @@ elif nav_page == "📊 策略回測與圖表":
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略 v2.1 (結構提效)" else None, fillcolor="rgba(34, 211, 238, 0.08)" if nm == "優化策略 v2.1 (結構提效)" else None))
+                    ann_color = "#38bdf8" if nm == "優化策略" else col_hex
+                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
                 fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_ann.update_layout(title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）", yaxis_title="年化報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2051,37 +1909,22 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_tw:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        c_tw1, c_tw2 = st.columns([1.1, 1.3])
-        with c_tw1:
-            tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
-        with c_tw2:
-            tw_src = st.radio("訊號來源：", ["優化策略 v2.1 (結構提效)", "優化策略 (v1)"], horizontal=True, key="tw_src")
+        tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        is_v21_tw = tw_src.startswith("優化策略 v2.1")
-        show_chart(plot_signal_chart(linked_data, linked_res_v21 if is_v21_tw else linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, strat_tag="v2.1" if is_v21_tw else "v1"), mobile_height=520)
+        show_chart(plot_signal_chart(linked_data, linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), mobile_height=500)
 
     with t_us:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        c_us1, c_us2 = st.columns([1.1, 1.3])
-        with c_us1:
-            us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
-        with c_us2:
-            us_src = st.radio("訊號來源：", ["優化策略 v2.1 (結構提效)", "優化策略 (v1)"], horizontal=True, key="us_src")
+        us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        is_v21_us = us_src.startswith("優化策略 v2.1")
-        show_chart(plot_signal_chart(linked_data, linked_res_v21 if is_v21_us else linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, strat_tag="v2.1" if is_v21_us else "v1"), mobile_height=520)
+        show_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), mobile_height=500)
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
-        vc1, vc2 = st.columns([1.0, 1.3])
-        with vc1:
-            bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
-        with vc2:
-            val_src = st.radio("檢視策略：", ["優化策略 v2.1 (結構提效)", "優化策略 (v1)"], horizontal=True, key="val_strat_src")
-        src_df = linked_res_v21 if val_src.startswith("優化策略 v2.1") else linked_res_opt
-        df_bar = resample_by_freq(src_df, bar_freq)
+        bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+        df_bar = resample_by_freq(linked_res_opt, bar_freq)
         if df_bar.empty:
-            df_bar = src_df.copy()
+            df_bar = linked_res_opt.copy()
 
         df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
         df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
@@ -2105,7 +1948,7 @@ elif nav_page == "📊 策略回測與圖表":
         for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", "00865B", "#34d399")]:
             fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
         fig_vb.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產線", line=dict(color="#f8fafc", width=2)))
-        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（{val_src}｜萬元 TWD｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_vb, mobile_height=330)
 
         fig_pl = go.Figure()
@@ -2116,7 +1959,7 @@ elif nav_page == "📊 策略回測與圖表":
             fig_pl.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="最高額度 (60%)", line=dict(color="#facc15", width=2, dash="dash")))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"安全額度 ({safe_ltv}%)", line=dict(color="#f43f5e", width=2.5)))
-        fig_pl.update_layout(title=f"不動底倉資金狀況與可股票質押金額趨勢（{val_src}｜萬元 TWD）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_pl.update_layout(title="不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_pl, mobile_height=330)
 
         with st.expander("🛡️ 展開：底倉質押維持率壓力測試表（含美元匯損）", expanded=not is_mobile):
