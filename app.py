@@ -47,25 +47,12 @@ mobile_css = """
     h1 { font-size: 1.5rem !important; }
     h2 { font-size: 1.22rem !important; }
     h3 { font-size: 1.08rem !important; }
-    div[data-testid="stMetric"] {
-        padding: 10px 12px !important;
-    }
-    div[data-testid="stMetricLabel"] > div {
-        font-size: 0.78rem !important;
-    }
-    div[data-testid="stMetricValue"] > div {
-        font-size: 1.25rem !important;
-    }
-    .stTabs [data-baseweb="tab"] {
-        padding: 8px 12px !important;
-        font-size: 0.85rem !important;
-    }
+    div[data-testid="stMetric"] { padding: 10px 12px !important; }
+    div[data-testid="stMetricLabel"] > div { font-size: 0.78rem !important; }
+    div[data-testid="stMetricValue"] > div { font-size: 1.25rem !important; }
+    .stTabs [data-baseweb="tab"] { padding: 8px 12px !important; font-size: 0.85rem !important; }
 """ if is_mobile else """
-    .block-container {
-        padding-top: 2.8rem;
-        padding-bottom: 2.5rem;
-        max-width: 1400px;
-    }
+    .block-container { padding-top: 2.8rem; padding-bottom: 2.5rem; max-width: 1400px; }
 """
 
 st.markdown(f"""
@@ -78,20 +65,9 @@ st.markdown(f"""
         padding: 14px 16px;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
     }}
-    div[data-testid="stMetricLabel"] > div {{
-        font-size: 0.85rem !important;
-        color: #94a3b8 !important;
-    }}
-    div[data-testid="stMetricValue"] > div {{
-        font-size: 1.55rem !important;
-        font-weight: 700 !important;
-        color: #f8fafc !important;
-    }}
-    .stTabs [data-baseweb="tab-list"] {{
-        gap: 6px;
-        overflow-x: auto;
-        flex-wrap: nowrap;
-    }}
+    div[data-testid="stMetricLabel"] > div {{ font-size: 0.85rem !important; color: #94a3b8 !important; }}
+    div[data-testid="stMetricValue"] > div {{ font-size: 1.55rem !important; font-weight: 700 !important; color: #f8fafc !important; }}
+    .stTabs [data-baseweb="tab-list"] {{ gap: 6px; overflow-x: auto; flex-wrap: nowrap; }}
     .stTabs [data-baseweb="tab"] {{
         background-color: #111827;
         border: 1px solid rgba(148, 163, 184, 0.16);
@@ -100,30 +76,16 @@ st.markdown(f"""
         color: #cbd5e1;
         white-space: nowrap;
     }}
-    .stTabs [aria-selected="true"] {{
-        background-color: #0f766e !important;
-        border-color: #14b8a6 !important;
-        color: #ffffff !important;
-    }}
-    section[data-testid="stSidebar"] {{
-        background-color: #0b1120;
-        border-right: 1px solid rgba(148, 163, 184, 0.12);
-    }}
+    .stTabs [aria-selected="true"] {{ background-color: #0f766e !important; border-color: #14b8a6 !important; color: #ffffff !important; }}
+    section[data-testid="stSidebar"] {{ background-color: #0b1120; border-right: 1px solid rgba(148, 163, 184, 0.12); }}
     @media (max-width: 768px) {{
-        .block-container {{
-            padding-top: 4.2rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
-        }}
-        div[data-testid="stMetricValue"] > div {{
-            font-size: 1.25rem !important;
-        }}
+        .block-container {{ padding-top: 4.2rem !important; padding-left: 0.75rem !important; padding-right: 0.75rem !important; }}
+        div[data-testid="stMetricValue"] > div {{ font-size: 1.25rem !important; }}
     }}
 </style>
 """, unsafe_allow_html=True)
 
 def render_metrics(items):
-    """電腦版 1x4 排列；手機版自動轉為 2x2 網格避免數字截斷"""
     if is_mobile:
         for i in range(0, len(items), 2):
             cols = st.columns(2)
@@ -139,7 +101,6 @@ def render_metrics(items):
             cols[j].metric(lbl, val, delta, delta_color=d_col)
 
 def show_chart(fig, mobile_height=None):
-    """依電腦版 / 手機版自動優化圖表邊距、高度與工具列"""
     if is_mobile:
         upd = dict(
             margin=dict(l=12, r=12, t=55, b=28),
@@ -153,7 +114,7 @@ def show_chart(fig, mobile_height=None):
         st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# 2. 固定策略常數與設定檔管理 (相容舊版 JSON)
+# 2. 固定策略常數與設定檔管理
 # ==========================================
 start_date = datetime.date(2016, 12, 1)
 end_date = datetime.date.today() + datetime.timedelta(days=1)
@@ -176,7 +137,7 @@ dca_boost_th = -0.90
 dca_boost_disc = 0.10
 
 CONFIG_FILE = "finance_config.json"
-VIXTWN_CSV_FILE = "vixtwn.csv"  # 若有期交所 VIXTWN 日線檔 (欄位: Date, Close)，放同目錄即可自動載入
+VIXTWN_CSV_FILE = "vixtwn.csv"
 
 KNOWN_ETF_ATTRS = {
     "0050":   {"lev": "1x", "foreign": False},
@@ -212,34 +173,13 @@ DEFAULT_FIN_CONFIG = {
     "pledge_rate": 2.65,
     "cash_reserve": 60.0,
     "mortgages": [
-        {
-            "名稱": "自住房貸",
-            "房屋估值(萬)": 1800.0,
-            "原始貸款(萬)": 900.0,
-            "起貸日期": "2023-01-01",
-            "年期(年)": 30,
-            "寬限期(年)": 3,
-            "年利率(%)": 2.25
-        }
+        {"名稱": "自住房貸", "房屋估值(萬)": 1800.0, "原始貸款(萬)": 900.0, "起貸日期": "2023-01-01", "年期(年)": 30, "寬限期(年)": 3, "年利率(%)": 2.25}
     ],
     "personal_loans": [
-        {
-            "名稱": "信貸A",
-            "原始貸款(萬)": 120.0,
-            "起貸日期": "2025-01-01",
-            "總期數(月)": 84,
-            "寬限期(月)": 0,
-            "年利率(%)": 3.80
-        }
+        {"名稱": "信貸A", "原始貸款(萬)": 120.0, "起貸日期": "2025-01-01", "總期數(月)": 84, "寬限期(月)": 0, "年利率(%)": 3.80}
     ],
     "policy_loans": [
-        {
-            "保單名稱": "儲蓄險保單A",
-            "可貸總額度(萬)": 150.0,
-            "目前已借(萬)": 0.0,
-            "起貸日期": "2026-01-01",
-            "年利率(%)": 3.50
-        }
+        {"保單名稱": "儲蓄險保單A", "可貸總額度(萬)": 150.0, "目前已借(萬)": 0.0, "起貸日期": "2026-01-01", "年利率(%)": 3.50}
     ],
     "holdings": [
         {"代號": "0050",   "持有張數": 10.0, "質押張數": 10.0, "槓桿倍數": "1x", "配息頻率": "半年配", "配息月份": "1,7", "年化配息率(%)": 1.9, "海外免健保": False},
@@ -284,11 +224,8 @@ def sanitize_config(raw_cfg):
         clean[k] = bool(raw_cfg.get(k, DEFAULT_FIN_CONFIG[k]))
 
     if "mortgages" in raw_cfg and isinstance(raw_cfg["mortgages"], list):
-        m_list = []
-        for item in raw_cfg["mortgages"]:
-            if not isinstance(item, dict):
-                continue
-            m_list.append({
+        clean["mortgages"] = [
+            {
                 "名稱": str(item.get("名稱") or "房貸"),
                 "房屋估值(萬)": float(item.get("房屋估值(萬)", 0.0) or 0.0),
                 "原始貸款(萬)": float(item.get("原始貸款(萬)", 0.0) or 0.0),
@@ -296,8 +233,9 @@ def sanitize_config(raw_cfg):
                 "年期(年)": int(round(float(item.get("年期(年)", 30) or 30))),
                 "寬限期(年)": int(round(float(item.get("寬限期(年)", 0) or 0))),
                 "年利率(%)": float(item.get("年利率(%)", 2.25) or 2.25),
-            })
-        clean["mortgages"] = m_list
+            }
+            for item in raw_cfg["mortgages"] if isinstance(item, dict)
+        ]
     elif "mortgage_bal" in raw_cfg:
         clean["mortgages"] = [{
             "名稱": "主要房貸",
@@ -312,19 +250,17 @@ def sanitize_config(raw_cfg):
         clean["mortgages"] = DEFAULT_FIN_CONFIG["mortgages"]
 
     if "personal_loans" in raw_cfg and isinstance(raw_cfg["personal_loans"], list):
-        p_list = []
-        for item in raw_cfg["personal_loans"]:
-            if not isinstance(item, dict):
-                continue
-            p_list.append({
+        clean["personal_loans"] = [
+            {
                 "名稱": str(item.get("名稱") or "信貸"),
                 "原始貸款(萬)": float(item.get("原始貸款(萬)", 0.0) or 0.0),
                 "起貸日期": _to_date_str(item.get("起貸日期"), "2025-01-01"),
                 "總期數(月)": int(round(float(item.get("總期數(月)", 84) or 84))),
                 "寬限期(月)": int(round(float(item.get("寬限期(月)", 0) or 0))),
                 "年利率(%)": float(item.get("年利率(%)", 3.80) or 3.80),
-            })
-        clean["personal_loans"] = p_list
+            }
+            for item in raw_cfg["personal_loans"] if isinstance(item, dict)
+        ]
     elif "personal_loan_bal" in raw_cfg and float(raw_cfg.get("personal_loan_bal", 0)) > 0:
         clean["personal_loans"] = [{
             "名稱": "主要信貸",
@@ -338,18 +274,16 @@ def sanitize_config(raw_cfg):
         clean["personal_loans"] = DEFAULT_FIN_CONFIG["personal_loans"]
 
     if "policy_loans" in raw_cfg and isinstance(raw_cfg["policy_loans"], list):
-        pol_list = []
-        for item in raw_cfg["policy_loans"]:
-            if not isinstance(item, dict):
-                continue
-            pol_list.append({
+        clean["policy_loans"] = [
+            {
                 "保單名稱": str(item.get("保單名稱") or "保單"),
                 "可貸總額度(萬)": float(item.get("可貸總額度(萬)", 0.0) or 0.0),
                 "目前已借(萬)": float(item.get("目前已借(萬)", 0.0) or 0.0),
                 "起貸日期": _to_date_str(item.get("起貸日期"), "2026-01-01"),
                 "年利率(%)": float(item.get("年利率(%)", 3.50) or 3.50),
-            })
-        clean["policy_loans"] = pol_list
+            }
+            for item in raw_cfg["policy_loans"] if isinstance(item, dict)
+        ]
     elif "policy_limit" in raw_cfg:
         clean["policy_loans"] = [{
             "保單名稱": "主要保單",
@@ -434,19 +368,11 @@ def calc_loan_status(principal_wan, annual_rate_pct, total_months, grace_months,
     maturity_dt = st_dt + pd.DateOffset(months=int(total_months))
 
     if principal_wan <= 0 or total_months <= 0:
-        return {
-            "rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0,
-            "rem_months": 0, "in_grace": False,
-            "grace_end_ym": "無", "maturity_ym": maturity_dt.strftime("%Y-%m")
-        }
+        return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False, "grace_end_ym": "無", "maturity_ym": maturity_dt.strftime("%Y-%m")}
 
     elapsed = max(0, (today.year - st_dt.year) * 12 + (today.month - st_dt.month))
     if elapsed >= total_months:
-        return {
-            "rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0,
-            "rem_months": 0, "in_grace": False,
-            "grace_end_ym": "已清償", "maturity_ym": maturity_dt.strftime("%Y-%m")
-        }
+        return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False, "grace_end_ym": "已清償", "maturity_ym": maturity_dt.strftime("%Y-%m")}
 
     amort_months = total_months - grace_m
     r = max(0.0, annual_rate_pct / 100.0) / 12.0
@@ -470,12 +396,8 @@ def calc_loan_status(principal_wan, annual_rate_pct, total_months, grace_months,
         stressed_pmt = calc_pmt_wan(rem_bal, annual_rate_pct + rate_hike_pct, rem_months, grace_period=False)
 
     return {
-        "rem_bal": rem_bal,
-        "cur_pmt": cur_pmt,
-        "post_grace_pmt": post_grace_pmt,
-        "stressed_pmt": stressed_pmt,
-        "rem_months": rem_months,
-        "in_grace": in_grace,
+        "rem_bal": rem_bal, "cur_pmt": cur_pmt, "post_grace_pmt": post_grace_pmt,
+        "stressed_pmt": stressed_pmt, "rem_months": rem_months, "in_grace": in_grace,
         "grace_end_ym": grace_end_dt.strftime("%Y-%m") if grace_m > 0 else "無寬限期",
         "maturity_ym": maturity_dt.strftime("%Y-%m")
     }
@@ -501,21 +423,9 @@ def build_10y_payment_timeline(mortgages, personal_loans, other_int_m, horizon_m
 
     rows = []
     for dt in months:
-        m_sum = sum(
-            loan_pmt_at(m["原始貸款(萬)"], m["年利率(%)"], m["年期(年)"] * 12, m["寬限期(年)"] * 12, m["起貸日期"], dt)
-            for m in mortgages
-        )
-        p_sum = sum(
-            loan_pmt_at(p["原始貸款(萬)"], p["年利率(%)"], p["總期數(月)"], p["寬限期(月)"], p["起貸日期"], dt)
-            for p in personal_loans
-        )
-        rows.append({
-            "Date": dt,
-            "房貸月付": round(m_sum, 3),
-            "信貸月付": round(p_sum, 3),
-            "質押與保單息": round(other_int_m, 3),
-            "總月付金": round(m_sum + p_sum + other_int_m, 3)
-        })
+        m_sum = sum(loan_pmt_at(m["原始貸款(萬)"], m["年利率(%)"], m["年期(年)"] * 12, m["寬限期(年)"] * 12, m["起貸日期"], dt) for m in mortgages)
+        p_sum = sum(loan_pmt_at(p["原始貸款(萬)"], p["年利率(%)"], p["總期數(月)"], p["寬限期(月)"], p["起貸日期"], dt) for p in personal_loans)
+        rows.append({"Date": dt, "房貸月付": round(m_sum, 3), "信貸月付": round(p_sum, 3), "質押與保單息": round(other_int_m, 3), "總月付金": round(m_sum + p_sum + other_int_m, 3)})
     tl_df = pd.DataFrame(rows).set_index("Date")
 
     end_limit = months[-1]
@@ -551,10 +461,7 @@ def fetch_holding_market_info(symbols_tuple):
         if not sym:
             continue
         candidates = [sym] if ("." in sym or not sym[0].isdigit()) else [f"{sym}.TW", f"{sym}.TWO"]
-        price = 0.0
-        yield_pct = 0.0
-        freq = "不配息"
-        months_str = ""
+        price, yield_pct, freq, months_str = 0.0, 0.0, "不配息", ""
         for tk in candidates:
             try:
                 t = yf.Ticker(tk)
@@ -576,26 +483,17 @@ def fetch_holding_market_info(symbols_tuple):
                         recent_months = sorted({int(d.month) for d in recent_divs.index})
                         n_m = len(recent_months)
                         if n_m >= 10:
-                            freq = "月配"
-                            months_str = "1,2,3,4,5,6,7,8,9,10,11,12"
+                            freq, months_str = "月配", "1,2,3,4,5,6,7,8,9,10,11,12"
                         elif n_m >= 3:
-                            freq = "季配"
-                            months_str = ",".join(str(m) for m in recent_months)
+                            freq, months_str = "季配", ",".join(str(m) for m in recent_months)
                         elif n_m == 2:
-                            freq = "半年配"
-                            months_str = ",".join(str(m) for m in recent_months)
+                            freq, months_str = "半年配", ",".join(str(m) for m in recent_months)
                         elif n_m == 1:
-                            freq = "年配"
-                            months_str = str(recent_months[0])
+                            freq, months_str = "年配", str(recent_months[0])
                 break
             except Exception:
                 continue
-        info[sym] = {
-            "price": price,
-            "yield_pct": yield_pct,
-            "freq": freq,
-            "months_str": months_str
-        }
+        info[sym] = {"price": price, "yield_pct": yield_pct, "freq": freq, "months_str": months_str}
     return info
 
 def parse_payout_months(freq_str, months_str):
@@ -611,13 +509,7 @@ def parse_payout_months(freq_str, months_str):
                     parsed.append(m)
     if parsed:
         return sorted(parsed)
-    defaults = {
-        "年配": [1],
-        "半年配": [1, 7],
-        "季配": [1, 4, 7, 10],
-        "月配": list(range(1, 13)),
-    }
-    return defaults.get(freq_str, [])
+    return {"年配": [1], "半年配": [1, 7], "季配": [1, 4, 7, 10], "月配": list(range(1, 13))}.get(freq_str, [])
 
 TICKERS = {
     "tw_1x":   "0050.TW",
@@ -632,14 +524,9 @@ TICKERS = {
 }
 
 # ==========================================
-# 3. 導覽系統（電腦版用側邊欄｜手機版用頂部選單）
+# 3. 導覽系統
 # ==========================================
-PAGES = [
-    "🏠 今日決策總覽",
-    "🤖 AI 財務顧問中樞",
-    "🏦 金流、負債與置換",
-    "📊 策略回測與圖表"
-]
+PAGES = ["🏠 今日決策總覽", "🤖 AI 財務顧問中樞", "🏦 金流、負債與置換", "📊 策略回測與圖表"]
 
 if is_mobile:
     with top_c1:
@@ -648,12 +535,10 @@ if is_mobile:
 with st.sidebar:
     st.markdown("## 📈 財富自由決策中樞")
     st.caption("動態輪動 × 槓桿風控 × AI 雙代理顧問")
-
     if not is_mobile:
         nav_page = st.radio("選擇工作區", PAGES, key="nav_page_state", label_visibility="collapsed")
     else:
         st.info("📱 目前為手機版模式，請直接於主畫面頂部切換分頁。")
-
     st.divider()
 
     with st.expander("💾 個人設定檔備份 / 還原", expanded=False):
@@ -670,15 +555,8 @@ with st.sidebar:
                         st.rerun()
                 except Exception as e:
                     st.error(f"讀取失敗：{e}")
-
         cfg_json_str = json.dumps(st.session_state["cfg"], ensure_ascii=False, indent=2)
-        st.download_button(
-            "⬇️ 下載設定檔 (.json)",
-            data=cfg_json_str,
-            file_name="finance_config.json",
-            mime="application/json",
-            use_container_width=True
-        )
+        st.download_button("⬇️ 下載設定檔 (.json)", data=cfg_json_str, file_name="finance_config.json", mime="application/json", use_container_width=True)
 
     try:
         secret_api_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -686,11 +564,7 @@ with st.sidebar:
         secret_api_key = ""
 
     with st.expander("🔑 Gemini AI 金鑰設定", expanded=False):
-        user_api_key = st.text_input(
-            "臨時輸入 API Key（若已設 Secrets 可留空）",
-            type="password",
-            placeholder="AIza..."
-        )
+        user_api_key = st.text_input("臨時輸入 API Key（若已設 Secrets 可留空）", type="password", placeholder="AIza...")
         ai_model_name = st.selectbox("AI 模型選擇", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
 
     active_api_key = user_api_key.strip() if user_api_key.strip() else secret_api_key
@@ -702,7 +576,7 @@ with st.sidebar:
         st.caption("⚪ 尚未設定 Gemini API Key")
 
 # ==========================================
-# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 恐慌轉折)
+# 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 情緒燈號)
 # ==========================================
 def fix_split_anomaly(series, drop_threshold=-0.45):
     s = series.dropna().copy()
@@ -736,40 +610,21 @@ def backfill_series(target_s, proxy_s):
     return pd.concat([prices.iloc[:-1], target_clean])
 
 def calc_vix_daily_score(daily_s: pd.Series, window: int = 20) -> pd.Series:
-    """計算日線 VIX 恐慌積分：20日(50%) + 20週(35%) + 20月(15%) 對數複合 Z-score（無未來函數）"""
     s = daily_s.dropna().sort_index()
     s = s[s > 0]
     if len(s) < 30:
         return pd.Series(dtype=float)
-
     x = np.log(s)
     z_20d = (x - x.rolling(window).mean()) / x.rolling(window).std()
-
     w_close = x.resample("W-FRI").last().dropna()
     mu_w = w_close.rolling(window).mean().shift(1).reindex(x.index, method="ffill")
     sd_w = w_close.rolling(window).std().shift(1).reindex(x.index, method="ffill")
     z_20w = (x - mu_w) / sd_w
-
     m_close = x.resample("ME").last().dropna()
     mu_m = m_close.rolling(window).mean().shift(1).reindex(x.index, method="ffill")
     sd_m = m_close.rolling(window).std().shift(1).reindex(x.index, method="ffill")
     z_20m = (x - mu_m) / sd_m
-
-    score = (0.50 * z_20d + 0.35 * z_20w + 0.15 * z_20m).replace([np.inf, -np.inf], np.nan).clip(-3.5, 3.5)
-    return score
-
-def calc_vix_reversal_weekly(daily_raw: pd.Series, daily_score: pd.Series, target_weekly_index: pd.DatetimeIndex,
-                             drop_pct: float = 15.0, consec_days: int = 3) -> pd.Series:
-    """依動態滑桿即時計算 VIX 恐慌轉折訊號（自近5日高點回落 >= drop_pct% 且連續 consec_days 日恐慌積分下降）"""
-    if daily_raw.empty or daily_score.empty:
-        return pd.Series(False, index=target_weekly_index)
-    high_5d = daily_raw.rolling(5).max()
-    cond_drop = daily_raw <= high_5d * (1.0 - drop_pct / 100.0)
-    score_down = daily_score.diff() < 0
-    cond_consec = score_down.rolling(int(consec_days)).sum() == int(consec_days)
-    rev_daily = (cond_drop & cond_consec).reindex(daily_raw.index).fillna(False)
-    rev_5d_win = rev_daily.rolling(5).max().fillna(0).astype(bool)
-    return rev_5d_win.reindex(target_weekly_index, method="ffill").fillna(False)
+    return (0.50 * z_20d + 0.35 * z_20w + 0.15 * z_20m).replace([np.inf, -np.inf], np.nan).clip(-3.5, 3.5)
 
 @st.cache_data(ttl=3600)
 def fetch_and_prepare_data(start_str, end_str):
@@ -800,13 +655,11 @@ def fetch_and_prepare_data(start_str, end_str):
         ma20w = series_weekly.rolling(20).mean()
         sd20w = series_weekly.rolling(20).std()
         z20w = (series_weekly - ma20w) / sd20w
-
         monthly = series_daily.resample("ME").last()
         ma20m = monthly.rolling(20).mean()
         sd20m = monthly.rolling(20).std()
         z20m = ((monthly - ma20m) / sd20m).shift(1)
         z20m_w = z20m.reindex(series_weekly.index, method="ffill")
-
         weekly[f"{prefix}_ma20w"] = ma20w
         weekly[f"{prefix}_sd20w"] = sd20w
         weekly[f"{prefix}_S"] = (0.65 * z20w + 0.35 * z20m_w).clip(-3.5, 3.5)
@@ -814,7 +667,6 @@ def fetch_and_prepare_data(start_str, end_str):
     calc_indicators(daily_df["tw_1x"], weekly["tw_1x"], "tw")
     calc_indicators(daily_df["qqq"], weekly["qqq"], "us")
 
-    # --- 抓取日線 VIX（不經過 fix_split_anomaly） ---
     def _dl_vix(ticker_sym):
         try:
             vdf = yf.download(ticker_sym, start=fetch_start, end=end_str, auto_adjust=False, progress=False)
@@ -856,17 +708,9 @@ def fetch_and_prepare_data(start_str, end_str):
     weekly["tw_vix_is_twn"] = used_vixtwn
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
 
-    weekly_clean = weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
-    vix_daily_cache = {
-        "us_raw": us_vix_daily,
-        "us_score": us_vix_score_daily,
-        "tw_raw": tw_vix_daily,
-        "tw_score": tw_vix_score_daily,
-    }
-    return weekly_clean, vix_daily_cache
+    return weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
 
-def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0,
-                 use_vix_filter=False, vix_high_th=1.0):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0):
     p0 = df.iloc[0]
     asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
 
@@ -919,13 +763,6 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             "us_dca_bond": False, "us_dca_1x": False, "us_dca_2x": False, "us_dca_boost": False,
         }
 
-        def is_high_panic_no_rev(p):
-            if not use_vix_filter:
-                return False
-            vs = row.get(f"{p}_vix_S", np.nan)
-            vr = bool(row.get(f"{p}_vix_rev", False))
-            return bool(pd.notna(vs) and (vs >= vix_high_th) and (not vr))
-
         if row["is_month_end"] and (dca_tw > 0 or dca_us > 0):
             if mode == "baseline_1x":
                 if dca_tw > 0:
@@ -938,22 +775,18 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                 if dca_us > 0:
                     buy_asset("us_2x", dca_us, row["us_2x"]); total_invested += dca_us
             elif mode == "optimized":
-                for prefix, a1, a2, p_ref, dca_amt in [
-                    ("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw),
-                    ("us", "us_1x", "us_2x", row["qqq"], dca_us),
-                ]:
+                for prefix, a1, a2, p_ref, dca_amt in [("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw), ("us", "us_1x", "us_2x", row["qqq"], dca_us)]:
                     if dca_amt <= 0:
                         continue
                     dca_boost_amt = dca_amt * 1.5
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
-                    block_2x = is_high_panic_no_rev(prefix)
                     if s > params["dca_bond"]:
                         buy_asset("bond", dca_amt, row["bond"]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
-                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]) and not block_2x:
+                    elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
                         buy_asset(a2, dca_boost_amt, row[a2]); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
-                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]) and not block_2x:
+                    elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
                         buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
@@ -974,7 +807,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     if s >= params["delev"] and p_ref > mu:
                         if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1]):
                             ev[f"{prefix}_down"] = True
-                    elif s <= params["relev"] and p_ref < mu and not is_high_panic_no_rev(prefix):
+                    elif s <= params["relev"] and p_ref < mu:
                         bond_w_now = val["bond"] / total_eq
                         if bond_w_now > 0.20:
                             if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
@@ -1007,8 +840,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         val = {k: shares[k] * row[k] for k in shares}
                         bond_w = val["bond"] / sum(val.values())
 
-                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"] and not is_high_panic_no_rev(p)]
-                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"] and not is_high_panic_no_rev(p)]
+                triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
+                triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
 
                 if triggers_t2 and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
@@ -1052,39 +885,19 @@ def calc_metrics(res_df, trade_count, name):
     ann_vol = ret_series.std() * np.sqrt(52) if len(ret_series) > 1 else 0.0
     sharpe = (ret_series.mean() * 52) / ann_vol if ann_vol > 0 else 0.0
     return {
-        "策略名稱": name,
-        "總投入本金 (萬)": round(inv_last / 10000, 1),
-        "期末總資產 (萬)": round(eq_last / 10000, 1),
-        "累積報酬率 (%)": round(total_roi * 100, 2),
-        "最大回撤 MDD (%)": round(mdd * 100, 2),
-        "年化波動率 (%)": round(ann_vol * 100, 2),
-        "夏普值 (Sharpe)": round(sharpe, 2),
-        "總交易次數": trade_count
+        "策略名稱": name, "總投入本金 (萬)": round(inv_last / 10000, 1),
+        "期末總資產 (萬)": round(eq_last / 10000, 1), "累積報酬率 (%)": round(total_roi * 100, 2),
+        "最大回撤 MDD (%)": round(mdd * 100, 2), "年化波動率 (%)": round(ann_vol * 100, 2),
+        "夏普值 (Sharpe)": round(sharpe, 2), "總交易次數": trade_count
     }
 
-def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
-                      view_mode="周_ETF轉換策略", dca_wan=2.0, vix_high_th=1.0):
+def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params, view_mode="周_ETF轉換策略", dca_wan=2.0):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
-    vix_s_col, vix_raw_col, vix_rev_col = f"{prefix}_vix_S", f"{prefix}_vix_raw", f"{prefix}_vix_rev"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
-
-    if prefix == "us":
-        vix_label = "VXN"
-    else:
-        use_twn = bool(df_price["tw_vix_is_twn"].iloc[-1]) if ("tw_vix_is_twn" in df_price.columns and not df_price.empty) else False
-        vix_label = "VIXTWN" if use_twn else "^VIX (替代 VIXTWN)"
-
     top_title = f"{title_symbol} — Weekly Price & {view_mode}"
-    mid_title = f"{title_symbol} — 每週四 S 值走勢"
-    bot_title = f"{vix_label} — 恐慌積分走勢 (20D 50% + 20W 35% + 20M 15%)"
+    bot_title = f"{title_symbol} — 每週四 S 值走勢"
 
-    fig = make_subplots(
-        rows=3, cols=1, shared_xaxes=True,
-        vertical_spacing=0.06,
-        row_heights=[0.50, 0.25, 0.25],
-        subplot_titles=(top_title, mid_title, bot_title)
-    )
-
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.66, 0.34], subplot_titles=(top_title, bot_title))
     regimes = np.where(df_price[s_col] >= params["relev"], "bull", np.where(df_price[s_col] <= params["rescue1"], "deep_bear", "neutral"))
     color_map = {"bull": "rgba(16, 185, 129, 0.07)", "neutral": "rgba(100, 116, 139, 0.08)", "deep_bear": "rgba(59, 130, 246, 0.16)"}
     dates, start_idx = df_price.index, 0
@@ -1093,7 +906,6 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             fig.add_vrect(x0=dates[start_idx], x1=dates[idx], fillcolor=color_map[regimes[start_idx]], layer="below", line_width=0, row=1, col=1)
             start_idx = idx
 
-    # Row 1: 價格與買賣訊號
     fig.add_trace(go.Scatter(x=dates, y=df_price[price_col], name="週四收盤", line=dict(color="#f8fafc", width=1.8)), row=1, col=1)
     fig.add_trace(go.Scatter(x=dates, y=df_price[ma_col], name="20W MA", line=dict(color="#94a3b8", width=1.2, dash="dash")), row=1, col=1)
 
@@ -1122,81 +934,33 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         for yv, dash_t, col_hex in [(params["dca_bond"], "dash", "#93c5fd"), (params["dca_1x"], "dot", "#cbd5e1"), (params["dca_boost"], "dash", "#f97316")]:
             fig.add_hline(y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.2, row=2, col=1)
 
-    # Row 2: 每週四 S 值走勢
     fig.add_trace(go.Scatter(x=dates, y=df_price[s_col], name="綜合積分 S", line=dict(color="#60a5fa", width=1.6)), row=2, col=1)
-
-    # Row 3: VIX 恐慌積分 + 恐慌轉折星號
-    if vix_s_col in df_price.columns:
-        raw_vals = df_price[vix_raw_col] if vix_raw_col in df_price.columns else np.nan
-        fig.add_trace(
-            go.Scatter(
-                x=dates,
-                y=df_price[vix_s_col],
-                name=f"{vix_label} 恐慌積分",
-                line=dict(color="#f59e0b", width=1.6),
-                customdata=raw_vals,
-                hovertemplate="%{y:+.2f}σ (原值 %{customdata:.1f})<extra>" + vix_label + "</extra>",
-            ),
-            row=3, col=1
-        )
-        if vix_rev_col in df_price.columns:
-            m_rev = df_price[vix_rev_col].astype(bool)
-            fig.add_trace(
-                go.Scatter(
-                    x=dates[m_rev],
-                    y=df_price.loc[m_rev, vix_s_col],
-                    mode="markers",
-                    name="★ 恐慌轉折",
-                    marker=dict(symbol="star", size=11, color="#22d3ee", line=dict(color="#ffffff", width=0.5)),
-                    hovertemplate="恐慌轉折 %{y:+.2f}σ<extra></extra>",
-                ),
-                row=3, col=1
-            )
-        for yv, dash_t, col_hex, ann_txt in [
-            (2.0,         "dash", "#ef4444", "極度恐慌 +2.0"),
-            (vix_high_th, "dot",  "#f97316", f"高恐慌門檻 +{vix_high_th:.1f}"),
-            (0.0,         "dot",  "#64748b", None),
-            (-1.0,        "dash", "#10b981", "過度樂觀 -1.0"),
-        ]:
-            fig.add_hline(
-                y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.1,
-                annotation_text=ann_txt, annotation_position="right",
-                annotation_font_size=10, annotation_font_color=col_hex,
-                row=3, col=1
-            )
-
-    fig.update_layout(
-        height=840,
-        template="plotly_dark",
-        paper_bgcolor="#0f172a",
-        plot_bgcolor="#111827",
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)),
-        margin=dict(l=50, r=95, t=95, b=35)
-    )
+    fig.update_layout(height=620, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)), margin=dict(l=50, r=25, t=95, b=35))
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
-    fig.update_yaxes(title_text="VIX 積分", gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
     return fig
 
+def get_vix_leverage_light(vix_s):
+    if pd.isna(vix_s):
+        return "info", "⚪ 資料同步中", "暫無最新波動率數據，請依既有維持率紀律控管。"
+    if vix_s >= 2.0:
+        return "error", f"🔴 極度恐慌 ({vix_s:+.2f}σ)", "嚴禁恐慌砍倉；若維持率安全，可評估動用預留安全質押額度或場外資金分批進場。"
+    elif vix_s >= 1.0:
+        return "warning", f"🟠 恐慌升溫 ({vix_s:+.2f}σ)", "波動加劇，暫緩新增質押或拉高槓桿，優先緊盯維持率與現金流緩衝。"
+    elif vix_s <= -1.0:
+        return "warning", f"🟢 過度樂觀／安逸 ({vix_s:+.2f}σ)", "市場缺乏避險意識，切勿此時追高借錢或擴張質押；適合檢視並優先清償高息負債。"
+    else:
+        return "success", f"⚪ 情緒中性 ({vix_s:+.2f}σ)", "波動處於常態區間，維持既有質押成數與紀律輪動即可。"
+
 # ==========================================
-# 5. 核心計算管線 (真實持股 + 質押張數 + 多筆負債)
+# 5. 核心計算管線
 # ==========================================
 with st.spinner("正在同步市場資料、真實持股報價與個人財務快照..."):
-    data, vix_daily_cache = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
+    data = fetch_and_prepare_data(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
 
 if data.empty:
     st.error("無法取得指定區間的資料，請確認日期範圍或網路連線。")
     st.stop()
-
-# 預設 VIX 濾網參數（供首頁與 AI 快照使用；回測頁可由滑桿即時覆蓋）
-default_vix_high_th = float(st.session_state.get("vix_high_th_slider", 1.0))
-default_vix_drop_pct = float(st.session_state.get("vix_drop_pct_slider", 15.0))
-default_vix_consec_days = int(st.session_state.get("vix_consec_days_slider", 3))
-
-data = data.copy()
-data["us_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["us_raw"], vix_daily_cache["us_score"], data.index, default_vix_drop_pct, default_vix_consec_days)
-data["tw_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["tw_raw"], vix_daily_cache["tw_score"], data.index, default_vix_drop_pct, default_vix_consec_days)
 
 opt_params = {
     "enable_pool_cap": enable_pool_cap, "delev": opt_delev, "relev": opt_relev,
@@ -1209,8 +973,7 @@ opt_params = {
 
 res_1x,  tc_1x  = run_backtest(data, "baseline_1x")
 res_2x,  tc_2x  = run_backtest(data, "baseline_2x")
-res_opt, tc_opt = run_backtest(data, "optimized", opt_params, use_vix_filter=False)
-res_vix, tc_vix = run_backtest(data, "optimized", opt_params, use_vix_filter=True, vix_high_th=default_vix_high_th)
+res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
 
 cfg = st.session_state["cfg"]
 latest = data.iloc[-1]
@@ -1221,18 +984,11 @@ fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
 safe_ltv = cfg["safe_ltv"]
 include_2x_base = cfg["include_2x_base"]
 
-# --- 計算真實持股明細、即時市值、質押張數與 1~12 月領息日曆 ---
 holding_syms = tuple(sorted({h["代號"] for h in cfg["holdings"] if h.get("代號")}))
 market_info = fetch_holding_market_info(holding_syms) if holding_syms else {}
 
 holding_details = []
-real_port_val_wan = 0.0
-real_exposure_wan = 0.0
-real_pledge_base_wan = 0.0
-real_crash40_col = 0.0
-real_bond_val_wan = 0.0
-real_net_div_yr = 0.0
-real_nhi_fee_yr = 0.0
+real_port_val_wan = real_exposure_wan = real_pledge_base_wan = real_crash40_col = real_bond_val_wan = real_net_div_yr = real_nhi_fee_yr = 0.0
 div_calendar_by_sym = {}
 
 for h in cfg["holdings"]:
@@ -1249,7 +1005,6 @@ for h in cfg["holdings"]:
     real_exposure_wan += val_wan * lev_mult
     if is_bond_like:
         real_bond_val_wan += val_wan
-
     if pledged_lots > 0:
         real_pledge_base_wan += pledged_val_wan
         if is_bond_like:
@@ -1261,8 +1016,7 @@ for h in cfg["holdings"]:
 
     payout_months = parse_payout_months(h["配息頻率"], h["配息月份"])
     gross_yr = val_wan * (h["年化配息率(%)"] / 100.0) if payout_months else 0.0
-    nhi_yr = 0.0
-    net_yr = 0.0
+    nhi_yr = net_yr = 0.0
     if payout_months and gross_yr > 0:
         per_gross = gross_yr / len(payout_months)
         per_nhi = per_gross * 0.0211 if (not h["海外免健保"] and per_gross >= 2.0) else 0.0
@@ -1277,18 +1031,11 @@ for h in cfg["holdings"]:
     real_net_div_yr += net_yr
     real_nhi_fee_yr += nhi_yr
     holding_details.append({
-        "代號": sym,
-        "持有張數": lots,
-        "質押張數": pledged_lots,
-        "最新市價": round(px, 2),
-        "即時市值(萬)": round(val_wan, 1),
-        "質押市值(萬)": round(pledged_val_wan, 1),
-        "槓桿倍數": h["槓桿倍數"],
-        "配息頻率": h["配息頻率"],
+        "代號": sym, "持有張數": lots, "質押張數": pledged_lots, "最新市價": round(px, 2),
+        "即時市值(萬)": round(val_wan, 1), "質押市值(萬)": round(pledged_val_wan, 1),
+        "槓桿倍數": h["槓桿倍數"], "配息頻率": h["配息頻率"],
         "配息月份": ",".join(str(x) for x in payout_months) if payout_months else "無",
-        "年化配息率(%)": h["年化配息率(%)"],
-        "年實領股息(萬)": round(net_yr, 2),
-        "二代健保(萬)": round(nhi_yr, 2),
+        "年化配息率(%)": h["年化配息率(%)"], "年實領股息(萬)": round(net_yr, 2), "二代健保(萬)": round(nhi_yr, 2),
     })
 
 bt_port_val_wan = last_opt["Equity"] / 1e4
@@ -1308,38 +1055,20 @@ bt_net_div_yr = (bt_gross_0050 - bt_nhi_yr) + bt_val_bond_wan * (cfg["div_bond_p
 
 use_real = cfg["use_real_holdings"]
 if use_real:
-    port_val_wan = real_port_val_wan
-    invest_exposure_wan = real_exposure_wan
-    pledge_base_wan = real_pledge_base_wan
-    crash40_col = real_crash40_col
-    val_bond_wan = real_bond_val_wan
-    div_m = real_net_div_yr / 12.0
-    nhi_fee_yr = real_nhi_fee_yr
-    asset_source_label = "真實持股明細"
+    port_val_wan, invest_exposure_wan, pledge_base_wan, crash40_col, val_bond_wan, div_m, nhi_fee_yr, asset_source_label = (
+        real_port_val_wan, real_exposure_wan, real_pledge_base_wan, real_crash40_col, real_bond_val_wan, real_net_div_yr / 12.0, real_nhi_fee_yr, "真實持股明細"
+    )
 else:
-    port_val_wan = bt_port_val_wan
-    invest_exposure_wan = bt_exposure_wan
-    pledge_base_wan = bt_pledge_base_wan
-    crash40_col = bt_crash40_col
-    val_bond_wan = bt_val_bond_wan
-    div_m = bt_net_div_yr / 12.0
-    nhi_fee_yr = bt_nhi_yr
-    asset_source_label = "十年回測期末資產"
+    port_val_wan, invest_exposure_wan, pledge_base_wan, crash40_col, val_bond_wan, div_m, nhi_fee_yr, asset_source_label = (
+        bt_port_val_wan, bt_exposure_wan, bt_pledge_base_wan, bt_crash40_col, bt_val_bond_wan, bt_net_div_yr / 12.0, bt_nhi_yr, "十年回測期末資產"
+    )
 
 monthly_div_totals = [round(sum(v[m] for v in div_calendar_by_sym.values()), 2) for m in range(12)]
 
-# --- 彙整多筆房貸 ---
 mort_details = []
-house_val_total = 0.0
-mort_bal_total = 0.0
-mort_pmt_total = 0.0
-mort_post_grace_total = 0.0
-stressed_mort_pmt_total = 0.0
+house_val_total = mort_bal_total = mort_pmt_total = mort_post_grace_total = stressed_mort_pmt_total = 0.0
 for m in cfg["mortgages"]:
-    st_m = calc_loan_status(
-        m["原始貸款(萬)"], m["年利率(%)"], m["年期(年)"] * 12,
-        m["寬限期(年)"] * 12, m["起貸日期"], rate_hike_pct=rate_hike_pct
-    )
+    st_m = calc_loan_status(m["原始貸款(萬)"], m["年利率(%)"], m["年期(年)"] * 12, m["寬限期(年)"] * 12, m["起貸日期"], rate_hike_pct=rate_hike_pct)
     house_val_total += m["房屋估值(萬)"]
     mort_bal_total += st_m["rem_bal"]
     mort_pmt_total += st_m["cur_pmt"]
@@ -1347,38 +1076,24 @@ for m in cfg["mortgages"]:
     stressed_mort_pmt_total += st_m["stressed_pmt"]
     mort_details.append({**m, **st_m})
 
-avg_mort_rate = (
-    sum(x["rem_bal"] * x["年利率(%)"] for x in mort_details) / mort_bal_total
-    if mort_bal_total > 0 else 2.25
-)
+avg_mort_rate = sum(x["rem_bal"] * x["年利率(%)"] for x in mort_details) / mort_bal_total if mort_bal_total > 0 else 2.25
 
-# --- 彙整多筆信貸 ---
 pl_details = []
-pl_bal_total = 0.0
-pl_pmt_total = 0.0
+pl_bal_total = pl_pmt_total = 0.0
 for p in cfg["personal_loans"]:
-    st_p = calc_loan_status(
-        p["原始貸款(萬)"], p["年利率(%)"], p["總期數(月)"],
-        p["寬限期(月)"], p["起貸日期"], rate_hike_pct=0.0
-    )
+    st_p = calc_loan_status(p["原始貸款(萬)"], p["年利率(%)"], p["總期數(月)"], p["寬限期(月)"], p["起貸日期"], rate_hike_pct=0.0)
     pl_bal_total += st_p["rem_bal"]
     pl_pmt_total += st_p["cur_pmt"]
     pl_details.append({**p, **st_p})
 
-avg_pl_rate = (
-    sum(x["rem_bal"] * x["年利率(%)"] for x in pl_details) / pl_bal_total
-    if pl_bal_total > 0 else 3.80
-)
+avg_pl_rate = sum(x["rem_bal"] * x["年利率(%)"] for x in pl_details) / pl_bal_total if pl_bal_total > 0 else 3.80
 
-# --- 彙整多筆保單貸款 ---
 policy_lim_total = sum(x["可貸總額度(萬)"] for x in cfg["policy_loans"])
 policy_used_total = sum(x["目前已借(萬)"] for x in cfg["policy_loans"])
 policy_int_m = sum(x["目前已借(萬)"] * (x["年利率(%)"] / 100.0) / 12.0 for x in cfg["policy_loans"])
 avg_policy_rate = (
     sum(x["目前已借(萬)"] * x["年利率(%)"] for x in cfg["policy_loans"]) / policy_used_total
-    if policy_used_total > 0 else (
-        np.mean([x["年利率(%)"] for x in cfg["policy_loans"]]) if cfg["policy_loans"] else 3.50
-    )
+    if policy_used_total > 0 else (np.mean([x["年利率(%)"] for x in cfg["policy_loans"]]) if cfg["policy_loans"] else 3.50)
 )
 
 pledge_int_m = cfg["pledge_used"] * (cfg["pledge_rate"] / 100.0) / 12.0
@@ -1455,75 +1170,47 @@ financial_snapshot = {
         "台股0050_S值": round(float(latest["tw_S"]), 2),
         "台股距20W均線(%)": round(float(diff_tw), 1),
         "台股系統指令": tw_sig_txt,
-        "台股VIX恐慌積分": None if pd.isna(latest["tw_vix_S"]) else round(float(latest["tw_vix_S"]), 2),
-        "台股VIX恐慌轉折": bool(latest["tw_vix_rev"]),
+        "台股VIX恐慌積分_風控參考": None if pd.isna(latest["tw_vix_S"]) else round(float(latest["tw_vix_S"]), 2),
         "美股QQQ_S值": round(float(latest["us_S"]), 2),
         "美股距20W均線(%)": round(float(diff_us), 1),
         "美股系統指令": us_sig_txt,
-        "美股VXN恐慌積分": None if pd.isna(latest["us_vix_S"]) else round(float(latest["us_vix_S"]), 2),
-        "美股VXN恐慌轉折": bool(latest["us_vix_rev"]),
+        "美股VXN恐慌積分_風控參考": None if pd.isna(latest["us_vix_S"]) else round(float(latest["us_vix_S"]), 2),
     },
     "資產總覽_萬元": {
-        "股票ETF總市值": round(port_val_wan, 1),
-        "可質押擔保品市值": round(pledge_base_wan, 1),
-        "房屋總估值": round(house_val_total, 1),
-        "手頭現金預備金": cfg["cash_reserve"],
-        "總負債": round(total_debt_wan, 1),
-        "整體淨資產": round(net_worth_wan, 1),
+        "股票ETF總市值": round(port_val_wan, 1), "可質押擔保品市值": round(pledge_base_wan, 1),
+        "房屋總估值": round(house_val_total, 1), "手頭現金預備金": cfg["cash_reserve"],
+        "總負債": round(total_debt_wan, 1), "整體淨資產": round(net_worth_wan, 1),
     },
     "現有真實持股明細": holding_details,
     "1至12月預估實領股息_萬元": {f"{i+1}月": monthly_div_totals[i] for i in range(12)},
     "每月現金流_萬元": {
-        "薪資收入": cfg["salary_monthly"],
-        "房屋租金淨收入": cfg["rent_monthly"],
-        "真實ETF月均股息_已扣健保": round(div_m, 2),
-        "每月總收入": round(total_income_m, 2),
-        "固定生活費": cfg["living_expense"],
-        "房貸總月繳": round(mort_pmt_total, 2),
-        "房貸寬限期後總月繳": round(mort_post_grace_total, 2),
-        "信貸總月繳": round(pl_pmt_total, 2),
-        "質押與保單月息": round(other_int_m, 2),
-        "總月繳負債": round(total_debt_pmt_m, 2),
-        "每月自由現金流_存股餘裕": round(free_cf_m, 2),
-        "負債收支比DTI(%)": round(dti_pct, 1),
+        "薪資收入": cfg["salary_monthly"], "房屋租金淨收入": cfg["rent_monthly"],
+        "真實ETF月均股息_已扣健保": round(div_m, 2), "每月總收入": round(total_income_m, 2),
+        "固定生活費": cfg["living_expense"], "房貸總月繳": round(mort_pmt_total, 2),
+        "房貸寬限期後總月繳": round(mort_post_grace_total, 2), "信貸總月繳": round(pl_pmt_total, 2),
+        "質押與保單月息": round(other_int_m, 2), "總月繳負債": round(total_debt_pmt_m, 2),
+        "每月自由現金流_存股餘裕": round(free_cf_m, 2), "負債收支比DTI(%)": round(dti_pct, 1),
         "被動收入覆蓋率(%)": round(passive_cov_pct, 1),
     },
     "未來10年月付金高峰預警": {
-        "高峰發生月份": peak_pmt_ym,
-        "高峰總月付金(萬)": round(peak_pmt_val, 2),
-        "高峰預估DTI(%)": round(peak_dti_pct, 1),
-        "未來10年關鍵節點": [f"{ym}: {desc}" for ym, desc in debt_milestones]
+        "高峰發生月份": peak_pmt_ym, "高峰總月付金(萬)": round(peak_pmt_val, 2),
+        "高峰預估DTI(%)": round(peak_dti_pct, 1), "未來10年關鍵節點": [f"{ym}: {desc}" for ym, desc in debt_milestones]
     },
     "逐筆房貸明細": [
-        {
-            "名稱": m["名稱"], "房屋估值(萬)": m["房屋估值(萬)"], "起貸日期": m["起貸日期"],
-            "年期(年)": m["年期(年)"], "年利率(%)": m["年利率(%)"], "目前剩餘本金(萬)": round(m["rem_bal"], 1),
-            "剩餘期數(月)": m["rem_months"], "目前寬限期中": m["in_grace"],
-            "寬限期到期月份": m["grace_end_ym"], "清償月份": m["maturity_ym"],
-            "目前月付(萬)": round(m["cur_pmt"], 2), "寬限期後月付(萬)": round(m["post_grace_pmt"], 2),
-        }
+        {"名稱": m["名稱"], "房屋估值(萬)": m["房屋估值(萬)"], "起貸日期": m["起貸日期"], "年期(年)": m["年期(年)"], "年利率(%)": m["年利率(%)"], "目前剩餘本金(萬)": round(m["rem_bal"], 1), "剩餘期數(月)": m["rem_months"], "目前寬限期中": m["in_grace"], "寬限期到期月份": m["grace_end_ym"], "清償月份": m["maturity_ym"], "目前月付(萬)": round(m["cur_pmt"], 2), "寬限期後月付(萬)": round(m["post_grace_pmt"], 2)}
         for m in mort_details
     ],
     "逐筆信貸明細": [
-        {
-            "名稱": p["名稱"], "起貸日期": p["起貸日期"], "年利率(%)": p["年利率(%)"],
-            "目前剩餘本金(萬)": round(p["rem_bal"], 1), "剩餘期數(月)": p["rem_months"],
-            "目前寬限期中": p["in_grace"], "寬限期到期月份": p["grace_end_ym"],
-            "清償月份": p["maturity_ym"], "目前月付(萬)": round(p["cur_pmt"], 2),
-        }
+        {"名稱": p["名稱"], "起貸日期": p["起貸日期"], "年利率(%)": p["年利率(%)"], "目前剩餘本金(萬)": round(p["rem_bal"], 1), "剩餘期數(月)": p["rem_months"], "目前寬限期中": p["in_grace"], "寬限期到期月份": p["grace_end_ym"], "清償月份": p["maturity_ym"], "目前月付(萬)": round(p["cur_pmt"], 2)}
         for p in pl_details
     ],
     "逐筆保單貸款與質押明細": {
         "股票質押": f"已借 {cfg['pledge_used']}萬 / 利率 {cfg['pledge_rate']}% / 安全成數{safe_ltv}%下剩餘可用 {avail_pledge_safe:,.0f}萬",
-        "保單明細": cfg["policy_loans"],
-        "房貸總增貸空間(7成)": round(avail_mort_refi, 1),
+        "保單明細": cfg["policy_loans"], "房貸總增貸空間(7成)": round(avail_mort_refi, 1),
     },
     "槓桿與三重壓力測試": {
-        "整體真實槓桿倍數": round(real_leverage, 2),
-        "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:,.0f}萬)",
-        "本階段建議槓桿上限": target_lev_range[1],
-        "升息幅度(%)": rate_hike_pct,
-        "升息後DTI(%)": round(stressed_dti, 1),
+        "整體真實槓桿倍數": round(real_leverage, 2), "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:,.0f}萬)",
+        "本階段建議槓桿上限": target_lev_range[1], "升息幅度(%)": rate_hike_pct, "升息後DTI(%)": round(stressed_dti, 1),
         "股災40%+匯損後質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(crash40_mr, 1),
         "三重壓力下預備金可撐月數": round(months_survived, 1),
     }
@@ -1559,35 +1246,41 @@ if nav_page == "🏠 今日決策總覽":
                     st.success(f"✅ 真實槓桿 **{real_leverage:.2f}x** 符合安全區間（≤{target_lev_range[1]:.1f}x）")
 
     st.subheader("📡 本週四操作訊號")
-    tw_vix_name = "VIXTWN" if bool(latest["tw_vix_is_twn"]) else "^VIX"
-    tw_rev_badge = "｜★ 恐慌轉折" if bool(latest["tw_vix_rev"]) else ""
-    us_rev_badge = "｜★ 恐慌轉折" if bool(latest["us_vix_rev"]) else ""
-
     if is_mobile:
         with st.container(border=True):
             st.metric("🇹🇼 台股 0050 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
             st.info(tw_sig_txt)
-            if pd.notna(latest["tw_vix_S"]):
-                st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）{tw_rev_badge}")
         with st.container(border=True):
             st.metric("🇺🇸 美股 QQQ 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
             st.info(us_sig_txt)
-            if pd.notna(latest["us_vix_S"]):
-                st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）{us_rev_badge}")
     else:
         s1, s2 = st.columns(2)
         with s1:
             with st.container(border=True):
                 st.metric("🇹🇼 台股核心池 (0050) 綜合積分 S", f"{latest['tw_S']:+.2f}", f"距 20W MA {diff_tw:+.1f}%")
                 st.info(tw_sig_txt)
-                if pd.notna(latest["tw_vix_S"]):
-                    st.caption(f"🌡️ {tw_vix_name} 恐慌積分：**{latest['tw_vix_S']:+.2f}σ**（原值 {latest['tw_vix_raw']:.1f}）{tw_rev_badge}")
         with s2:
             with st.container(border=True):
                 st.metric("🇺🇸 美股核心池 (QQQ/00662) 綜合積分 S", f"{latest['us_S']:+.2f}", f"距 20W MA {diff_us:+.1f}%")
                 st.info(us_sig_txt)
-                if pd.notna(latest["us_vix_S"]):
-                    st.caption(f"🌡️ ^VXN 恐慌積分：**{latest['us_vix_S']:+.2f}σ**（原值 {latest['us_vix_raw']:.1f}）{us_rev_badge}")
+
+    st.subheader("🌡️ 市場情緒與質押／融資風控燈號")
+    st.caption("不干擾上方輪動紀律，僅供評估質押成數、融資安全度與場外大額資金進場節奏。")
+    tw_vix_name = "VIXTWN" if bool(latest["tw_vix_is_twn"]) else "^VIX"
+    tw_lvl, tw_badge, tw_tip = get_vix_leverage_light(latest["tw_vix_S"])
+    us_lvl, us_badge, us_tip = get_vix_leverage_light(latest["us_vix_S"])
+
+    def _render_vix_box(container, title_txt, raw_val, lvl, badge_txt, tip_txt):
+        raw_str = f"原值 {raw_val:.1f}" if pd.notna(raw_val) else "原值 N/A"
+        getattr(container, lvl)(f"**{title_txt}｜{badge_txt}**（{raw_str}）\n\n{tip_txt}")
+
+    if is_mobile:
+        _render_vix_box(st, f"🇹🇼 台股情緒 ({tw_vix_name})", latest["tw_vix_raw"], tw_lvl, tw_badge, tw_tip)
+        _render_vix_box(st, "🇺🇸 美股科技情緒 (^VXN)", latest["us_vix_raw"], us_lvl, us_badge, us_tip)
+    else:
+        v1, v2 = st.columns(2)
+        _render_vix_box(v1, f"🇹🇼 台股情緒 ({tw_vix_name})", latest["tw_vix_raw"], tw_lvl, tw_badge, tw_tip)
+        _render_vix_box(v2, "🇺🇸 美股科技情緒 (^VXN)", latest["us_vix_raw"], us_lvl, us_badge, us_tip)
 
     st.subheader("🩺 財務與槓桿健康燈號")
     mr_disp = "無質押" if cfg["pledge_used"] == 0 else f"{crash40_mr:.0f}%"
@@ -1613,12 +1306,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
     st.title("🤖 AI 財務顧問中樞")
     st.caption("規劃師 × 風控審查員 Critic 雙代理協作，已串聯真實持股、領息日曆與逐筆負債。")
 
-    ai_modes = [
-        "🩺 全方位財務與現金流健檢",
-        "⚖️ 逐筆債務還款順序與置換規劃",
-        "📈 本週投資位階與持股配置建議",
-        "🎯 FIRE 財富自由退場路線模擬"
-    ]
+    ai_modes = ["🩺 全方位財務與現金流健檢", "⚖️ 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬"]
     if is_mobile:
         ai_mode = st.selectbox("選擇 AI 顧問診斷主題", ai_modes)
         custom_q = st.text_input("補充你的個人問題（選填）", placeholder="例如：寬限期快結束了，該先還哪一筆？")
@@ -1632,9 +1320,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
     with st.expander("🔍 查看將送給 AI 的即時量化快照 (JSON)", expanded=False):
         st.json(financial_snapshot)
 
-    run_ai = st.button("🚀 啟動雙代理 AI 深度診斷", type="primary", use_container_width=True)
-
-    if run_ai:
+    if st.button("🚀 啟動雙代理 AI 深度診斷", type="primary", use_container_width=True):
         if not HAS_GENAI:
             st.error("尚未安裝 `google-genai` 套件！請在 `requirements.txt` 加入 `google-genai` 並重新部署。")
         elif not active_api_key:
@@ -1647,9 +1333,8 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 
                 with st.status("雙代理 AI 顧問正在協作分析...", expanded=True) as status:
                     st.write("1️⃣ 財務規劃師 Agent 正在讀取真實持股與逐筆負債快照...")
-                    planner_prompt = f"""
-你是一位頂尖的台灣私人財務規劃師，擅長運用低利槓桿（房貸、股票質押、正二 ETF）與多筆債務最佳化來加速財富自由。
-請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD，含真實持股、質押張數、領息日曆、逐筆房貸／信貸明細與 10 年高峰預警），針對主題「{ai_mode}」給出具體、可執行的規劃建議。{user_extra}
+                    planner_prompt = f"""你是一位頂尖的台灣私人財務規劃師，擅長運用低利槓桿（房貸、股票質押、正二 ETF）與多筆債務最佳化來加速財富自由。
+請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD），針對主題「{ai_mode}」給出具體、可執行的規劃建議。{user_extra}
 
 【不可篡改的財務快照】
 {snapshot_str}
@@ -1657,14 +1342,11 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 【輸出要求】
 - 使用繁體中文，語氣專業、俐落、不說空話。
 - 必須直接引用快照中的真實持股代號、貸款名稱、剩餘本金、利率與寬限期到期月份，不可自行編造數字。
-- 明確列出 3 點具體行動方案（包含逐筆債務優先處理順序、金額或標的調整）。
-"""
-                    resp_planner = client.models.generate_content(model=ai_model_name, contents=planner_prompt)
-                    planner_text = resp_planner.text
+- 明確列出 3 點具體行動方案（包含逐筆債務優先處理順序、金額或標的調整）。"""
+                    planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
 
                     st.write("2️⃣ 風控審查員 Critic Agent 正在以「三重壓力測試 ＋ 10 年月付金高峰」審查草案...")
-                    critic_prompt = f"""
-你是一位極度嚴格的金融風控審查員（Critic Agent），專責挑出過度樂觀的槓桿盲點，守住客戶不破產、不斷頭的底線。
+                    critic_prompt = f"""你是一位極度嚴格的金融風控審查員（Critic Agent），專責挑出過度樂觀的槓桿盲點，守住客戶不破產、不斷頭的底線。
 請拿著以下「真實財務快照」去嚴格審核「財務規劃師的草案」。
 
 【真實財務快照】
@@ -1682,16 +1364,10 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 【輸出格式】
 1. **風控審查判決**：明確標示「🟢 通過」、「🟡 有條件通過」或「🔴 駁回並修正」。
 2. **盲點與風險提示**：指出草案中忽略的寬限期懸崖、現金流、匯率、升息或報酬順序風險（最多 3 點）。
-3. **最終核定行動清單**：綜合規劃師與風控意見，給出使用者「這週就可以直接照做」的最終 3 步行動清單（須明確指出各筆貸款處理順序）。
-"""
-                    resp_critic = client.models.generate_content(model=ai_model_name, contents=critic_prompt)
-                    critic_text = resp_critic.text
+3. **最終核定行動清單**：綜合規劃師與風控意見，給出使用者「這週就可以直接照做」的最終 3 步行動清單（須明確指出各筆貸款處理順序）。"""
+                    critic_text = client.models.generate_content(model=ai_model_name, contents=critic_prompt).text
 
-                    st.session_state["ai_last_result"] = {
-                        "mode": ai_mode,
-                        "planner": planner_text,
-                        "critic": critic_text
-                    }
+                    st.session_state["ai_last_result"] = {"mode": ai_mode, "planner": planner_text, "critic": critic_text}
                     status.update(label="✅ 雙代理 AI 深度診斷完成！", state="complete", expanded=False)
             except Exception as e:
                 st.error(f"呼叫 Gemini API 時發生錯誤：{e}")
@@ -1711,21 +1387,10 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 # ==========================================
 elif nav_page == "🏦 金流、負債與置換":
     st.title("🏦 個人金流、負債與資金活用")
-
-    sub_flow, sub_swap, sub_edit = st.tabs([
-        "💸 金流與10年月付金",
-        "🔄 債務置換試算",
-        "⚙️ 編輯持股與負債 (v3.5.2)"
-    ])
+    sub_flow, sub_swap, sub_edit = st.tabs(["💸 金流與10年月付金", "🔄 債務置換試算", "⚙️ 編輯持股與負債 (v3.5.2)"])
 
     with sub_flow:
-        mode_choice = st.radio(
-            "📊 資產與配息計算來源：",
-            ["真實持股明細（即時股價）", "十年回測期末資產"],
-            index=0 if cfg["use_real_holdings"] else 1,
-            horizontal=True,
-            key="flow_asset_source_radio"
-        )
+        mode_choice = st.radio("📊 資產與配息計算來源：", ["真實持股明細（即時股價）", "十年回測期末資產"], index=0 if cfg["use_real_holdings"] else 1, horizontal=True, key="flow_asset_source_radio")
         want_real = mode_choice.startswith("真實持股")
         if want_real != cfg["use_real_holdings"]:
             st.session_state["cfg"]["use_real_holdings"] = want_real
@@ -1739,7 +1404,6 @@ elif nav_page == "🏦 金流、負債與置換":
             ("整體真實槓桿", f"{real_leverage:.2f}x", f"淨資產 {net_worth_wan:,.0f} 萬", "off"),
             ("被動收入覆蓋率", f"{passive_cov_pct:.1f}%", f"實領 {cfg['rent_monthly'] + div_m:,.2f} 萬/月｜{nhi_note}"),
         ])
-
         st.caption(f"🔎 目前口徑：**{asset_source_label}**（股票ETF市值 {port_val_wan:,.1f} 萬、質押擔保品 {pledge_base_wan:,.1f} 萬、月均實領股息 {div_m:,.2f} 萬）")
 
         labels = ["薪資收入", "房屋租金", "實領 ETF 股息", "每月總收入", "固定生活費", "房貸總月繳", "信貸總月繳", "質押與保單息", "存股餘裕"]
@@ -1787,21 +1451,10 @@ elif nav_page == "🏦 金流、負債與置換":
             fig_div = go.Figure()
             for idx, (sym, m_vals) in enumerate(div_calendar_by_sym.items()):
                 fig_div.add_trace(go.Bar(x=months_x, y=m_vals, name=sym, marker_color=palette[idx % len(palette)]))
-            fig_div.add_trace(go.Scatter(
-                x=months_x, y=monthly_div_totals, mode="text",
-                text=[f"{v:.2f}萬" if v > 0 else "" for v in monthly_div_totals],
-                textposition="top center", showlegend=False, textfont=dict(color="#f8fafc", size=10 if is_mobile else 11)
-            ))
+            fig_div.add_trace(go.Scatter(x=months_x, y=monthly_div_totals, mode="text", text=[f"{v:.2f}萬" if v > 0 else "" for v in monthly_div_totals], textposition="top center", showlegend=False, textfont=dict(color="#f8fafc", size=10 if is_mobile else 11)))
             avg_div_m_real = real_net_div_yr / 12.0
-            fig_div.add_hline(y=avg_div_m_real, line_dash="dash", line_color="#facc15", line_width=1.4,
-                              annotation_text=f"月均 {avg_div_m_real:.2f}萬", annotation_position="top right")
-            fig_div.update_layout(
-                title=f"全年預估實領：{real_net_div_yr:,.2f} 萬（已扣健保 {real_nhi_fee_yr:,.2f} 萬）",
-                barmode="stack", yaxis_title="萬元 TWD", height=360, hovermode="x unified",
-                template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
-                margin=dict(l=50, r=25, t=60, b=35)
-            )
+            fig_div.add_hline(y=avg_div_m_real, line_dash="dash", line_color="#facc15", line_width=1.4, annotation_text=f"月均 {avg_div_m_real:.2f}萬", annotation_position="top right")
+            fig_div.update_layout(title=f"全年預估實領：{real_net_div_yr:,.2f} 萬（已扣健保 {real_nhi_fee_yr:,.2f} 萬）", barmode="stack", yaxis_title="萬元 TWD", height=360, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5), margin=dict(l=50, r=25, t=60, b=35))
             fig_div.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
             show_chart(fig_div, mobile_height=310)
         else:
@@ -1819,19 +1472,12 @@ elif nav_page == "🏦 金流、負債與置換":
         max_debt_cap = max(0.0, total_income_m - cfg["living_expense"])
         fig_tl.add_hline(y=dti40_line, line_dash="dash", line_color="#10b981", line_width=1.4, annotation_text=f"DTI 40% ({dti40_line:.1f}萬)", annotation_position="top right")
         fig_tl.add_hline(y=max_debt_cap, line_dash="dot", line_color="#f43f5e", line_width=1.4, annotation_text=f"可還債上限 ({max_debt_cap:.1f}萬)", annotation_position="bottom right")
-        fig_tl.update_layout(
-            title=f"10年月付金走勢（高峰：{peak_pmt_ym} 達 {peak_pmt_val:,.2f}萬｜DTI {peak_dti_pct:.1f}%）",
-            yaxis_title="月付金 (萬)", height=400, hovermode="x unified",
-            template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
-            margin=dict(l=50, r=25, t=65, b=35)
-        )
+        fig_tl.update_layout(title=f"10年月付金走勢（高峰：{peak_pmt_ym} 達 {peak_pmt_val:,.2f}萬｜DTI {peak_dti_pct:.1f}%）", yaxis_title="月付金 (萬)", height=400, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5), margin=dict(l=50, r=25, t=65, b=35))
         fig_tl.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
         show_chart(fig_tl, mobile_height=330)
 
         if debt_milestones:
-            ms_str = " ｜ ".join([f"**{ym}** {desc}" for ym, desc in debt_milestones])
-            st.caption(f"🔔 未來 10 年關鍵節點：{ms_str}")
+            st.caption(f"🔔 未來 10 年關鍵節點：{' ｜ '.join([f'**{ym}** {desc}' for ym, desc in debt_milestones])}")
 
         st.divider()
         st.subheader(f"🛡️ 三重壓力測試（股災 -40% ＋ 升息 +{rate_hike_pct:.2f}% ＋ 匯損 -{fx_drop_pct:.0f}%）")
@@ -1860,9 +1506,7 @@ elif nav_page == "🏦 金流、負債與置換":
             pl_options = [f"{x['名稱']}（餘額 {x['rem_bal']:,.1f}萬｜利率 {x['年利率(%)']:.2f}%｜剩 {x['rem_months']}期）" for x in active_pls]
             sel_pl_idx = st.selectbox("🎯 選擇要置換的高息信貸：", range(len(active_pls)), format_func=lambda idx: pl_options[idx])
             target_pl = active_pls[sel_pl_idx]
-
-            pl_bal, pl_rate = target_pl["rem_bal"], target_pl["年利率(%)"]
-            pl_months, target_pl_pmt = max(1, target_pl["rem_months"]), target_pl["cur_pmt"]
+            pl_bal, pl_rate, pl_months, target_pl_pmt = target_pl["rem_bal"], target_pl["年利率(%)"], max(1, target_pl["rem_months"]), target_pl["cur_pmt"]
 
             swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (30年期估算)"], horizontal=True)
             is_pledge_swap = swap_tool.startswith("底倉股票質押")
@@ -1971,9 +1615,7 @@ elif nav_page == "🏦 金流、負債與置換":
 
             with st.container(border=True):
                 st.markdown("##### 📈 2. 現有股票／ETF 持股明細表（含質押張數）")
-                h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(
-                    columns=["代號", "持有張數", "質押張數", "槓桿倍數", "配息頻率", "配息月份", "年化配息率(%)", "海外免健保"]
-                )
+                h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(columns=["代號", "持有張數", "質押張數", "槓桿倍數", "配息頻率", "配息月份", "年化配息率(%)", "海外免健保"])
                 edited_h_df = st.data_editor(
                     h_df_in, num_rows="dynamic", use_container_width=True,
                     column_config={
@@ -1992,9 +1634,7 @@ elif nav_page == "🏦 金流、負債與置換":
 
             with st.container(border=True):
                 st.markdown("##### 🏠 3. 房貸明細表（支援多筆）")
-                m_df_in = pd.DataFrame(cfg["mortgages"]) if cfg["mortgages"] else pd.DataFrame(
-                    columns=["名稱", "房屋估值(萬)", "原始貸款(萬)", "起貸日期", "年期(年)", "寬限期(年)", "年利率(%)"]
-                )
+                m_df_in = pd.DataFrame(cfg["mortgages"]) if cfg["mortgages"] else pd.DataFrame(columns=["名稱", "房屋估值(萬)", "原始貸款(萬)", "起貸日期", "年期(年)", "寬限期(年)", "年利率(%)"])
                 if not m_df_in.empty:
                     m_df_in["起貸日期"] = pd.to_datetime(m_df_in["起貸日期"]).dt.date
                 edited_m_df = st.data_editor(
@@ -2014,9 +1654,7 @@ elif nav_page == "🏦 金流、負債與置換":
 
             with st.container(border=True):
                 st.markdown("##### 💳 4. 個人信貸明細表（支援多筆）")
-                p_df_in = pd.DataFrame(cfg["personal_loans"]) if cfg["personal_loans"] else pd.DataFrame(
-                    columns=["名稱", "原始貸款(萬)", "起貸日期", "總期數(月)", "寬限期(月)", "年利率(%)"]
-                )
+                p_df_in = pd.DataFrame(cfg["personal_loans"]) if cfg["personal_loans"] else pd.DataFrame(columns=["名稱", "原始貸款(萬)", "起貸日期", "總期數(月)", "寬限期(月)", "年利率(%)"])
                 if not p_df_in.empty:
                     p_df_in["起貸日期"] = pd.to_datetime(p_df_in["起貸日期"]).dt.date
                 edited_p_df = st.data_editor(
@@ -2035,9 +1673,7 @@ elif nav_page == "🏦 金流、負債與置換":
 
             with st.container(border=True):
                 st.markdown("##### 📄 5. 保單貸款明細表（支援多張保單）")
-                pol_df_in = pd.DataFrame(cfg["policy_loans"]) if cfg["policy_loans"] else pd.DataFrame(
-                    columns=["保單名稱", "可貸總額度(萬)", "目前已借(萬)", "起貸日期", "年利率(%)"]
-                )
+                pol_df_in = pd.DataFrame(cfg["policy_loans"]) if cfg["policy_loans"] else pd.DataFrame(columns=["保單名稱", "可貸總額度(萬)", "目前已借(萬)", "起貸日期", "年利率(%)"])
                 if not pol_df_in.empty:
                     pol_df_in["起貸日期"] = pd.to_datetime(pol_df_in["起貸日期"]).dt.date
                 edited_pol_df = st.data_editor(
@@ -2104,13 +1740,7 @@ elif nav_page == "🏦 金流、負債與置換":
 # ==========================================
 elif nav_page == "📊 策略回測與圖表":
     st.title("📊 十年策略回測與訊號圖表")
-
-    t_perf, t_tw, t_us, t_val = st.tabs([
-        "📈 績效總表與淨值圖",
-        "🇹🇼 0050.TW 訊號圖",
-        "🇺🇸 QQQ 訊號圖",
-        "💰 實際金額與質押"
-    ])
+    t_perf, t_tw, t_us, t_val = st.tabs(["📈 績效總表與淨值圖", "🇹🇼 0050.TW 訊號圖", "🇺🇸 QQQ 訊號圖", "💰 實際金額與質押"])
 
     def resample_by_freq(df_in, freq_label):
         if freq_label == "月底":
@@ -2121,13 +1751,11 @@ elif nav_page == "📊 策略回測與圖表":
 
     linked_data = data
     linked_res_opt = res_opt
-    linked_res_vix = res_vix
-    linked_vix_high_th = default_vix_high_th
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", "優化策略 (含VIX濾網)"]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略"]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
@@ -2136,12 +1764,6 @@ elif nav_page == "📊 策略回測與圖表":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
                 with mc2:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan")
-
-                with st.expander("🌡️ 調整 VIX 恐慌轉折濾網參數", expanded=False):
-                    vix_high_th = st.slider("高恐慌門檻 (VIX_S ≥)", 0.5, 2.5, 1.0, 0.1, key="vix_high_th_slider")
-                    vix_drop_pct = st.slider("自近 5 日高點回落 (%)", 5, 30, 15, 1, key="vix_drop_pct_slider")
-                    vix_consec_days = st.slider("恐慌積分連降天數 (日)", 1, 5, 3, 1, key="vix_consec_days_slider")
-
                 with st.expander("💰 展開：自訂各標的初始資金 (萬元)", expanded=False):
                     ic1, ic2 = st.columns(2)
                     with ic1:
@@ -2152,7 +1774,7 @@ elif nav_page == "📊 策略回測與圖表":
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
             else:
-                fc1, fc2, fc3, fc4 = st.columns([1.0, 1.55, 0.72, 0.72])
+                fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
                 with fc1:
                     time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 with fc2:
@@ -2161,15 +1783,6 @@ elif nav_page == "📊 策略回測與圖表":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan", help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。")
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
-
-                st.markdown("**🌡️ VIX 恐慌轉折濾網參數（高恐慌未轉折時暫緩接刀，確認轉折後解鎖）**")
-                vc1, vc2, vc3 = st.columns(3)
-                with vc1:
-                    vix_high_th = st.slider("高恐慌門檻 (VIX_S ≥)", 0.5, 2.5, 1.0, 0.1, key="vix_high_th_slider")
-                with vc2:
-                    vix_drop_pct = st.slider("轉折條件：自近 5 日高點回落 (%)", 5, 30, 15, 1, key="vix_drop_pct_slider")
-                with vc3:
-                    vix_consec_days = st.slider("轉折條件：恐慌積分連降天數 (日)", 1, 5, 3, 1, key="vix_consec_days_slider")
 
                 st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.5.2）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
@@ -2186,22 +1799,17 @@ elif nav_page == "📊 策略回測與圖表":
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜VIX 濾網：`VIX_S ≥ {vix_high_th:.1f}`、回落 `{vix_drop_pct}%`＋連降 `{vix_consec_days}日`")
+            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）")
 
-            min_dt = data.index[0].date()
-            max_dt = data.index[-1].date()
-
+            min_dt, max_dt = data.index[0].date(), data.index[-1].date()
             if time_preset == "全部 (十年)":
                 sel_start, sel_end = min_dt, max_dt
             elif time_preset == "近 5 年":
-                sel_start = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=5)).date())
-                sel_end = max_dt
+                sel_start, sel_end = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=5)).date()), max_dt
             elif time_preset == "近 3 年":
-                sel_start = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=3)).date())
-                sel_end = max_dt
+                sel_start, sel_end = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=3)).date()), max_dt
             elif time_preset == "近 1 年":
-                sel_start = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=1)).date())
-                sel_end = max_dt
+                sel_start, sel_end = max(min_dt, (pd.to_datetime(max_dt) - pd.DateOffset(years=1)).date()), max_dt
             else:
                 dc1, dc2 = st.columns(2)
                 with dc1:
@@ -2214,72 +1822,47 @@ elif nav_page == "📊 策略回測與圖表":
         elif total_init_wan <= 0 and total_dca_wan <= 0:
             st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
         else:
-            custom_init_alloc = {
-                "tw_1x": init_0050 * 1e4, "us_1x": init_00662 * 1e4,
-                "tw_2x": init_00685L * 1e4, "us_2x": init_00670L * 1e4, "bond": init_00865B * 1e4,
-            }
+            custom_init_alloc = {"tw_1x": init_0050 * 1e4, "us_1x": init_00662 * 1e4, "tw_2x": init_00685L * 1e4, "us_2x": init_00670L * 1e4, "bond": init_00865B * 1e4}
             custom_dca_tw, custom_dca_us = perf_dca_tw_wan * 1e4, perf_dca_us_wan * 1e4
 
-            sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")].copy()
+            sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
             if len(sub_data) < 2:
                 st.warning("所選區間資料筆數不足，請拉長日期範圍。")
                 st.stop()
 
-            # 依滑桿即時重算恐慌轉折訊號
-            sub_data["us_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["us_raw"], vix_daily_cache["us_score"], sub_data.index, vix_drop_pct, vix_consec_days)
-            sub_data["tw_vix_rev"] = calc_vix_reversal_weekly(vix_daily_cache["tw_raw"], vix_daily_cache["tw_score"], sub_data.index, vix_drop_pct, vix_consec_days)
-
             p_res_1x,  p_tc_1x  = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_2x,  p_tc_2x  = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, use_vix_filter=False)
-            p_res_vix, p_tc_vix = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, use_vix_filter=True, vix_high_th=vix_high_th)
+            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
 
-            linked_data = sub_data
-            linked_res_opt = p_res_opt
-            linked_res_vix = p_res_vix
-            linked_vix_high_th = vix_high_th
+            linked_data, linked_res_opt = sub_data, p_res_opt
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":        (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
-                    "00685L + 00670L":   (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
-                    "優化策略":            (p_res_opt, p_tc_opt, "#10b981", "solid"),
-                    "優化策略 (含VIX濾網)": (p_res_vix, p_tc_vix, "#22d3ee", "solid"),
+                    "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
+                    "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
+                    "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
-                summary_rows = [calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]
-                st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]), use_container_width=True, hide_index=True)
 
-                show_alloc = ("優化策略" in selected_strats) or ("優化策略 (含VIX濾網)" in selected_strats)
-                alloc_df = p_res_vix if ("優化策略 (含VIX濾網)" in selected_strats and "優化策略" not in selected_strats) else p_res_opt
-                alloc_title = "優化策略 (含VIX濾網) 動態配置佔比 (%)" if alloc_df is p_res_vix else "優化策略動態配置佔比 (%)"
-
+                show_alloc = "優化策略" in selected_strats
                 if show_alloc:
-                    fig_comb = make_subplots(
-                        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
-                        row_heights=[0.46, 0.22, 0.32],
-                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title)
-                    )
+                    fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)"))
                 else:
-                    fig_comb = make_subplots(
-                        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
-                        row_heights=[0.65, 0.35],
-                        subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)")
-                    )
+                    fig_comb = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)"))
 
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
-                    lw = 2.4 if nm.startswith("優化策略") else 1.6
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=lw)), row=1, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)), row=1, col=1)
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t)), row=2, col=1)
 
                 if show_alloc:
                     for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", "00865B", "#34d399")]:
-                        fig_comb.add_trace(go.Scatter(x=alloc_df.index, y=alloc_df[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
+                        fig_comb.add_trace(go.Scatter(x=p_res_opt.index, y=p_res_opt[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
                 fig_comb.update_layout(height=820 if show_alloc else 580, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=55, r=25, t=45, b=35))
                 fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
@@ -2305,7 +1888,7 @@ elif nav_page == "📊 策略回測與圖表":
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.4 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
+                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
                 fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_cum.update_layout(title=f"累積報酬率趨勢圖（%｜{perf_freq}）", yaxis_title="累積報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2316,7 +1899,7 @@ elif nav_page == "📊 策略回測與圖表":
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
                     ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.4 if nm.startswith("優化策略") else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
+                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
                 fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_ann.update_layout(title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）", yaxis_title="年化報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -2325,25 +1908,15 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_tw:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        c_m1, c_m2 = st.columns([1.2, 1.2])
-        with c_m1:
-            tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
-        with c_m2:
-            tw_src = st.radio("訊號來源：", ["優化策略 (含VIX濾網)", "優化策略"], horizontal=True, key="tw_src")
+        tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        tw_ev_df = linked_res_vix if tw_src == "優化策略 (含VIX濾網)" else linked_res_opt
-        show_chart(plot_signal_chart(linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, vix_high_th=linked_vix_high_th), mobile_height=680)
+        show_chart(plot_signal_chart(linked_data, linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), mobile_height=500)
 
     with t_us:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        c_u1, c_u2 = st.columns([1.2, 1.2])
-        with c_u1:
-            us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
-        with c_u2:
-            us_src = st.radio("訊號來源：", ["優化策略 (含VIX濾網)", "優化策略"], horizontal=True, key="us_src")
+        us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        us_ev_df = linked_res_vix if us_src == "優化策略 (含VIX濾網)" else linked_res_opt
-        show_chart(plot_signal_chart(linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, vix_high_th=linked_vix_high_th), mobile_height=680)
+        show_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), mobile_height=500)
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
