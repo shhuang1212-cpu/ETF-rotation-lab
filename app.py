@@ -138,6 +138,9 @@ dca_boost_disc = 0.10
 
 CONFIG_FILE = "finance_config.json"
 VIXTWN_CSV_FILE = "vixtwn.csv"
+NRS_STATUS_FILE = os.path.join("data", "nrs_status.json")
+NRS_METRICS_FILE = os.path.join("data", "nrs_daily_metrics.csv")
+NRS_EVENTS_FILE = os.path.join("data", "nrs_events.csv")
 
 KNOWN_ETF_ATTRS = {
     "0050":   {"lev": "1x", "foreign": False},
@@ -346,6 +349,35 @@ if "cfg" not in st.session_state:
     st.session_state["last_uploaded_file_id"] = None
     st.session_state["ai_last_result"] = None
 
+def load_nrs_read_only_data():
+    """唯讀載入 data/nrs_status.json、data/nrs_daily_metrics.csv 與 data/nrs_events.csv"""
+    status_data = None
+    status_err = None
+    if os.path.exists(NRS_STATUS_FILE):
+        try:
+            with open(NRS_STATUS_FILE, "r", encoding="utf-8") as f:
+                status_data = json.load(f)
+        except Exception as e:
+            status_err = str(e)
+
+    metrics_df = pd.DataFrame()
+    metrics_err = None
+    if os.path.exists(NRS_METRICS_FILE):
+        try:
+            metrics_df = pd.read_csv(NRS_METRICS_FILE)
+        except Exception as e:
+            metrics_err = str(e)
+
+    events_df = pd.DataFrame()
+    events_err = None
+    if os.path.exists(NRS_EVENTS_FILE):
+        try:
+            events_df = pd.read_csv(NRS_EVENTS_FILE)
+        except Exception as e:
+            events_err = str(e)
+
+    return status_data, status_err, metrics_df, metrics_err, events_df, events_err
+
 def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
     if principal_wan <= 0:
         return 0.0
@@ -526,7 +558,7 @@ TICKERS = {
 # ==========================================
 # 3. 導覽系統
 # ==========================================
-PAGES = ["🏠 今日決策總覽", "🤖 AI 財務顧問中樞", "🏦 金流、負債與置換", "📊 策略回測與圖表"]
+PAGES = ["🏠 今日決策總覽", "📰 NRS 情緒觀測", "🤖 AI 財務顧問中樞", "🏦 金流、負債與置換", "📊 策略回測與圖表"]
 
 if is_mobile:
     with top_c1:
@@ -1299,6 +1331,93 @@ if nav_page == "🏠 今日決策總覽":
         best_r = min(avg_mort_rate, cfg["pledge_rate"])
         best_n = "房貸轉增貸" if avg_mort_rate <= cfg["pledge_rate"] else "底倉股票質押"
         st.success(f"💡 **高息債務優化機會**：信貸加權利率 ({avg_pl_rate:.2f}%) 高於 {best_n} ({best_r:.2f}%)，可至「🏦 金流、負債與置換」試算置換效益。")
+
+# ==========================================
+# 6B. 工作區 1B：📰 NRS 情緒觀測（唯讀讀取 data/ 累積成果）
+# ==========================================
+elif nav_page == "📰 NRS 情緒觀測":
+    st.title("📰 NRS 情緒觀測（唯讀累積看板）")
+    st.caption("獨立 Sub-Agent 每日 05:30 寫入 `data/`；本分頁僅供唯讀檢視，不干擾定案版 `v1` 輪動與風控紀律。")
+
+    nrs_status, nrs_status_err, nrs_metrics_df, nrs_metrics_err, nrs_events_df, nrs_events_err = load_nrs_read_only_data()
+
+    if nrs_status_err:
+        st.error(f"讀取 `data/nrs_status.json` 失敗：{nrs_status_err}")
+    if nrs_metrics_err:
+        st.error(f"讀取 `data/nrs_daily_metrics.csv` 失敗：{nrs_metrics_err}")
+    if nrs_events_err:
+        st.error(f"讀取 `data/nrs_events.csv` 失敗：{nrs_events_err}")
+
+    if nrs_status is None:
+        st.info("尚未找到 `data/nrs_status.json`。請先至 GitHub Actions 執行 **NRS Daily AI Agent Pipeline** 產生 `data/` 資料。")
+    else:
+        formal_ok = bool(nrs_status.get("formal_signal_allowed", False))
+        gate_badge = "🟢 已解鎖正式觀測" if formal_ok else "🔒 暖機觀察期（正式訊號未啟用）"
+        upd_str = str(nrs_status.get("updated_at_utc", "N/A"))[:19].replace("T", " ") + " UTC"
+        st.caption(f"最後更新：{upd_str} ｜ 版本：`{nrs_status.get('version', 'N/A')}` ｜ 品質閘門：{gate_badge}")
+
+        render_metrics([
+            ("累計不重複 AI 事件", f"{int(nrs_status.get('total_unique_events', 0)):,} 筆", "每日去重累積"),
+            ("已完成 5D CAR 紀錄", f"{int(nrs_status.get('completed_5d_car_records', 0)):,} 筆", "需滿5個交易日回填"),
+            ("正式訊號閘門", "已啟用" if formal_ok else "鎖定中 (False)", "建議累積≥60日檢驗", "off"),
+            ("追蹤核心標的", f"{len(nrs_status.get('latest_ticker_metrics', []))} 檔", "0050.TW / QQQ / SOXX", "off"),
+        ])
+
+        latest_list = nrs_status.get("latest_ticker_metrics", [])
+        if latest_list:
+            st.subheader("📡 各標的最新 NRS 與轉折指標快照")
+            snap_rows = []
+            for item in latest_list:
+                snap_rows.append({
+                    "基準日": item.get("as_of_date", ""),
+                    "標的": item.get("ticker", ""),
+                    "利多/利空事件數": f"+{item.get('pos_count', 0)} / -{item.get('neg_count', 0)}",
+                    "NRS+ (利多敏感度)": item.get("nrs_pos") if item.get("nrs_pos") is not None else "暖機中 (NaN)",
+                    "NRS- (利空敏感度)": item.get("nrs_neg") if item.get("nrs_neg") is not None else "暖機中 (NaN)",
+                    "PZ / NZ 強度": f"{item.get('pz') if item.get('pz') is not None else 'NaN'} / {item.get('nz') if item.get('nz') is not None else 'NaN'}",
+                    "Bottom Score": item.get("bottom_score") if item.get("bottom_score") is not None else "暖機中",
+                    "Top Score": item.get("top_score") if item.get("top_score") is not None else "暖機中",
+                    "市場狀態": item.get("regime_state", ""),
+                    "資料品質": item.get("data_quality", ""),
+                })
+            st.dataframe(pd.DataFrame(snap_rows), use_container_width=True, hide_index=True)
+
+        if not nrs_metrics_df.empty:
+            st.divider()
+            st.subheader("📈 每日 NRS 累積指標歷史表 (`nrs_daily_metrics.csv`)")
+            avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist()) if "ticker" in nrs_metrics_df.columns else []
+            if avail_tks:
+                sel_nrs_tk = st.selectbox("篩選追蹤標的：", ["全部"] + avail_tks, key="nrs_obs_ticker_sel")
+                m_show = nrs_metrics_df if sel_nrs_tk == "全部" else nrs_metrics_df[nrs_metrics_df["ticker"] == sel_nrs_tk]
+            else:
+                m_show = nrs_metrics_df
+            st.dataframe(m_show.head(60), use_container_width=True, hide_index=True)
+
+            if "as_of_date" in m_show.columns and "ticker" in m_show.columns:
+                plot_m = m_show.copy()
+                plot_m["as_of_date"] = pd.to_datetime(plot_m["as_of_date"])
+                plot_m = plot_m.sort_values("as_of_date")
+                has_nrs_num = False
+                fig_nrs = go.Figure()
+                for tk_name, grp in plot_m.groupby("ticker"):
+                    s_pos = pd.to_numeric(grp["nrs_pos"], errors="coerce")
+                    s_neg = pd.to_numeric(grp["nrs_neg"], errors="coerce")
+                    if s_pos.notna().any():
+                        has_nrs_num = True
+                        fig_nrs.add_trace(go.Scatter(x=grp["as_of_date"], y=s_pos, mode="lines+markers", name=f"{tk_name} NRS+"))
+                    if s_neg.notna().any():
+                        has_nrs_num = True
+                        fig_nrs.add_trace(go.Scatter(x=grp["as_of_date"], y=s_neg, mode="lines+markers", name=f"{tk_name} NRS-", line=dict(dash="dash")))
+                if has_nrs_num:
+                    fig_nrs.update_layout(title="NRS+ / NRS- 歷史累積走勢", yaxis_title="Z-score", height=360, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+                    show_chart(fig_nrs, mobile_height=300)
+                else:
+                    st.caption("ℹ️ 目前處於暖機累積階段（樣本數不足時維持 NaN，不補 0），累積滿 15 個有效交易日後將自動繪製 Z-score 曲線。")
+
+        if not nrs_events_df.empty:
+            st.divider()
+            st.subheader("🗞️ 已入庫 AI 五層新聞事件明細 (`nrs_events.csv`)")
+            st.dataframe(nrs_events_df.head(50), use_container_width=True, hide_index=True)
 
 # ==========================================
 # 7. 工作區 2：🤖 AI 財務顧問中樞
