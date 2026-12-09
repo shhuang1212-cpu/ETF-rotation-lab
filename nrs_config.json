@@ -1,0 +1,64 @@
+{
+  "system": {
+    "version": "1.0.0-mvp",
+    "timezone": "Asia/Taipei",
+    "formal_signal_allowed": false,
+    "gemini_model": "gemini-2.5-flash",
+    "max_articles_per_run": 80,
+    "dedup_similarity_threshold": 0.78
+  },
+  "targets": {
+    "0050.TW": {
+      "name": "台股大型AI供應鏈 (0050)",
+      "benchmark": "^TWII",
+      "market": "TW"
+    },
+    "QQQ": {
+      "name": "美國科技雲端平台 (QQQ)",
+      "benchmark": "SPY",
+      "market": "US"
+    },
+    "SOXX": {
+      "name": "全球半導體核心 (SOXX)",
+      "benchmark": "QQQ",
+      "market": "US"
+    }
+  },
+  "rss_feeds": [
+    {
+      "name": "GoogleNews_AI_Semiconductors",
+      "url": "https://news.google.com/rss/search?q=(NVIDIA+OR+TSMC+OR+HBM+OR+ASIC+OR+semiconductor+OR+%22AI+server%22)+when:1d&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "name": "GoogleNews_AI_Cloud_Models",
+      "url": "https://news.google.com/rss/search?q=(%22AI+agent%22+OR+OpenAI+OR+Anthropic+OR+hyperscaler+OR+%22data+center%22+power)+when:1d&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "name": "GoogleNews_TW_AI_SupplyChain",
+      "url": "https://news.google.com/rss/search?q=(%E5%8F%B0%E7%A9%8D%E9%9B%BB+OR+%E9%B4%BB%E6%B5%B7+OR+%E5%BB%A3%E9%81%94+OR+%E6%95%A3%E7%86%B1+OR+AI%E4%BC%BA%E6%9C%8D%E5%99%A8+OR+CoWoS)+when:1d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    },
+    {
+      "name": "CNBC_Tech",
+      "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910"
+    },
+    {
+      "name": "TechCrunch_AI",
+      "url": "https://techcrunch.com/category/artificial-intelligence/feed/"
+    }
+  ],
+  "nrs_params": {
+    "windows": {
+      "short": 5,
+      "medium": 20,
+      "long": 60
+    },
+    "weights": {
+      "short": 0.2,
+      "medium": 0.5,
+      "long": 0.3
+    },
+    "zscore_lookback_days": 252,
+    "min_valid_days_for_z": 15,
+    "min_events_per_day_quality": 3
+  }
+}
