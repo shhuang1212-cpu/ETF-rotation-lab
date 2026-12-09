@@ -1,8 +1,3 @@
-
-
-
-「PY」圖示
-app
 import os
 import json
 import datetime
@@ -2181,4 +2176,3 @@ elif nav_page == "📊 策略回測與圖表":
                 mrs, mrm = (col_v / l_safe * 100) if l_safe > 0 else 0, (col_v / l_max * 100) if l_max > 0 else 0
                 s_rows.append({"壓力情境": lbl, "短債匯損": f"-{fxd*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"安全{safe_ltv}%維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
             st.dataframe(pd.DataFrame(s_rows), use_container_width=True, hide_index=True)
-Analyzing financial simulation performance metrics across multi-year testing regimes
