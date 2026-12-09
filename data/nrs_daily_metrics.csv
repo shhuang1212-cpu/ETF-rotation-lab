@@ -1,0 +1,3 @@
+﻿as_of_date,ticker,pos_count,neg_count,pos_weight_sum,neg_weight_sum,r_pos_5d,r_pos_20d,r_pos_60d,r_neg_5d,r_neg_20d,r_neg_60d,nrs_pos,nrs_neg,pz,nz,bottom_score,top_score,regime_state,data_quality,formal_signal_allowed
+2026-12-09,QQQ,5,13,4.021,27.4625,0.0035,0.0035,0.0035,-0.0035,-0.0035,-0.0035,,,,,,,WARMUP_ACCUMULATING,WARMUP_INSUFFICIENT_HISTORY,0
+2026-12-09,SOXX,5,14,4.021,28.5335,0.0165,0.0165,0.0165,-0.0165,-0.0165,-0.0165,,,,,,,WARMUP_ACCUMULATING,WARMUP_INSUFFICIENT_HISTORY,0
