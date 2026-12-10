@@ -383,13 +383,13 @@ def load_nrs_read_only_data():
 
     return status_data, status_err, metrics_df, metrics_err, events_df, events_err
 
-def trigger_github_nrs_workflow(gh_token: str, ref: str = "main"):
+def trigger_github_nrs_workflow(gh_token: str, ref: str = "main", run_mode: str = "daily"):
     """透過 GitHub REST API 觸發 NRS Daily AI Agent Pipeline (workflow_dispatch)"""
     token = (gh_token or "").strip()
     if not token:
-        return False, "尚未設定 GITHUB_TOKEN（請於左側邊欄臨時輸入，或設定於 Streamlit Cloud Secrets）。"
+        return False, "尚未設定 GITHUB_TOKEN（請於左側邊欄「🔑 Gemini AI & GitHub 金鑰」輸入，或設定於 Streamlit Cloud Secrets）。"
     url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/actions/workflows/{NRS_WORKFLOW_FILE}/dispatches"
-    payload = json.dumps({"ref": ref}).encode("utf-8")
+    payload = json.dumps({"ref": ref, "inputs": {"run_mode": run_mode}}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST")
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
@@ -603,6 +603,8 @@ if is_mobile:
 with st.sidebar:
     st.markdown("## 📈 財富自由決策中樞")
     st.caption("動態輪動 × 槓桿風控 × AI 雙代理顧問")
+    if st.button("🔄 一鍵更新全站資料", type="primary", use_container_width=True, key="global_sidebar_sync_all", help="同步清除全站市場/股價/配息快取、重載最新 NRS 資料庫，並自動遠端觸發 GitHub Actions 抓取最新 AI 新聞"):
+        st.session_state["trigger_global_sync"] = True
     if not is_mobile:
         nav_page = st.radio("選擇工作區", PAGES, key="nav_page_state", label_visibility="collapsed")
     else:
@@ -650,6 +652,35 @@ with st.sidebar:
         st.caption("🟡 尚未安裝 `google-genai` 套件")
     else:
         st.caption("⚪ 尚未設定 Gemini API Key")
+
+    if active_gh_token:
+        st.caption("🟢 GitHub 遠端排程連動就緒")
+    else:
+        st.caption("⚪ 未設 GITHUB_TOKEN（全站同步僅重刷市場與本地資料）")
+
+if is_mobile:
+    if st.button("🔄 一鍵更新全站資料（市場報價 + NRS 資料庫）", type="primary", use_container_width=True, key="global_mobile_sync_all"):
+        st.session_state["trigger_global_sync"] = True
+
+if st.session_state.pop("trigger_global_sync", False):
+    st.cache_data.clear()
+    st.session_state["cfg"] = load_finance_config()
+    if active_gh_token:
+        ok_gh, msg_gh = trigger_github_nrs_workflow(active_gh_token, ref="main", run_mode="daily")
+        if ok_gh:
+            st.toast("✅ 全站市場報價已刷新，並已遠端啟動 NRS 每日更新！", icon="🚀")
+            st.session_state["global_sync_banner"] = ("success", "🔄 **全站資料同步已啟動**：已清除全站報價／配息／回測快取並重載最新 `data/` 檔案；同時已遠端觸發 GitHub Actions 抓取最新 AI 新聞（約 60～90 秒完成後再按一次即可載入最新 NRS 紀錄）。")
+        else:
+            st.toast("⚠️ 市場報價已刷新，但 GitHub Actions 觸發失敗", icon="⚠️")
+            st.session_state["global_sync_banner"] = ("warning", f"🔄 **本機與市場快取已全部重刷**（0050/QQQ 技術指標、真實持股即時股價、配息日曆與 `data/` 已重新載入），但遠端觸發 GitHub Actions 失敗：{msg_gh}")
+    else:
+        st.toast("✅ 全站市場報價、持股與本地 NRS 資料已全部重刷！", icon="🔄")
+        st.session_state["global_sync_banner"] = ("info", "🔄 **全站資料已全部重刷**：已清除市場行情、持股即時報價、配息日曆與回測快取，並重新讀取 `data/` 最新 NRS 檔案。（若需同時遠端觸發 GitHub Actions 抓最新 AI 新聞，請於左側邊欄填入 `GITHUB_TOKEN`）")
+    st.rerun()
+
+if st.session_state.get("global_sync_banner"):
+    b_lvl, b_msg = st.session_state.pop("global_sync_banner")
+    getattr(st, b_lvl)(b_msg)
 
 # ==========================================
 # 4. 資料引擎與回測核心 (十年無縫回補 + 分割修復 + VIX 情緒燈號)
@@ -1298,8 +1329,19 @@ financial_snapshot = {
 # ==========================================
 if nav_page == "🏠 今日決策總覽":
     is_me_badge = "📅 本週為月底存股週" if latest["is_month_end"] else "⏳ 非月底存股週"
-    st.title("🏠 今日決策總覽")
-    st.caption(f"資料基準日：{latest_date} ｜ {asset_source_label} ｜ {is_me_badge}")
+    if is_mobile:
+        st.title("🏠 今日決策總覽")
+        st.caption(f"資料基準日：{latest_date} ｜ {asset_source_label} ｜ {is_me_badge}")
+    else:
+        ht1, ht2 = st.columns([2.6, 1.0])
+        with ht1:
+            st.title("🏠 今日決策總覽")
+            st.caption(f"資料基準日：{latest_date} ｜ {asset_source_label} ｜ {is_me_badge}")
+        with ht2:
+            st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+            if st.button("🔄 一鍵更新全站資料", type="primary", use_container_width=True, key="home_top_sync_all", help="同步重抓台美股與持股即時報價、重載 NRS 資料庫並觸發 GitHub Actions"):
+                st.session_state["trigger_global_sync"] = True
+                st.rerun()
 
     with st.container(border=True):
         if is_mobile:
