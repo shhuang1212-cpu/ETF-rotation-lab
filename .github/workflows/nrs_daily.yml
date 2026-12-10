@@ -2,8 +2,18 @@ name: NRS Daily AI Agent Pipeline
 
 on:
   schedule:
+    # 每日 UTC 21:30 執行 = 台北時間 05:30（週一至週五，涵蓋美股收盤後）
     - cron: '30 21 * * 1-5'
   workflow_dispatch:
+    inputs:
+      run_mode:
+        description: '執行模式：daily（每日增量）或 backfill（自 2026-09-01 回補歷史）'
+        required: true
+        default: 'daily'
+        type: choice
+        options:
+          - daily
+          - backfill
 
 permissions:
   contents: write
@@ -26,11 +36,16 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements_nrs.txt
 
-      - name: Run NRS Daily Job
+      - name: Run NRS Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NRS_RUN_MODE: ${{ github.event.inputs.run_mode || 'daily' }}
         run: |
-          python nrs_daily_job.py
+          if [ "$NRS_RUN_MODE" = "backfill" ]; then
+            python nrs_backfill.py
+          else
+            python nrs_daily_job.py
+          fi
 
       - name: Commit and push updated NRS data
         run: |
@@ -40,6 +55,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No new NRS data changes to commit."
           else
-            git commit -m "chore(nrs): daily news reaction sensitivity update [skip ci]"
+            git commit -m "chore(nrs): update NRS data (${{ github.event.inputs.run_mode || 'daily' }}) [skip ci]"
             git push
           fi
