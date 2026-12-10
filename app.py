@@ -1,6 +1,8 @@
 import os
 import json
 import datetime
+import urllib.request
+import urllib.error
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -141,6 +143,9 @@ VIXTWN_CSV_FILE = "vixtwn.csv"
 NRS_STATUS_FILE = os.path.join("data", "nrs_status.json")
 NRS_METRICS_FILE = os.path.join("data", "nrs_daily_metrics.csv")
 NRS_EVENTS_FILE = os.path.join("data", "nrs_events.csv")
+GITHUB_OWNER = "shhuang1212-cpu"
+GITHUB_REPO = "ETF-rotation-lab"
+NRS_WORKFLOW_FILE = "nrs_daily.yml"
 
 KNOWN_ETF_ATTRS = {
     "0050":   {"lev": "1x", "foreign": False},
@@ -378,6 +383,37 @@ def load_nrs_read_only_data():
 
     return status_data, status_err, metrics_df, metrics_err, events_df, events_err
 
+def trigger_github_nrs_workflow(gh_token: str, ref: str = "main"):
+    """透過 GitHub REST API 觸發 NRS Daily AI Agent Pipeline (workflow_dispatch)"""
+    token = (gh_token or "").strip()
+    if not token:
+        return False, "尚未設定 GITHUB_TOKEN（請於左側邊欄臨時輸入，或設定於 Streamlit Cloud Secrets）。"
+    url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/actions/workflows/{NRS_WORKFLOW_FILE}/dispatches"
+    payload = json.dumps({"ref": ref}).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, method="POST")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status in (200, 201, 204):
+                return True, "✅ 已成功送出執行指令！GitHub Actions 約需 60～90 秒抓取新聞並自動存回 data/，請稍候點擊「🔃 重新讀取資料」。"
+            return False, f"GitHub API 回應狀態碼：{resp.status}"
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:200]
+        except Exception:
+            pass
+        if e.code in (401, 403):
+            return False, f"權限不足 ({e.code})：請確認 GITHUB_TOKEN 有效且已勾選 `workflow`（或 Actions Read & write）權限。{err_body}"
+        if e.code == 404:
+            return False, f"找不到工作流程 ({e.code})：請確認倉庫 `{GITHUB_OWNER}/{GITHUB_REPO}` 存在 `.github/workflows/{NRS_WORKFLOW_FILE}` 且 Token 有權存取該倉庫。"
+        return False, f"HTTP 錯誤 ({e.code})：{err_body}"
+    except Exception as e:
+        return False, f"連線失敗：{e}"
+
 def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
     if principal_wan <= 0:
         return 0.0
@@ -595,9 +631,17 @@ with st.sidebar:
     except Exception:
         secret_api_key = ""
 
-    with st.expander("🔑 Gemini AI 金鑰設定", expanded=False):
-        user_api_key = st.text_input("臨時輸入 API Key（若已設 Secrets 可留空）", type="password", placeholder="AIza...")
+    try:
+        secret_gh_token = st.secrets.get("GITHUB_TOKEN", "")
+    except Exception:
+        secret_gh_token = ""
+
+    with st.expander("🔑 Gemini AI & GitHub 金鑰", expanded=False):
+        user_api_key = st.text_input("Gemini API Key（若已設 Secrets 可留空）", type="password", placeholder="AIza...")
         ai_model_name = st.selectbox("AI 模型選擇", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+        user_gh_token = st.text_input("GitHub Token（用於一鍵觸發 NRS 更新）", type="password", placeholder="ghp_... 或 github_pat_...")
+
+    active_gh_token = user_gh_token.strip() if user_gh_token.strip() else secret_gh_token
 
     active_api_key = user_api_key.strip() if user_api_key.strip() else secret_api_key
     if active_api_key and HAS_GENAI:
@@ -1338,6 +1382,36 @@ if nav_page == "🏠 今日決策總覽":
 elif nav_page == "📰 NRS 情緒觀測":
     st.title("📰 NRS 情緒觀測（唯讀累積看板）")
     st.caption("獨立 Sub-Agent 每日 05:30 寫入 `data/`；本分頁僅供唯讀檢視，不干擾定案版 `v1` 輪動與風控紀律。")
+
+    with st.container(border=True):
+        if is_mobile:
+            b1, b2 = st.columns(2)
+            with b1:
+                btn_trigger_nrs = st.button("🚀 立即觸發更新", type="primary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並計算 NRS")
+            with b2:
+                btn_reload_nrs = st.button("🔃 重新讀取資料", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+        else:
+            b1, b2, b3 = st.columns([1.1, 1.1, 2.0])
+            with b1:
+                btn_trigger_nrs = st.button("🚀 立即觸發更新", type="primary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並計算 NRS")
+            with b2:
+                btn_reload_nrs = st.button("🔃 重新讀取資料", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+            with b3:
+                gh_state_txt = "🟢 GITHUB_TOKEN 已就緒" if active_gh_token else "⚪ 未設 GITHUB_TOKEN（僅可重新讀取，無法遠端觸發）"
+                st.caption(f"排程：週一至五 05:30 自動執行 ｜ {gh_state_txt}")
+
+        if btn_trigger_nrs:
+            with st.spinner("正在呼叫 GitHub Actions 啟動 NRS 管線..."):
+                ok, msg = trigger_github_nrs_workflow(active_gh_token, ref="main")
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
+
+        if btn_reload_nrs:
+            st.cache_data.clear()
+            st.toast("✅ 已重新讀取最新 NRS 資料庫！", icon="🔃")
+            st.rerun()
 
     nrs_status, nrs_status_err, nrs_metrics_df, nrs_metrics_err, nrs_events_df, nrs_events_err = load_nrs_read_only_data()
 
