@@ -195,6 +195,10 @@ DEFAULT_FIN_CONFIG = {
         {"代號": "00685L", "持有張數": 10.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": False},
         {"代號": "00670L", "持有張數": 10.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
         {"代號": "00865B", "持有張數": 20.0, "質押張數": 20.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
+    ],
+    "investment_journal": [
+        {"日期": "2026-07-10", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
+        {"日期": "2026-11-10", "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
     ]
 }
 
@@ -330,6 +334,48 @@ def sanitize_config(raw_cfg):
     else:
         clean["holdings"] = DEFAULT_FIN_CONFIG["holdings"]
 
+    if "investment_journal" in raw_cfg and isinstance(raw_cfg["investment_journal"], list):
+        j_list = []
+        for item in raw_cfg["investment_journal"]:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("股票代號") or "").strip().upper()
+            if not sym:
+                continue
+            side = str(item.get("買/賣") or "買").strip()
+            if side not in ("買", "賣"):
+                side = "買"
+            lots = max(0.0, float(item.get("張數", 0.0) or 0.0))
+            px = max(0.0, float(item.get("價格", 0.0) or 0.0))
+            mood = str(item.get("心情指數") or "😐 普通").strip()
+            try:
+                score10 = int(min(10, max(1, round(float(item.get("滿分十分", 5) or 5)))))
+            except Exception:
+                score10 = 5
+            trade_type = str(item.get("交易類型") or "系統訊號").strip()
+            if trade_type not in ("系統訊號", "定期定額", "主觀加碼", "情緒衝動"):
+                trade_type = "系統訊號"
+            fund_src = str(item.get("資金來源") or "自有現金流").strip()
+            if fund_src not in ("自有現金流", "輪動換倉", "股票質押", "信貸或保單"):
+                fund_src = "自有現金流"
+            j_list.append({
+                "日期": _to_date_str(item.get("日期"), datetime.date.today().strftime("%Y-%m-%d")),
+                "買/賣": side,
+                "股票代號": sym,
+                "張數": lots,
+                "價格": px,
+                "交易類型": trade_type,
+                "資金來源": fund_src,
+                "心情指數": mood,
+                "滿分十分": score10,
+                "預期劇本": str(item.get("預期劇本") or "").strip(),
+                "日誌": str(item.get("日誌") or "").strip(),
+                "事後檢討": str(item.get("事後檢討") or "").strip(),
+            })
+        clean["investment_journal"] = j_list
+    else:
+        clean["investment_journal"] = DEFAULT_FIN_CONFIG["investment_journal"]
+
     return clean
 
 def load_finance_config():
@@ -353,6 +399,7 @@ if "cfg" not in st.session_state:
     st.session_state["cfg"] = load_finance_config()
     st.session_state["last_uploaded_file_id"] = None
     st.session_state["ai_last_result"] = None
+    st.session_state["journal_ai_review"] = None
 
 def load_nrs_read_only_data():
     """唯讀載入 data/nrs_status.json、data/nrs_daily_metrics.csv 與 data/nrs_events.csv"""
@@ -413,6 +460,244 @@ def trigger_github_nrs_workflow(gh_token: str, ref: str = "main", run_mode: str 
         return False, f"HTTP 錯誤 ({e.code})：{err_body}"
     except Exception as e:
         return False, f"連線失敗：{e}"
+
+
+@st.cache_data(ttl=1800)
+def build_journal_portfolio_series(journal_tuple):
+    """
+    依個人投資日誌建立每日總資產淨值（含息再投入/累計配息計入淨值）、MDD% 與買賣柱狀資料。
+    回傳: (daily_df, trade_bars_df, stats_dict)
+    """
+    if not journal_tuple:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    records = [dict(r) for r in journal_tuple]
+    j_df = pd.DataFrame(records)
+    j_df["日期"] = pd.to_datetime(j_df["日期"]).dt.normalize()
+    j_df = j_df.sort_values(["日期", "買/賣"]).reset_index(drop=True)
+
+    symbols = sorted({str(s).strip().upper() for s in j_df["股票代號"] if str(s).strip()})
+    if not symbols:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    min_dt = j_df["日期"].min() - pd.Timedelta(days=5)
+    end_dt = pd.Timestamp.today().normalize() + pd.Timedelta(days=1)
+
+    close_map = {}
+    div_map = {}
+    for sym in symbols:
+        candidates = [sym] if ("." in sym or not sym[0].isdigit()) else [f"{sym}.TW", f"{sym}.TWO"]
+        for tk in candidates:
+            try:
+                t_obj = yf.Ticker(tk)
+                hist = t_obj.history(start=min_dt.strftime("%Y-%m-%d"), end=end_dt.strftime("%Y-%m-%d"), auto_adjust=False)
+                if hist.empty:
+                    continue
+                c_s = hist["Close"].dropna()
+                if c_s.empty:
+                    continue
+                if c_s.index.tz is not None:
+                    c_s.index = c_s.index.tz_localize(None)
+                c_s.index = pd.to_datetime(c_s.index).normalize()
+                c_s = fix_split_anomaly(c_s)
+                close_map[sym] = c_s[~c_s.index.duplicated(keep="last")].sort_index()
+
+                d_s = t_obj.dividends
+                if d_s is not None and not d_s.empty:
+                    if d_s.index.tz is not None:
+                        d_s.index = d_s.index.tz_localize(None)
+                    d_s.index = pd.to_datetime(d_s.index).normalize()
+                    d_s = d_s[d_s.index >= min_dt]
+                    div_map[sym] = d_s.groupby(level=0).sum().sort_index()
+                else:
+                    div_map[sym] = pd.Series(dtype=float)
+                break
+            except Exception:
+                continue
+
+    if not close_map:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    all_dates = sorted(set().union(*[s.index for s in close_map.values()], set(j_df["日期"])))
+    all_dates = [d for d in all_dates if d >= j_df["日期"].min()]
+    if not all_dates:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    px_df = pd.DataFrame(index=all_dates)
+    for sym in symbols:
+        if sym in close_map:
+            px_df[sym] = close_map[sym].reindex(all_dates).ffill().bfill()
+        else:
+            sub_px = j_df[j_df["股票代號"] == sym].set_index("日期")["價格"]
+            px_df[sym] = sub_px[~sub_px.index.duplicated(keep="last")].reindex(all_dates).ffill().bfill()
+
+    # 逐日追蹤：持股張數、累計投入本金、累計已實現損益、累計已領股息（含息總淨值）
+    lots_held = {sym: 0.0 for sym in symbols}
+    avg_cost = {sym: 0.0 for sym in symbols}
+    cum_net_invested = 0.0      # 淨投入成本（買進增加、賣出本金回收）
+    cum_dividends_twd = 0.0     # 累計股息（加入總資產淨值）
+    cum_realized_pnl = 0.0      # 已實現資本利得
+
+    trades_by_date = {}
+    for _, r in j_df.iterrows():
+        trades_by_date.setdefault(r["日期"], []).append(r)
+
+    daily_rows = []
+    trade_bar_rows = []
+
+    for dt in all_dates:
+        # 1) 除息日入帳（依除息日前持有張數發放現金股息，直接計入總資產淨值）
+        for sym in symbols:
+            if sym in div_map and dt in div_map[sym].index and lots_held[sym] > 0:
+                div_per_share = float(div_map[sym].loc[dt])
+                if div_per_share > 0:
+                    cum_dividends_twd += lots_held[sym] * 1000.0 * div_per_share
+
+        # 2) 當日買進／賣出交易處理
+        day_trades = trades_by_date.get(dt, [])
+        for tr in day_trades:
+            sym = tr["股票代號"]
+            side = tr["買/賣"]
+            lots = float(tr["張數"])
+            px = float(tr["價格"])
+            amt_twd = lots * 1000.0 * px
+            cur_px = float(px_df.loc[dt, sym]) if sym in px_df.columns and pd.notna(px_df.loc[dt, sym]) else px
+
+            if side == "買":
+                old_lots = lots_held[sym]
+                new_lots = old_lots + lots
+                if new_lots > 0:
+                    avg_cost[sym] = ((old_lots * avg_cost[sym]) + (lots * px)) / new_lots
+                lots_held[sym] = new_lots
+                cum_net_invested += amt_twd
+
+                # 報酬率(%)：該筆買進至今相對於最新市價（或當日收盤）之報酬率
+                latest_sym_px = float(px_df[sym].iloc[-1]) if sym in px_df.columns else cur_px
+                roi_pct = ((latest_sym_px - px) / px * 100.0) if px > 0 else 0.0
+                signed_wan = amt_twd / 1e4  # 往上代表買的金額（萬元）
+            else:
+                sell_lots = min(lots, lots_held[sym]) if lots_held[sym] > 0 else lots
+                cost_basis = avg_cost[sym] if avg_cost[sym] > 0 else px
+                roi_pct = ((px - cost_basis) / cost_basis * 100.0) if cost_basis > 0 else 0.0
+                realized_gain = (px - cost_basis) * sell_lots * 1000.0
+                cum_realized_pnl += realized_gain
+                cum_net_invested = max(0.0, cum_net_invested - cost_basis * sell_lots * 1000.0)
+                lots_held[sym] = max(0.0, lots_held[sym] - sell_lots)
+                if lots_held[sym] == 0:
+                    avg_cost[sym] = 0.0
+                signed_wan = -(amt_twd / 1e4)  # 往下代表賣的金額（萬元）
+
+            def _post_trade_change(days_ahead):
+                if sym not in px_df.columns or px <= 0:
+                    return np.nan
+                target_dt = dt + pd.Timedelta(days=days_ahead)
+                if target_dt > px_df.index[-1]:
+                    return np.nan
+                fut_s = px_df.loc[px_df.index >= target_dt, sym].dropna()
+                if fut_s.empty:
+                    return np.nan
+                return round(((float(fut_s.iloc[0]) - px) / px) * 100.0, 2)
+
+            chg_30d = _post_trade_change(30)
+            chg_90d = _post_trade_change(90)
+
+            trade_bar_rows.append({
+                "日期": dt,
+                "股票代號": sym,
+                "買/賣": side,
+                "張數": lots,
+                "價格": px,
+                "金額(萬)": round(amt_twd / 1e4, 2),
+                "有號金額(萬)": round(signed_wan, 2),
+                "報酬率(%)": round(roi_pct, 2),
+                "後30D變化(%)": chg_30d,
+                "後90D變化(%)": chg_90d,
+                "交易類型": tr.get("交易類型", "系統訊號"),
+                "資金來源": tr.get("資金來源", "自有現金流"),
+                "心情指數": tr["心情指數"],
+                "滿分十分": tr["滿分十分"],
+                "預期劇本": tr.get("預期劇本", ""),
+                "日誌": tr["日誌"],
+                "事後檢討": tr["事後檢討"],
+            })
+
+        # 3) 當日收盤計算含息總資產淨值 = 持股即時市值 + 累計股息 + 累計已實現損益
+        mkt_val_twd = sum(lots_held[sym] * 1000.0 * float(px_df.loc[dt, sym]) for sym in symbols if sym in px_df.columns)
+        total_nav_twd = mkt_val_twd + cum_dividends_twd + cum_realized_pnl
+        daily_rows.append({
+            "Date": dt,
+            "持股市值(萬)": mkt_val_twd / 1e4,
+            "累計配息(萬)": cum_dividends_twd / 1e4,
+            "含息總淨值(萬)": total_nav_twd / 1e4,
+            "淨投入成本(萬)": cum_net_invested / 1e4,
+        })
+
+    daily_df = pd.DataFrame(daily_rows).set_index("Date")
+    cummax_nav = daily_df["含息總淨值(萬)"].cummax()
+    daily_df["MDD(%)"] = np.where(cummax_nav > 0, ((daily_df["含息總淨值(萬)"] - cummax_nav) / cummax_nav) * 100.0, 0.0)
+
+    bars_df = pd.DataFrame(trade_bar_rows)
+    last_row = daily_df.iloc[-1]
+    total_cost_wan = float(last_row["淨投入成本(萬)"])
+    final_nav_wan = float(last_row["含息總淨值(萬)"])
+    total_ret_pct = ((final_nav_wan - total_cost_wan) / total_cost_wan * 100.0) if total_cost_wan > 0 else 0.0
+    stats = {
+        "final_nav_wan": round(final_nav_wan, 2),
+        "mkt_val_wan": round(float(last_row["持股市值(萬)"]), 2),
+        "cum_div_wan": round(float(last_row["累計配息(萬)"]), 2),
+        "net_cost_wan": round(total_cost_wan, 2),
+        "total_ret_pct": round(total_ret_pct, 2),
+        "mdd_pct": round(float(daily_df["MDD(%)"].min()), 2),
+        "trade_count": len(bars_df),
+    }
+    return daily_df, bars_df, stats
+
+
+def enrich_journal_with_market_snapshot(bars_df, market_weekly_df):
+    """依每筆交易日期自動對齊當時台美股 S 值與 VIX 恐慌積分（免手填）"""
+    if bars_df.empty or market_weekly_df is None or market_weekly_df.empty:
+        return bars_df
+    out = bars_df.copy()
+    mkt_idx = market_weekly_df.index.sort_values()
+    tw_s_list, us_s_list, tw_vix_list, us_vix_list = [], [], [], []
+    for dt in pd.to_datetime(out["日期"]):
+        pos = int(mkt_idx.searchsorted(dt, side="right")) - 1
+        if pos < 0:
+            pos = 0
+        m_row = market_weekly_df.iloc[pos]
+        tw_s_list.append(None if pd.isna(m_row.get("tw_S")) else round(float(m_row["tw_S"]), 2))
+        us_s_list.append(None if pd.isna(m_row.get("us_S")) else round(float(m_row["us_S"]), 2))
+        tw_vix_list.append(None if pd.isna(m_row.get("tw_vix_S")) else round(float(m_row["tw_vix_S"]), 2))
+        us_vix_list.append(None if pd.isna(m_row.get("us_vix_S")) else round(float(m_row["us_vix_S"]), 2))
+    out["台股S值"] = tw_s_list
+    out["美股S值"] = us_s_list
+    out["台股VIX積分"] = tw_vix_list
+    out["美股VXN積分"] = us_vix_list
+    return out
+
+def build_journal_attribution_table(bars_df, group_col):
+    """計算指定維度（交易類型 / 心情指數 / 資金來源）之勝率與平均報酬率歸因"""
+    if bars_df.empty or group_col not in bars_df.columns:
+        return pd.DataFrame()
+    rows = []
+    for key, grp in bars_df.groupby(group_col, dropna=False):
+        cnt = len(grp)
+        buy_cnt = int((grp["買/賣"] == "買").sum())
+        sell_cnt = int((grp["買/賣"] == "賣").sum())
+        win_rate = float((grp["報酬率(%)"] > 0).mean() * 100.0) if cnt > 0 else 0.0
+        avg_roi = float(grp["報酬率(%)"].mean()) if cnt > 0 else 0.0
+        tot_amt = float(grp["金額(萬)"].sum())
+        avg_score = float(grp["滿分十分"].mean()) if "滿分十分" in grp.columns and cnt > 0 else 0.0
+        rows.append({
+            group_col: str(key),
+            "總筆數": cnt,
+            "買/賣筆數": f"{buy_cnt} / {sell_cnt}",
+            "總金額(萬)": round(tot_amt, 1),
+            "勝率(%)": round(win_rate, 1),
+            "平均報酬率(%)": round(avg_roi, 2),
+            "平均自評(10分)": round(avg_score, 1),
+        })
+    return pd.DataFrame(rows).sort_values("平均報酬率(%)", ascending=False)
 
 def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
     if principal_wan <= 0:
@@ -594,7 +879,7 @@ TICKERS = {
 # ==========================================
 # 3. 導覽系統
 # ==========================================
-PAGES = ["🏠 今日決策總覽", "📰 NRS 情緒觀測", "🤖 AI 財務顧問中樞", "🏦 金流、負債與置換", "📊 策略回測與圖表"]
+PAGES = ["🏠 今日決策總覽", "📰 NRS 情緒觀測", "🤖 AI 財務顧問中樞", "🏦 金流、負債與置換", "📊 策略回測與圖表", "📓 個人投資日誌"]
 
 if is_mobile:
     with top_c1:
@@ -1970,6 +2255,261 @@ elif nav_page == "🏦 金流、負債與置換":
         if holding_details:
             with st.expander("🔎 展開：現有持股即時市價、質押市值與配息明細表", expanded=False):
                 st.dataframe(pd.DataFrame(holding_details), use_container_width=True, hide_index=True)
+
+# ==========================================
+# 8B. 工作區 3B：📓 個人投資日誌（含息淨值 × MDD × 買賣報酬柱狀圖 × 行為歸因 × AI 覆盤）
+# ==========================================
+elif nav_page == "📓 個人投資日誌":
+    st.title("📓 個人投資日誌")
+    st.caption("結合實際買賣紀錄、含息總資產淨值曲線、回撤幅度（MDD%）、當下市場位階自動快照、情緒／紀律歸因與 AI 行為覆盤。")
+
+    journal_list = cfg.get("investment_journal", [])
+    j_tuple = tuple(tuple(sorted(item.items())) for item in journal_list)
+    j_daily_df, j_bars_raw, j_stats = build_journal_portfolio_series(j_tuple)
+    j_bars_df = enrich_journal_with_market_snapshot(j_bars_raw, data) if not j_bars_raw.empty else pd.DataFrame()
+
+    if j_stats:
+        render_metrics([
+            ("含息總資產淨值", f"{j_stats['final_nav_wan']:,.2f} 萬", f"含累計配息 +{j_stats['cum_div_wan']:,.2f} 萬"),
+            ("累計含息報酬率", f"{j_stats['total_ret_pct']:+.2f}%", f"淨投入成本 {j_stats['net_cost_wan']:,.2f} 萬"),
+            ("最大回撤 MDD (%)", f"{j_stats['mdd_pct']:.2f}%", "含息總淨值基準", "off"),
+            ("日誌交易總筆數", f"{j_stats['trade_count']} 筆", f"目前持股市值 {j_stats['mkt_val_wan']:,.2f} 萬", "off"),
+        ])
+
+    # --- 1. 三層連動視覺圖表：總資產淨值曲線(含配息) + 回撤幅度 MDD(%) + 買進賣出柱狀圖(紅賺綠賠色階) ---
+    if not j_daily_df.empty and not j_bars_df.empty:
+        st.subheader("📊 含息總資產淨值、回撤幅度 (MDD%) 與買賣點位圖")
+        st.caption("柱狀圖說明：**往上代表買進金額（萬）、往下代表賣出金額（萬）**，同日多檔自動堆疊；**色階代表報酬率（%），越紅色賺越多、越綠色賠越多**。")
+
+        fig_j = make_subplots(
+            rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+            row_heights=[0.42, 0.24, 0.34],
+            subplot_titles=(
+                "總資產淨值曲線（萬元 TWD｜含累計配息）",
+                "回撤幅度 MDD (%)",
+                "買進／賣出金額柱狀圖（往上買、往下賣｜色階＝報酬率 %：越紅賺越多、越綠賠越多）"
+            )
+        )
+
+        # Row 1: 含息總資產淨值曲線 + 淨投入成本線
+        fig_j.add_trace(
+            go.Scatter(
+                x=j_daily_df.index, y=j_daily_df["含息總淨值(萬)"],
+                name="含息總資產淨值 (萬)", mode="lines",
+                line=dict(color="#38bdf8", width=2.4),
+                fill="tozeroy", fillcolor="rgba(56, 189, 248, 0.10)",
+                hovertemplate="含息總淨值: %{y:,.2f} 萬<extra></extra>"
+            ),
+            row=1, col=1
+        )
+        fig_j.add_trace(
+            go.Scatter(
+                x=j_daily_df.index, y=j_daily_df["淨投入成本(萬)"],
+                name="淨投入成本 (萬)", mode="lines",
+                line=dict(color="#94a3b8", width=1.4, dash="dash"),
+                hovertemplate="淨投入成本: %{y:,.2f} 萬<extra></extra>"
+            ),
+            row=1, col=1
+        )
+
+        # Row 2: 回撤幅度 MDD (%)
+        fig_j.add_trace(
+            go.Scatter(
+                x=j_daily_df.index, y=j_daily_df["MDD(%)"],
+                name="回撤幅度 MDD (%)", mode="lines",
+                line=dict(color="#f59e0b", width=1.8),
+                fill="tozeroy", fillcolor="rgba(245, 158, 11, 0.14)",
+                hovertemplate="MDD: %{y:.2f}%<extra></extra>"
+            ),
+            row=2, col=1
+        )
+
+        # Row 3: 買進／賣出金額柱狀圖（同日不同檔堆疊，色階越綠賠越多、白色0%、越紅賺越多）
+        max_abs_roi = max(15.0, float(j_bars_df["報酬率(%)"].abs().max()))
+        custom_colorscale = [
+            [0.0, "#059669"],   # 深綠（賠最多）
+            [0.35, "#6ee7b7"],  # 淺綠（小賠）
+            [0.5, "#f8fafc"],   # 白色（0%）
+            [0.65, "#fca5a5"],  # 淺紅（小賺）
+            [1.0, "#dc2626"],   # 深紅（賺最多）
+        ]
+
+        for idx_b, b_row in j_bars_df.iterrows():
+            show_cb = (idx_b == 0)
+            c30_txt = f"{b_row['後30D變化(%)']:+.1f}%" if pd.notna(b_row.get("後30D變化(%)")) else "未滿30日"
+            c90_txt = f"{b_row['後90D變化(%)']:+.1f}%" if pd.notna(b_row.get("後90D變化(%)")) else "未滿90日"
+            tw_s_t = f"{b_row['台股S值']:+.2f}" if pd.notna(b_row.get("台股S值")) else "N/A"
+            us_s_t = f"{b_row['美股S值']:+.2f}" if pd.notna(b_row.get("美股S值")) else "N/A"
+            hover_txt = (
+                f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
+                f"類型：{b_row['交易類型']}｜資金：{b_row['資金來源']}<br>"
+                f"張數：{b_row['張數']:g} 張｜價格：{b_row['價格']:g}｜金額：{b_row['金額(萬)']:,.2f} 萬<br>"
+                f"報酬率：{b_row['報酬率(%)']:+.2f}%（後30D：{c30_txt}｜後90D：{c90_txt}）<br>"
+                f"當下位階：台股S={tw_s_t} / 美股S={us_s_t}<br>"
+                f"心情：{b_row['心情指數']}（{b_row['滿分十分']}/10）<br>"
+                f"預期劇本：{b_row['預期劇本'] or '無'}<br>"
+                f"日誌：{b_row['日誌'] or '無'}"
+            )
+            fig_j.add_trace(
+                go.Bar(
+                    x=[b_row["日期"]],
+                    y=[b_row["有號金額(萬)"]],
+                    name=f"{b_row['股票代號']} ({b_row['買/賣']})",
+                    showlegend=False,
+                    text=[f"{b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%"],
+                    textposition="inside",
+                    textfont=dict(size=10, color="#0f172a"),
+                    marker=dict(
+                        color=[b_row["報酬率(%)"]],
+                        colorscale=custom_colorscale,
+                        cmin=-max_abs_roi,
+                        cmax=max_abs_roi,
+                        line=dict(color="#0f172a", width=1.2),
+                        showscale=show_cb,
+                        colorbar=dict(
+                            title="報酬率(%)",
+                            len=0.30,
+                            y=0.15,
+                            thickness=14,
+                            ticksuffix="%"
+                        ) if show_cb else None,
+                    ),
+                    hovertemplate=hover_txt + "<extra></extra>",
+                ),
+                row=3, col=1
+            )
+
+        fig_j.add_hline(y=0, line_color="#e2e8f0", line_width=1.3, row=3, col=1)
+        fig_j.update_layout(
+            height=820,
+            barmode="relative",
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#111827",
+            hovermode="closest",
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5),
+            margin=dict(l=55, r=65, t=65, b=35),
+        )
+        fig_j.update_yaxes(title_text="淨值 (萬)", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+        fig_j.update_yaxes(title_text="MDD (%)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+        fig_j.update_yaxes(title_text="買(+)/賣(-) 萬", gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
+        show_chart(fig_j, mobile_height=680)
+
+        # --- 2. 行為與紀律歸因分析（自動統計，免手填） ---
+        st.divider()
+        st.subheader("🔍 紀律、情緒與資金來源歸因統計")
+        st.caption("把「照紀律下單」與「情緒主觀操作」、以及「自有現金」與「質押借貸」的績效分開檢視，抓出最賺錢與最傷績效的習慣。")
+        at1, at2, at3, at4 = st.tabs(["🎯 交易類型歸因", "😄 心情指數歸因", "🏦 資金來源歸因", "📡 當下 S 值與後 30D／90D 追蹤"])
+
+        with at1:
+            st.dataframe(build_journal_attribution_table(j_bars_df, "交易類型"), use_container_width=True, hide_index=True)
+        with at2:
+            st.dataframe(build_journal_attribution_table(j_bars_df, "心情指數"), use_container_width=True, hide_index=True)
+        with at3:
+            st.dataframe(build_journal_attribution_table(j_bars_df, "資金來源"), use_container_width=True, hide_index=True)
+        with at4:
+            track_cols = ["日期", "買/賣", "股票代號", "交易類型", "資金來源", "價格", "報酬率(%)", "後30D變化(%)", "後90D變化(%)", "台股S值", "美股S值", "台股VIX積分", "美股VXN積分"]
+            track_disp = j_bars_df[[c for c in track_cols if c in j_bars_df.columns]].copy()
+            track_disp["日期"] = pd.to_datetime(track_disp["日期"]).dt.strftime("%Y-%m-%d")
+            st.dataframe(track_disp.sort_values("日期", ascending=False), use_container_width=True, hide_index=True)
+            st.caption("ℹ️ 系統已自動對齊每筆下單日當時的台美股 S 值與 VIX 恐慌積分；「後30D/90D變化(%)」代表下單後 30 天與 90 天該標的股價漲跌幅（買進正值＝買對、賣出負值＝躲過回檔）。")
+
+        # --- 3. 一鍵 AI 交易行為覆盤（串聯 Gemini） ---
+        st.divider()
+        st.subheader("🤖 AI 交易行為與紀律覆盤")
+        st.caption("將整份日誌（含紀律標籤、資金來源、心情分數、下單當下 S 值／VIX 與後 30D／90D 走勢）送交 Gemini 進行行為金融診斷。")
+
+        if st.button("🧠 啟動 AI 交易行為與紀律覆盤", type="primary", use_container_width=True, key="btn_journal_ai_review"):
+            if not HAS_GENAI:
+                st.error("尚未安裝 `google-genai` 套件！請確認 `requirements.txt` 包含 `google-genai`。")
+            elif not active_api_key:
+                st.warning("請先於左側邊欄「🔑 Gemini AI & GitHub 金鑰」輸入 Gemini API Key，或設定 Streamlit Cloud Secrets。")
+            else:
+                try:
+                    client = genai.Client(api_key=active_api_key)
+                    j_export = j_bars_df.copy()
+                    j_export["日期"] = pd.to_datetime(j_export["日期"]).dt.strftime("%Y-%m-%d")
+                    review_payload = {
+                        "組合統計": j_stats,
+                        "交易類型歸因": build_journal_attribution_table(j_bars_df, "交易類型").to_dict("records"),
+                        "心情指數歸因": build_journal_attribution_table(j_bars_df, "心情指數").to_dict("records"),
+                        "資金來源歸因": build_journal_attribution_table(j_bars_df, "資金來源").to_dict("records"),
+                        "逐筆交易與系統快照": json.loads(j_export.to_json(orient="records", force_ascii=False)),
+                    }
+                    review_prompt = f"""你是一位頂尖的行為金融學家與量化交易覆盤教練。請嚴格根據以下使用者的真實投資日誌與系統自動帶入的市場位階數據（台股0050 S值、美股QQQ S值、VIX恐慌積分、交易後30D/90D股價變化），進行犀利、客觀、不客套的交易行為覆盤。
+
+【投資日誌與歸因數據】
+{json.dumps(review_payload, ensure_ascii=False, indent=2)}
+
+【輸出結構（繁體中文）】
+1. **紀律 vs 情緒診斷**：直接引用實際筆數與報酬率，指出哪些交易類型（如系統訊號 vs 情緒衝動）或心情狀態表現最好、最差。
+2. **市場位階與進出場檢討**：結合下單當下的台美股 S 值、VIX 積分與後 30D／90D 變化，點出使用者是否容易在過熱時追高、或在低檔恐慌猶豫。
+3. **資金來源與槓桿品質檢核**：檢視使用「股票質押／信貸或保單」進場的單，其報酬與進場位階是否具備足夠安全邊際。
+4. **下一階段 3 條個人交易鐵律**：根據上述盲點，給出 3 條具體、可量化的改進規則。"""
+                    with st.spinner("Gemini 正在深度覆盤你的交易行為與情緒盲點..."):
+                        ai_review_txt = client.models.generate_content(model=ai_model_name, contents=review_prompt).text
+                    st.session_state["journal_ai_review"] = ai_review_txt
+                except Exception as e:
+                    st.error(f"呼叫 Gemini API 失敗：{e}")
+
+        if st.session_state.get("journal_ai_review"):
+            with st.container(border=True):
+                st.markdown("#### 📋 AI 交易行為覆盤報告")
+                st.markdown(st.session_state["journal_ai_review"])
+    else:
+        st.info("請於下方「股票投資日誌表」新增至少一筆買進紀錄並儲存，系統將自動繪製含息淨值曲線、MDD% 與買賣柱狀圖。")
+
+    st.divider()
+
+    # --- 4. 股票投資日誌表（支援直接新增、編輯買賣紀錄、紀律標籤、資金來源、心情與事後檢討） ---
+    st.subheader("📝 股票投資日誌表（紀錄買賣、紀律標籤、心情與事後檢討）")
+    st.caption("直接在表格內新增或修改列，填寫完成後點擊下方 **「💾 儲存投資日誌並更新圖表」** 即可持久化保存（下單當下 S 值／VIX 與後 30D／90D 報酬由系統自動帶入，無需手填）。")
+
+    with st.form("investment_journal_form"):
+        j_cols = ["日期", "買/賣", "股票代號", "張數", "價格", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
+        j_in_df = pd.DataFrame(journal_list) if journal_list else pd.DataFrame(columns=j_cols)
+        for col_c in j_cols:
+            if col_c not in j_in_df.columns:
+                j_in_df[col_c] = ""
+        j_in_df = j_in_df[j_cols]
+        if not j_in_df.empty:
+            j_in_df["日期"] = pd.to_datetime(j_in_df["日期"]).dt.date
+
+        edited_j_df = st.data_editor(
+            j_in_df,
+            num_rows="dynamic",
+            use_container_width=True,
+            column_config={
+                "日期": st.column_config.DateColumn("日期", format="YYYY-MM-DD", default=datetime.date.today(), required=True),
+                "買/賣": st.column_config.SelectboxColumn("買/賣", options=["買", "賣"], default="買", required=True),
+                "股票代號": st.column_config.TextColumn("股票代號", default="0050", required=True),
+                "張數": st.column_config.NumberColumn("張數", min_value=0.001, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
+                "價格": st.column_config.NumberColumn("價格", min_value=0.01, max_value=100000.0, step=0.5, format="%.2f", default=50.0),
+                "交易類型": st.column_config.SelectboxColumn("交易類型", options=["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], default="系統訊號"),
+                "資金來源": st.column_config.SelectboxColumn("資金來源", options=["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], default="自有現金流"),
+                "心情指數": st.column_config.SelectboxColumn(
+                    "心情指數",
+                    options=["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"],
+                    default="😄 笑臉"
+                ),
+                "滿分十分": st.column_config.NumberColumn("滿分十分", min_value=1, max_value=10, step=1, format="%d", default=7),
+                "預期劇本": st.column_config.TextColumn("預期劇本（進場理由）", default=""),
+                "日誌": st.column_config.TextColumn("日誌（當下心情想法）", default=""),
+                "事後檢討": st.column_config.TextColumn("事後檢討（覆盤修正）", default=""),
+            },
+            key="editor_investment_journal"
+        )
+
+        save_j_btn = st.form_submit_button("💾 儲存投資日誌並更新圖表", type="primary", use_container_width=True)
+        if save_j_btn:
+            j_records = edited_j_df.dropna(how="all").to_dict("records")
+            updated_cfg = dict(st.session_state["cfg"])
+            updated_cfg["investment_journal"] = j_records
+            st.session_state["cfg"] = sanitize_config(updated_cfg)
+            save_finance_config(st.session_state["cfg"])
+            st.cache_data.clear()
+            st.toast("✅ 個人投資日誌已儲存並重新計算含息淨值與歸因報表！", icon="📓")
+            st.rerun()
 
 # ==========================================
 # 9. 工作區 4：📊 策略回測與訊號圖表
