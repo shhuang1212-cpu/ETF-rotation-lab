@@ -462,6 +462,59 @@ def trigger_github_nrs_workflow(gh_token: str, ref: str = "main", run_mode: str 
         return False, f"連線失敗：{e}"
 
 
+
+@st.cache_data(ttl=1800)
+def fetch_journal_close_prices(sym_date_pairs):
+    """依 (股票代號, YYYY-MM-DD) 批次抓取該日（或最近前一交易日）收盤價"""
+    result = {}
+    if not sym_date_pairs:
+        return result
+
+    by_sym = {}
+    for sym, dt_str in sym_date_pairs:
+        s_clean = str(sym or "").strip().upper()
+        if not s_clean or not dt_str:
+            continue
+        by_sym.setdefault(s_clean, set()).add(str(dt_str))
+
+    for sym, dt_strs in by_sym.items():
+        dts = [pd.to_datetime(d).normalize() for d in dt_strs]
+        min_dt = min(dts) - pd.Timedelta(days=10)
+        max_dt = max(dts) + pd.Timedelta(days=3)
+        candidates = [sym] if ("." in sym or not sym[0].isdigit()) else [f"{sym}.TW", f"{sym}.TWO"]
+        close_s = pd.Series(dtype=float)
+        for tk in candidates:
+            try:
+                hist = yf.Ticker(tk).history(
+                    start=min_dt.strftime("%Y-%m-%d"),
+                    end=max_dt.strftime("%Y-%m-%d"),
+                    auto_adjust=False,
+                )
+                if hist.empty:
+                    continue
+                c = hist["Close"].dropna()
+                if c.empty:
+                    continue
+                if c.index.tz is not None:
+                    c.index = c.index.tz_localize(None)
+                c.index = pd.to_datetime(c.index).normalize()
+                close_s = c[~c.index.duplicated(keep="last")].sort_index()
+                break
+            except Exception:
+                continue
+
+        if close_s.empty:
+            continue
+
+        for dt_str in dt_strs:
+            target_dt = pd.to_datetime(dt_str).normalize()
+            sub = close_s.loc[close_s.index <= target_dt]
+            if not sub.empty:
+                result[(sym, dt_str)] = round(float(sub.iloc[-1]), 2)
+            else:
+                result[(sym, dt_str)] = round(float(close_s.iloc[0]), 2)
+    return result
+
 @st.cache_data(ttl=1800)
 def build_journal_portfolio_series(journal_tuple):
     """
@@ -2463,7 +2516,7 @@ elif nav_page == "📓 個人投資日誌":
 
     # --- 4. 股票投資日誌表（支援直接新增、編輯買賣紀錄、紀律標籤、資金來源、心情與事後檢討） ---
     st.subheader("📝 股票投資日誌表（紀錄買賣、紀律標籤、心情與事後檢討）")
-    st.caption("直接在表格內新增或修改列，填寫完成後點擊下方 **「💾 儲存投資日誌並更新圖表」** 即可持久化保存（下單當下 S 值／VIX 與後 30D／90D 報酬由系統自動帶入，無需手填）。")
+    st.caption("新增紀錄時「價格」**留空或填 `0`**，按儲存即會**自動帶入該日收盤價**（遇假日則自動取前一交易日）；若需全部重抓收盤價可點「🔄 依日期自動帶入收盤價」，事後隨時可手動修改為實際成交價。")
 
     with st.form("investment_journal_form"):
         j_cols = ["日期", "買/賣", "股票代號", "張數", "價格", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
@@ -2484,7 +2537,7 @@ elif nav_page == "📓 個人投資日誌":
                 "買/賣": st.column_config.SelectboxColumn("買/賣", options=["買", "賣"], default="買", required=True),
                 "股票代號": st.column_config.TextColumn("股票代號", default="0050", required=True),
                 "張數": st.column_config.NumberColumn("張數", min_value=0.001, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
-                "價格": st.column_config.NumberColumn("價格", min_value=0.01, max_value=100000.0, step=0.5, format="%.2f", default=50.0),
+                "價格": st.column_config.NumberColumn("價格（留0自動帶入收盤價）", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f", default=0.0, help="填 0 或留空，儲存時會自動抓該日期收盤價；亦可手動輸入實際成交價"),
                 "交易類型": st.column_config.SelectboxColumn("交易類型", options=["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], default="系統訊號"),
                 "資金來源": st.column_config.SelectboxColumn("資金來源", options=["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], default="自有現金流"),
                 "心情指數": st.column_config.SelectboxColumn(
@@ -2500,15 +2553,50 @@ elif nav_page == "📓 個人投資日誌":
             key="editor_investment_journal"
         )
 
-        save_j_btn = st.form_submit_button("💾 儲存投資日誌並更新圖表", type="primary", use_container_width=True)
-        if save_j_btn:
+        if is_mobile:
+            fill_close_btn = st.form_submit_button("🔄 依日期自動帶入當天收盤價（全部列）", use_container_width=True)
+            save_j_btn = st.form_submit_button("💾 儲存投資日誌並更新圖表", type="primary", use_container_width=True)
+        else:
+            jb1, jb2 = st.columns([1.15, 1.85])
+            with jb1:
+                fill_close_btn = st.form_submit_button("🔄 依日期自動帶入當天收盤價（全部列）", use_container_width=True, help="依每列日期與股票代號重抓當日收盤價填入，之後可再手動微調")
+            with jb2:
+                save_j_btn = st.form_submit_button("💾 儲存投資日誌並更新圖表", type="primary", use_container_width=True, help="自動補齊價格為 0 或空白列的當日收盤價，並保留你手動修改的價格")
+
+        if fill_close_btn or save_j_btn:
             j_records = edited_j_df.dropna(how="all").to_dict("records")
+            pairs_needed = []
+            for r in j_records:
+                sym = str(r.get("股票代號") or "").strip().upper()
+                dt_s = _to_date_str(r.get("日期"), datetime.date.today().strftime("%Y-%m-%d"))
+                raw_px = r.get("價格")
+                is_empty_px = (raw_px is None) or (isinstance(raw_px, float) and np.isnan(raw_px)) or (float(raw_px or 0.0) <= 0.0)
+                if sym and (fill_close_btn or is_empty_px):
+                    pairs_needed.append((sym, dt_s))
+
+            filled_cnt = 0
+            if pairs_needed:
+                fetched_closes = fetch_journal_close_prices(tuple(sorted(set(pairs_needed))))
+                for r in j_records:
+                    sym = str(r.get("股票代號") or "").strip().upper()
+                    dt_s = _to_date_str(r.get("日期"), datetime.date.today().strftime("%Y-%m-%d"))
+                    raw_px = r.get("價格")
+                    is_empty_px = (raw_px is None) or (isinstance(raw_px, float) and np.isnan(raw_px)) or (float(raw_px or 0.0) <= 0.0)
+                    if sym and (fill_close_btn or is_empty_px) and (sym, dt_s) in fetched_closes:
+                        r["價格"] = fetched_closes[(sym, dt_s)]
+                        filled_cnt += 1
+
             updated_cfg = dict(st.session_state["cfg"])
             updated_cfg["investment_journal"] = j_records
             st.session_state["cfg"] = sanitize_config(updated_cfg)
             save_finance_config(st.session_state["cfg"])
             st.cache_data.clear()
-            st.toast("✅ 個人投資日誌已儲存並重新計算含息淨值與歸因報表！", icon="📓")
+            if fill_close_btn:
+                st.toast(f"✅ 已自動帶入 {filled_cnt} 筆當日收盤價（若有誤差可直接修改後再按儲存）！", icon="🔄")
+            elif filled_cnt > 0:
+                st.toast(f"✅ 已儲存日誌，並自動帶入 {filled_cnt} 筆空白/0元交易之當日收盤價！", icon="📓")
+            else:
+                st.toast("✅ 個人投資日誌已儲存並重新計算含息淨值與歸因報表！", icon="📓")
             st.rerun()
 
 # ==========================================
