@@ -343,7 +343,7 @@ def sanitize_config(raw_cfg):
             if not sym:
                 continue
             side = str(item.get("買/賣") or "買").strip()
-            if side not in ("買", "賣"):
+            if side not in ("買", "賣", "觀望"):
                 side = "買"
             lots = max(0.0, float(item.get("張數", 0.0) or 0.0))
             px = max(0.0, float(item.get("價格", 0.0) or 0.0))
@@ -635,7 +635,7 @@ def build_journal_portfolio_series(journal_tuple):
                 latest_sym_px = float(px_df[sym].iloc[-1]) if sym in px_df.columns else cur_px
                 roi_pct = ((latest_sym_px - px) / px * 100.0) if px > 0 else 0.0
                 signed_wan = amt_twd / 1e4  # 往上代表買的金額（萬元）
-            else:
+            elif side == "賣":
                 sell_lots = min(lots, lots_held[sym]) if lots_held[sym] > 0 else lots
                 cost_basis = avg_cost[sym] if avg_cost[sym] > 0 else px
                 roi_pct = ((px - cost_basis) / cost_basis * 100.0) if cost_basis > 0 else 0.0
@@ -648,6 +648,13 @@ def build_journal_portfolio_series(journal_tuple):
                 if lots_held[sym] == 0:
                     avg_cost[sym] = 0.0
                 signed_wan = -(amt_twd / 1e4)  # 往下代表賣的金額（萬元）
+            else:
+                # 觀望（忍住未下單）：不影響持倉與淨值，但保留當日價格與後續變化追蹤
+                # 報酬率(%) 以「忍住沒買所避開的跌幅」計：若後續下跌，代表忍住是賺到（正值）
+                latest_sym_px = float(px_df[sym].iloc[-1]) if sym in px_df.columns else cur_px
+                roi_pct = ((px - latest_sym_px) / px * 100.0) if px > 0 else 0.0
+                amt_twd = 0.0
+                signed_wan = 0.0
 
             def _post_trade_change(days_ahead):
                 if sym not in px_df.columns or px <= 0:
@@ -778,6 +785,7 @@ def build_journal_attribution_table(bars_df, group_col):
         cnt = len(grp)
         buy_cnt = int((grp["買/賣"] == "買").sum())
         sell_cnt = int((grp["買/賣"] == "賣").sum())
+        hold_cnt = int((grp["買/賣"] == "觀望").sum())
         win_rate = float((grp["報酬率(%)"] > 0).mean() * 100.0) if cnt > 0 else 0.0
         avg_roi = float(grp["報酬率(%)"].mean()) if cnt > 0 else 0.0
         tot_amt = float(grp["金額(萬)"].sum())
@@ -785,13 +793,13 @@ def build_journal_attribution_table(bars_df, group_col):
         rows.append({
             group_col: str(key),
             "總筆數": cnt,
-            "買/賣筆數": f"{buy_cnt} / {sell_cnt}",
+            "買/賣/觀望": f"{buy_cnt} / {sell_cnt} / {hold_cnt}",
             "總金額(萬)": round(tot_amt, 1),
             "勝率(%)": round(win_rate, 1),
-            "平均報酬率(%)": round(avg_roi, 2),
-            "平均自評(10分)": round(avg_score, 1),
+            "平均報酬/避險(%)": round(avg_roi, 2),
+            "決策清晰度(10分)": round(avg_score, 1),
         })
-    return pd.DataFrame(rows).sort_values("平均報酬率(%)", ascending=False)
+    return pd.DataFrame(rows).sort_values("平均報酬/避險(%)", ascending=False)
 
 def calc_pmt_wan(principal_wan, annual_rate_pct, total_months, grace_period=False):
     if principal_wan <= 0:
@@ -982,7 +990,7 @@ if is_mobile:
 with st.sidebar:
     st.markdown("## 📈 財富自由決策中樞")
     st.caption("動態輪動 × 槓桿風控 × AI 雙代理顧問")
-    if st.button("🔄 一鍵更新全站資料", type="primary", use_container_width=True, key="global_sidebar_sync_all", help="同步清除全站市場/股價/配息快取、重載最新 NRS 資料庫，並自動遠端觸發 GitHub Actions 抓取最新 AI 新聞"):
+    if st.button("🔄 同步全站資料", type="secondary", use_container_width=True, key="global_sidebar_sync_all", help="同步清除全站市場/股價/配息快取、重載最新 NRS 資料庫，並自動遠端觸發 GitHub Actions 抓取最新 AI 新聞"):
         st.session_state["trigger_global_sync"] = True
     if not is_mobile:
         nav_page = st.radio("選擇工作區", PAGES, key="nav_page_state", label_visibility="collapsed")
@@ -1038,7 +1046,7 @@ with st.sidebar:
         st.caption("⚪ 未設 GITHUB_TOKEN（全站同步僅重刷市場與本地資料）")
 
 if is_mobile:
-    if st.button("🔄 一鍵更新全站資料（市場報價 + NRS 資料庫）", type="primary", use_container_width=True, key="global_mobile_sync_all"):
+    if st.button("🔄 同步全站資料（市場報價 + NRS 資料庫）", type="secondary", use_container_width=True, key="global_mobile_sync_all"):
         st.session_state["trigger_global_sync"] = True
 
 if st.session_state.pop("trigger_global_sync", False):
@@ -1591,6 +1599,7 @@ total_debt_pmt_m = mort_pmt_total + pl_pmt_total + other_int_m
 free_cf_m = total_income_m - cfg["living_expense"] - total_debt_pmt_m
 dti_pct = (total_debt_pmt_m / total_income_m * 100.0) if total_income_m > 0 else 0.0
 passive_cov_pct = ((cfg["rent_monthly"] + div_m) / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
+time_freedom_pct = ((cfg["rent_monthly"] + div_m) / cfg["living_expense"] * 100.0) if cfg["living_expense"] > 0 else 100.0
 
 timeline_10y_df, debt_milestones = build_10y_payment_timeline(cfg["mortgages"], cfg["personal_loans"], other_int_m, horizon_months=120)
 peak_pmt_val = float(timeline_10y_df["總月付金"].max())
@@ -1677,7 +1686,7 @@ financial_snapshot = {
         "房貸寬限期後總月繳": round(mort_post_grace_total, 2), "信貸總月繳": round(pl_pmt_total, 2),
         "質押與保單月息": round(other_int_m, 2), "總月繳負債": round(total_debt_pmt_m, 2),
         "每月自由現金流_存股餘裕": round(free_cf_m, 2), "負債收支比DTI(%)": round(dti_pct, 1),
-        "被動收入覆蓋率(%)": round(passive_cov_pct, 1),
+        "被動收入覆蓋負債率(%)": round(passive_cov_pct, 1), "時間自由度_被動收入佔生活費(%)": round(time_freedom_pct, 1),
     },
     "未來10年月付金高峰預警": {
         "高峰發生月份": peak_pmt_ym, "高峰總月付金(萬)": round(peak_pmt_val, 2),
@@ -1718,9 +1727,25 @@ if nav_page == "🏠 今日決策總覽":
             st.caption(f"資料基準日：{latest_date} ｜ {asset_source_label} ｜ {is_me_badge}")
         with ht2:
             st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
-            if st.button("🔄 一鍵更新全站資料", type="primary", use_container_width=True, key="home_top_sync_all", help="同步重抓台美股與持股即時報價、重載 NRS 資料庫並觸發 GitHub Actions"):
+            if st.button("🔄 同步全站資料", type="secondary", use_container_width=True, key="home_top_sync_all", help="同步重抓台美股與持股即時報價、重載 NRS 資料庫並觸發 GitHub Actions"):
                 st.session_state["trigger_global_sync"] = True
                 st.rerun()
+
+    # 納瓦爾極簡靜心橫幅：判斷本週是否真的需要動手
+    need_action_tw = not tw_sig_txt.startswith("⚪")
+    need_action_us = not us_sig_txt.startswith("⚪")
+    need_action_dca = bool(latest["is_month_end"])
+    if not (need_action_tw or need_action_us or need_action_dca):
+        st.success("🧘 **本週無需任何操作** — 台美股皆處於緩衝觀望區且非月底存股週。讓複利與程式碼自己工作，關掉網頁去生活吧。")
+    else:
+        act_items = []
+        if need_action_dca:
+            act_items.append("月底存股紀律")
+        if need_action_tw:
+            act_items.append("台股 0050 輪動訊號")
+        if need_action_us:
+            act_items.append("美股 QQQ 輪動訊號")
+        st.info(f"⚡ **本週建議關注項目**：{' ＋ '.join(act_items)}（其餘時間請保持耐心，不需過度盯盤）。")
 
     with st.container(border=True):
         if is_mobile:
@@ -1783,6 +1808,7 @@ if nav_page == "🏠 今日決策總覽":
     st.subheader("🩺 財務與槓桿健康燈號")
     mr_disp = "無質押" if cfg["pledge_used"] == 0 else f"{crash40_mr:.0f}%"
     render_metrics([
+        ("🧘 時間自由度", f"{time_freedom_pct:.1f}%", f"被動 {cfg['rent_monthly'] + div_m:,.2f} 萬 ÷ 生活費 {cfg['living_expense']:,.1f} 萬"),
         ("每月自由現金流", f"{free_cf_m:,.2f} 萬", "足夠 4~6 萬存股" if free_cf_m >= 6.0 else ("足夠 4 萬存股" if free_cf_m >= 4.0 else "低於 4 萬基準")),
         ("負債收支比 DTI", f"{dti_pct:.1f}%", f"10年高峰 {peak_dti_pct:.1f}% ({peak_pmt_ym})", "off"),
         ("整體真實槓桿", f"{real_leverage:.2f}x", f"股票ETF {port_val_wan:,.0f} 萬", "off"),
@@ -1859,6 +1885,16 @@ elif nav_page == "📰 NRS 情緒觀測":
         ])
 
         latest_list = nrs_status.get("latest_ticker_metrics", [])
+        extreme_alerts = [
+            f"{it.get('ticker')} ({it.get('regime_state')})"
+            for it in latest_list
+            if it.get("regime_state") in ("POTENTIAL_BOTTOM_DIVERGENCE", "POTENTIAL_TOP_DIVERGENCE")
+        ]
+        if extreme_alerts:
+            st.warning(f"🚨 **極端情緒背離過濾器觸發**：{'、'.join(extreme_alerts)}（僅供輔助判讀，不直接改動 v1 紀律）。")
+        else:
+            st.success("🧘 **極端情緒過濾器：無異常訊號** — 每日新聞多屬短線噪音，無需因新聞標題改變長期配置。")
+
         if latest_list:
             st.subheader("📡 各標的最新 NRS 與轉折指標快照")
             snap_rows = []
@@ -1911,8 +1947,9 @@ elif nav_page == "📰 NRS 情緒觀測":
 
         if not nrs_events_df.empty:
             st.divider()
-            st.subheader("🗞️ 已入庫 AI 五層新聞事件明細 (`nrs_events.csv`)")
-            st.dataframe(nrs_events_df.head(50), use_container_width=True, hide_index=True)
+            with st.expander(f"🗞️ 展開原始新聞事件明細（噪音區，預設收合｜共 {len(nrs_events_df)} 筆）", expanded=False):
+                st.caption("🧘 納瓦爾提醒：每日新聞多半只會製造焦慮；除非系統觸發極端情緒背離，否則不建議頻繁閱讀短線新聞。")
+                st.dataframe(nrs_events_df.head(50), use_container_width=True, hide_index=True)
 
 # ==========================================
 # 7. 工作區 2：🤖 AI 財務顧問中樞
@@ -1921,7 +1958,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
     st.title("🤖 AI 財務顧問中樞")
     st.caption("規劃師 × 風控審查員 Critic 雙代理協作，已串聯真實持股、領息日曆與逐筆負債。")
 
-    ai_modes = ["🩺 全方位財務與現金流健檢", "⚖️ 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬"]
+    ai_modes = ["🩺 全方位財務與現金流健檢", "⚖️ 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬", "🧘 納瓦爾長期主義與減法檢核"]
     if is_mobile:
         ai_mode = st.selectbox("選擇 AI 顧問診斷主題", ai_modes)
         custom_q = st.text_input("補充你的個人問題（選填）", placeholder="例如：寬限期快結束了，該先還哪一筆？")
@@ -1947,8 +1984,43 @@ elif nav_page == "🤖 AI 財務顧問中樞":
                 user_extra = f"\n使用者額外提問：{custom_q}" if custom_q.strip() else ""
 
                 with st.status("雙代理 AI 顧問正在協作分析...", expanded=True) as status:
-                    st.write("1️⃣ 財務規劃師 Agent 正在讀取真實持股與逐筆負債快照...")
-                    planner_prompt = f"""你是一位頂尖的台灣私人財務規劃師，擅長運用低利槓桿（房貸、股票質押、正二 ETF）與多筆債務最佳化來加速財富自由。
+                    if ai_mode == "🧘 納瓦爾長期主義與減法檢核":
+                        st.write("1️⃣ 納瓦爾視角顧問 Agent 正在檢視你的時間自由度、睡眠品質與槓桿結構...")
+                        planner_prompt = f"""你深諳矽谷投資家納瓦爾（Naval Ravikant）的財富哲學：追求時間自由與內心平靜、善用程式碼與長期複利、極度重視「避免毀滅（Avoid Ruin）」、做減法而非盲目忙碌。
+請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD），直接回答三個納瓦爾式核心拷問。{user_extra}
+
+【不可篡改的財務快照】
+{snapshot_str}
+
+【必須直接回答的三個核心問題（繁體中文、冷靜俐落、引用真實數字）】
+1. **睡眠品質與壓力源檢核**：在目前的真實持股、質押與逐筆貸款中，哪一塊正在消耗使用者的睡眠品質或隱藏毀滅風險？
+2. **減法與「不作為」的勇氣**：哪些部位、負債或頻繁操作其實可以用「減法」簡化，把時間與注意力還給生活與長期複利？
+3. **五年不看盤壓力測試**：如果接下來 5 年不能打開這個網站、也不能做任何短線調整，這份配置（含寬限期到期後的月付高峰與時間自由度）還能安心抱著嗎？需要做哪 1～3 個結構性簡化？"""
+                        planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
+
+                        st.write("2️⃣ 風控審查員 Critic Agent 正在以「零焦慮反脆弱 ＋ 避免毀滅底線」終審...")
+                        critic_prompt = f"""你是一位結合納瓦爾「避免毀滅」原則的極度嚴格風控審查員（Critic Agent）。
+請拿著「真實財務快照」審核上方納瓦爾視角初稿，確保所有建議都守住現金流與不斷頭底線，且不給出多餘的複雜操作。
+
+【真實財務快照】
+{snapshot_str}
+
+【納瓦爾視角初稿】
+{planner_text}
+
+【強制風控紅線】
+1. 股災 -40% 併發匯損後，質押維持率必須 >= 135%（若無質押則通過）。
+2. 升息後 DTI 與「未來 10 年寬限期結束後之高峰 DTI」必須 <= 45%。
+3. 三重壓力下，現金與短債預備金必須能支撐 >= 6 個月。
+4. 優先保護「時間自由度」與「安穩睡眠」，絕不為了不需要的額外報酬去冒失去已擁有自由的風險。
+
+【輸出格式】
+1. **反脆弱與平靜度判決**：標示「🟢 安心長抱」、「🟡 需做減法微調」或「🔴 過度緊繃，立即降壓」。
+2. **最該砍掉的 2 個焦慮來源**：直指具體貸款名稱、過高槓桿或無效操作。
+3. **納瓦爾極簡 3 步行動（做完就關掉螢幕）**：列出最精簡、具體可執行的 3 步結構調整。"""
+                    else:
+                        st.write("1️⃣ 財務規劃師 Agent 正在讀取真實持股與逐筆負債快照...")
+                        planner_prompt = f"""你是一位頂尖的台灣私人財務規劃師，擅長運用低利槓桿（房貸、股票質押、正二 ETF）與多筆債務最佳化來加速財富自由。
 請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD），針對主題「{ai_mode}」給出具體、可執行的規劃建議。{user_extra}
 
 【不可篡改的財務快照】
@@ -1958,10 +2030,10 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 - 使用繁體中文，語氣專業、俐落、不說空話。
 - 必須直接引用快照中的真實持股代號、貸款名稱、剩餘本金、利率與寬限期到期月份，不可自行編造數字。
 - 明確列出 3 點具體行動方案（包含逐筆債務優先處理順序、金額或標的調整）。"""
-                    planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
+                        planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
 
-                    st.write("2️⃣ 風控審查員 Critic Agent 正在以「三重壓力測試 ＋ 10 年月付金高峰」審查草案...")
-                    critic_prompt = f"""你是一位極度嚴格的金融風控審查員（Critic Agent），專責挑出過度樂觀的槓桿盲點，守住客戶不破產、不斷頭的底線。
+                        st.write("2️⃣ 風控審查員 Critic Agent 正在以「三重壓力測試 ＋ 10 年月付金高峰」審查草案...")
+                        critic_prompt = f"""你是一位極度嚴格的金融風控審查員（Critic Agent），專責挑出過度樂觀的槓桿盲點，守住客戶不破產、不斷頭的底線。
 請拿著以下「真實財務快照」去嚴格審核「財務規劃師的草案」。
 
 【真實財務快照】
@@ -2363,11 +2435,13 @@ elif nav_page == "📓 個人投資日誌":
     j_bars_df = enrich_journal_with_market_snapshot(j_bars_raw, data) if not j_bars_raw.empty else pd.DataFrame()
 
     if j_stats:
+        hold_watch_cnt = int((j_bars_df["買/賣"] == "觀望").sum()) if not j_bars_df.empty else 0
+        trade_exec_cnt = j_stats["trade_count"] - hold_watch_cnt
         render_metrics([
             ("含息總資產淨值", f"{j_stats['final_nav_wan']:,.2f} 萬", f"含累計配息 +{j_stats['cum_div_wan']:,.2f} 萬"),
             ("累計含息報酬率", f"{j_stats['total_ret_pct']:+.2f}%", f"淨投入成本 {j_stats['net_cost_wan']:,.2f} 萬"),
             ("最大回撤 MDD (%)", f"{j_stats['mdd_pct']:.2f}%", "時間加權淨值（排除加碼失真）", "off"),
-            ("日誌交易總筆數", f"{j_stats['trade_count']} 筆", f"目前持股市值 {j_stats['mkt_val_wan']:,.2f} 萬", "off"),
+            ("交易 / 忍住觀望", f"{trade_exec_cnt} 筆 / {hold_watch_cnt} 次", f"目前持股市值 {j_stats['mkt_val_wan']:,.2f} 萬", "off"),
         ])
 
     # ==========================================================
@@ -2449,8 +2523,9 @@ elif nav_page == "📓 個人投資日誌":
         )
 
         # Row 3: 買進／賣出金額柱狀圖（修正稀疏日期柱寬過寬問題，並用柔和灰白代表 0%）
-        if not plot_bars.empty:
-            max_abs_roi = max(15.0, float(plot_bars["報酬率(%)"].abs().max()))
+        trade_only_bars = plot_bars[plot_bars["買/賣"].isin(["買", "賣"])]
+        if not trade_only_bars.empty:
+            max_abs_roi = max(15.0, float(trade_only_bars["報酬率(%)"].abs().max()))
             span_days = max(7, int((plot_daily.index.max() - plot_daily.index.min()).days))
             # 動態計算合理柱寬（毫秒）：介於 1.2 天 ~ 4.5 天之間，避免交易少時柱子過粗
             bar_width_ms = int(min(4.5, max(1.2, span_days * 0.045)) * 24 * 3600 * 1000)
@@ -2463,7 +2538,7 @@ elif nav_page == "📓 個人投資日誌":
                 [1.0, "#dc2626"],   # 深紅（賺最多）
             ]
 
-            for idx_b, (_, b_row) in enumerate(plot_bars.iterrows()):
+            for idx_b, (_, b_row) in enumerate(trade_only_bars.iterrows()):
                 show_cb = (idx_b == 0)
                 c30_txt = f"{b_row['後30D變化(%)']:+.1f}%" if pd.notna(b_row.get("後30D變化(%)")) else "未滿30日"
                 c90_txt = f"{b_row['後90D變化(%)']:+.1f}%" if pd.notna(b_row.get("後90D變化(%)")) else "未滿90日"
@@ -2549,27 +2624,27 @@ elif nav_page == "📓 個人投資日誌":
         with st.form("quick_add_journal_form", clear_on_submit=True):
             if is_mobile:
                 q_date = st.date_input("交易日期", value=datetime.date.today(), key="qa_date")
-                q_side = st.selectbox("買 / 賣", ["買", "賣"], key="qa_side")
+                q_side = st.selectbox("動作（買 / 賣 / 觀望）", ["買", "賣", "觀望"], key="qa_side", help="選「觀望」可紀錄忍住未下單的決定，系統仍會自動追蹤後 30D／90D 驗證是否避開回檔")
                 q_sym = st.text_input("股票代號", value="0050", key="qa_sym")
-                q_lots = st.number_input("張數", min_value=0.001, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
+                q_lots = st.number_input("張數（觀望可填 0）", min_value=0.0, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
                 q_px = st.number_input("成交價（留 0 自動抓該日收盤價）", min_value=0.0, max_value=100000.0, value=0.0, step=0.1, key="qa_px")
                 q_type = st.selectbox("交易類型", ["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], key="qa_type")
                 q_fund = st.selectbox("資金來源", ["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], key="qa_fund")
                 q_mood = st.selectbox("心情指數", ["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"], key="qa_mood")
-                q_score = st.slider("滿分十分（下單自評）", 1, 10, 7, key="qa_score")
+                q_score = st.slider("決策清晰度（1~10：下單時內心是否平靜且符合原則？）", 1, 10, 7, key="qa_score")
             else:
                 qr1c1, qr1c2, qr1c3, qr1c4, qr1c5 = st.columns([1.1, 0.7, 0.9, 0.8, 1.2])
                 q_date = qr1c1.date_input("交易日期", value=datetime.date.today(), key="qa_date")
-                q_side = qr1c2.selectbox("買 / 賣", ["買", "賣"], key="qa_side")
+                q_side = qr1c2.selectbox("動作", ["買", "賣", "觀望"], key="qa_side", help="選「觀望」可紀錄忍住未下單的決定，不影響持倉但仍追蹤後 30D／90D")
                 q_sym = qr1c3.text_input("股票代號", value="0050", key="qa_sym")
-                q_lots = qr1c4.number_input("張數", min_value=0.001, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
+                q_lots = qr1c4.number_input("張數(觀望填0)", min_value=0.0, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
                 q_px = qr1c5.number_input("價格（0＝自動抓收盤）", min_value=0.0, max_value=100000.0, value=0.0, step=0.1, key="qa_px")
 
                 qr2c1, qr2c2, qr2c3, qr2c4 = st.columns([1.0, 1.0, 1.0, 1.2])
                 q_type = qr2c1.selectbox("交易類型", ["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], key="qa_type")
                 q_fund = qr2c2.selectbox("資金來源", ["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], key="qa_fund")
                 q_mood = qr2c3.selectbox("心情指數", ["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"], key="qa_mood")
-                q_score = qr2c4.slider("滿分十分（下單自評）", 1, 10, 7, key="qa_score")
+                q_score = qr2c4.slider("決策清晰度(1~10)", 1, 10, 7, key="qa_score", help="不以事後漲跌論成敗，評估當下內心是否平靜且符合原則")
 
             q_plan = st.text_input("預期劇本（進場理由／出場條件）", placeholder="例如：跌破 20W MA 照系統訊號分批轉正二", key="qa_plan")
             q_note = st.text_input("日誌（當下心情想法）", placeholder="例如：盤中大跌有點怕，但照紀律執行", key="qa_note")
@@ -2617,9 +2692,9 @@ elif nav_page == "📓 個人投資日誌":
             use_container_width=True,
             column_config={
                 "日期": st.column_config.DateColumn("日期", format="YYYY-MM-DD", default=datetime.date.today(), required=True),
-                "買/賣": st.column_config.SelectboxColumn("買/賣", options=["買", "賣"], default="買", required=True),
+                "買/賣": st.column_config.SelectboxColumn("動作", options=["買", "賣", "觀望"], default="買", required=True, help="選「觀望」代表忍住沒下單，不影響淨值但仍追蹤 30D／90D 走勢"),
                 "股票代號": st.column_config.TextColumn("股票代號", default="0050", required=True),
-                "張數": st.column_config.NumberColumn("張數", min_value=0.001, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
+                "張數": st.column_config.NumberColumn("張數", min_value=0.0, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
                 "價格": st.column_config.NumberColumn("價格（留0自動帶入收盤價）", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f", default=0.0, help="填 0 或留空，儲存時會自動抓該日期收盤價；亦可手動輸入實際成交價"),
                 "交易類型": st.column_config.SelectboxColumn("交易類型", options=["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], default="系統訊號"),
                 "資金來源": st.column_config.SelectboxColumn("資金來源", options=["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], default="自有現金流"),
@@ -2628,7 +2703,7 @@ elif nav_page == "📓 個人投資日誌":
                     options=["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"],
                     default="😄 笑臉"
                 ),
-                "滿分十分": st.column_config.NumberColumn("滿分十分", min_value=1, max_value=10, step=1, format="%d", default=7),
+                "滿分十分": st.column_config.NumberColumn("決策清晰度(10)", min_value=1, max_value=10, step=1, format="%d", default=7, help="評估當下內心是否平靜、決策是否清晰且符合原則"),
                 "預期劇本": st.column_config.TextColumn("預期劇本（進場理由）", default=""),
                 "日誌": st.column_config.TextColumn("日誌（當下心情想法）", default=""),
                 "事後檢討": st.column_config.TextColumn("事後檢討（覆盤修正）", default=""),
