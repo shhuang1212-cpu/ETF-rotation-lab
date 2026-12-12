@@ -1999,7 +1999,7 @@ if nav_page == "🏠 今日決策總覽":
 # ==========================================
 elif nav_page == "📰 NRS 情緒觀測":
     st.title("📰 NRS 情緒觀測（唯讀累積看板）")
-    st.caption("獨立 Sub-Agent 每日 05:30 寫入 `data/`；本分頁僅供唯讀檢視，不干擾定案版 `v1` 輪動與風控紀律。")
+    st.caption("獨立 Sub-Agent 週二至週六 06:00 寫入 `data/`（涵蓋美股週一至週五收盤）；本分頁僅供唯讀檢視，不干擾定案版 `v1` 輪動與風控紀律。")
 
     # 未設定 GITHUB_TOKEN 時隱藏顯眼紅色按鈕，降低視覺雜訊與焦慮感
     with st.container(border=True):
@@ -2018,17 +2018,17 @@ elif nav_page == "📰 NRS 情緒觀測":
                 with b2:
                     btn_reload_nrs = st.button("🔃 重新讀取資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
                 with b3:
-                    st.caption("排程：週一至五 05:30 自動執行 ｜ 🟢 GITHUB_TOKEN 已就緒")
+                    st.caption("排程：週二至六 06:00 自動執行（含週五美股收盤） ｜ 🟢 GITHUB_TOKEN 已就緒")
         else:
             if is_mobile:
                 btn_reload_nrs = st.button("🔃 重新讀取最新 NRS 資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
-                st.caption("排程：週一至五 05:30 自動執行（若需網頁遠端觸發，請於左側邊欄設定 GITHUB_TOKEN）")
+                st.caption("排程：週二至六 06:00 自動執行（含週五美股收盤）（若需網頁遠端觸發，請於左側邊欄設定 GITHUB_TOKEN）")
             else:
                 b1, b2 = st.columns([1.1, 3.1])
                 with b1:
                     btn_reload_nrs = st.button("🔃 重新讀取資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
                 with b2:
-                    st.caption("排程：週一至五 05:30 自動執行 ｜ ⚪ 靜默唯讀模式（如需網頁遠端觸發，可於左側邊欄設定 GITHUB_TOKEN）")
+                    st.caption("排程：週二至六 06:00 自動執行（含週五美股收盤） ｜ ⚪ 靜默唯讀模式（如需網頁遠端觸發，可於左側邊欄設定 GITHUB_TOKEN）")
 
         if btn_trigger_nrs:
             with st.spinner("正在呼叫 GitHub Actions 啟動 NRS 管線..."):
@@ -2058,11 +2058,25 @@ elif nav_page == "📰 NRS 情緒觀測":
         REGIME_ZH = {
             "WARMUP_ACCUMULATING": "⏳ 暖機累積中",
             "LOW_CONFIDENCE": "⚪ 樣本偏少",
+            "MIXED_NEWS": "⚖️ 多空混雜（不計入反應）",
             "POTENTIAL_BOTTOM_DIVERGENCE": "🔵 潛在底部背離（利空鈍化）",
             "POTENTIAL_TOP_DIVERGENCE": "🔴 潛在頭部背離（利多鈍化）",
+            "BOTH_SENSITIVE": "⚡ 雙向高度敏感",
             "BULL_NEWS_SENSITIVE": "📈 利多高度敏感",
             "BEAR_NEWS_SENSITIVE": "📉 利空高度敏感",
             "NORMAL_REACTION": "🟢 常態反應",
+            "NO_SIGNAL": "⚪ 未形成訊號",
+        }
+        DOM_SIDE_ZH = {
+            "POS": "利多主導",
+            "NEG": "利空主導",
+            "MIXED": "多空混雜",
+            "NONE": "無事件",
+        }
+        PRICE_CONFIRM_ZH = {
+            "BOTTOM_CONFIRMED": "✅ 止跌確認（候選後2日不破低且收高）",
+            "TOP_CONFIRMED": "⚠️ 轉弱確認（候選後2日不過高且收低）",
+            "NONE": "—",
         }
         QUALITY_ZH = {
             "WARMUP_INSUFFICIENT_HISTORY": "暖機累積期",
@@ -2127,6 +2141,9 @@ elif nav_page == "📰 NRS 情緒觀測":
                 nz_v = item.get("nz")
                 bot_s = item.get("bottom_score")
                 top_s = item.get("top_score")
+                dom_d = item.get("dominance_d")
+                dom_side = str(item.get("dominant_side") or "NONE")
+                px_conf = str(item.get("price_confirm") or "NONE")
 
                 is_uncal = bool(
                     (pz_v is not None and abs(float(pz_v)) > 3.6)
@@ -2135,6 +2152,7 @@ elif nav_page == "📰 NRS 情緒觀測":
 
                 act_d = active_days_by_tk.get(tk, 0)
                 prog_ratio = min(1.0, max(0.0, act_d / 15.0))
+                dom_str = "無事件" if dom_d is None else f"{float(dom_d):+.2f}（{DOM_SIDE_ZH.get(dom_side, dom_side)}）"
 
                 with container.container(border=True):
                     st.markdown(f"**{TARGET_ZH.get(tk, tk)}**")
@@ -2142,14 +2160,15 @@ elif nav_page == "📰 NRS 情緒觀測":
                     st.progress(prog_ratio, text=f"暖機有效日：{act_d} / 15 日（正式檢驗建議 60 日）")
                     c_a, c_b = st.columns(2)
                     c_a.markdown(f"• 單日事件：`+{pos_c} / -{neg_c}`")
-                    c_b.markdown(f"• NRS+ / NRS-：`{'暖機' if nrs_p is None else f'{float(nrs_p):+.2f}'} / {'暖機' if nrs_n is None else f'{float(nrs_n):+.2f}'}`")
+                    c_b.markdown(f"• 方向主導 D：`{dom_str}`")
                     c_c, c_d = st.columns(2)
+                    c_c.markdown(f"• NRS+ / NRS-：`{'暖機' if nrs_p is None else f'{float(nrs_p):+.2f}'} / {'暖機' if nrs_n is None else f'{float(nrs_n):+.2f}'}`")
                     pz_str = "暖機" if pz_v is None else f"{float(pz_v):+.2f}σ"
                     nz_str = "暖機" if nz_v is None else f"{float(nz_v):+.2f}σ"
-                    c_c.markdown(f"• PZ / NZ 強度：`{pz_str} / {nz_str}`")
+                    c_d.markdown(f"• PZ / NZ 強度：`{pz_str} / {nz_str}`")
                     b_str = "暖機" if bot_s is None else f"{float(bot_s):.0f}"
                     t_str = "暖機" if top_s is None else f"{float(top_s):.0f}"
-                    c_d.markdown(f"• 轉折分 底/頂：`{b_str} / {t_str}`")
+                    st.caption(f"純價位結構（底/頂）：`{b_str} / {t_str}` ｜ 2日確認：`{PRICE_CONFIRM_ZH.get(px_conf, px_conf)}`")
                 return is_uncal
 
             if is_mobile:
@@ -2275,6 +2294,10 @@ elif nav_page == "📰 NRS 情緒觀測":
                     m_show["regime_state"] = m_show["regime_state"].map(lambda x: REGIME_ZH.get(str(x), str(x)))
                 if "data_quality" in m_show.columns:
                     m_show["data_quality"] = m_show["data_quality"].map(lambda x: QUALITY_ZH.get(str(x), str(x)))
+                if "dominant_side" in m_show.columns:
+                    m_show["dominant_side"] = m_show["dominant_side"].map(lambda x: DOM_SIDE_ZH.get(str(x), str(x)))
+                if "price_confirm" in m_show.columns:
+                    m_show["price_confirm"] = m_show["price_confirm"].map(lambda x: PRICE_CONFIRM_ZH.get(str(x), str(x)))
                 zh_col_map = {
                     "as_of_date": "基準日",
                     "ticker": "標的",
@@ -2282,12 +2305,15 @@ elif nav_page == "📰 NRS 情緒觀測":
                     "neg_count": "利空數",
                     "pos_weight_sum": "利多權重",
                     "neg_weight_sum": "利空權重",
+                    "dominance_d": "方向主導D",
+                    "dominant_side": "主導方向",
                     "nrs_pos": "NRS+ (利多敏感)",
                     "nrs_neg": "NRS- (利空敏感)",
                     "pz": "PZ 利多強度",
                     "nz": "NZ 利空強度",
-                    "bottom_score": "底部轉折分",
-                    "top_score": "頭部轉折分",
+                    "bottom_score": "純價位結構(底)",
+                    "top_score": "純價位結構(頂)",
+                    "price_confirm": "2日價格確認",
                     "regime_state": "市場狀態",
                     "data_quality": "資料品質",
                 }
