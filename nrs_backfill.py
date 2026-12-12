@@ -1,5 +1,4 @@
 import os
-import re
 import json
 import time
 import hashlib
@@ -27,7 +26,7 @@ logger = logging.getLogger("NRS_Backfill")
 def _http_get_json(url: str, timeout: int = 20) -> Dict[str, Any]:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Backfill-Bot/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Backfill-Bot/1.3)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="ignore"))
@@ -36,14 +35,14 @@ def _http_get_json(url: str, timeout: int = 20) -> Dict[str, Any]:
 def _http_get_text(url: str, timeout: int = 20) -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Backfill-Bot/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Backfill-Bot/1.3)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
 
 
-def fetch_gdelt_window(query: str, start_dt: datetime, end_dt: datetime, max_records: int = 40) -> List[Dict[str, Any]]:
-    """透過 GDELT 2.0 Doc API 抓取指定歷史日期區間的英文 AI/半導體新聞"""
+def fetch_gdelt_window(query: str, start_dt: datetime, end_dt: datetime, max_records: int = 20) -> List[Dict[str, Any]]:
+    """透過 GDELT 2.0 Doc API 補充指定歷史日期區間的英文 AI/半導體新聞"""
     s_param = start_dt.strftime("%Y%m%d%H%M%S")
     e_param = end_dt.strftime("%Y%m%d%H%M%S")
     params = urllib.parse.urlencode({
@@ -58,7 +57,7 @@ def fetch_gdelt_window(query: str, start_dt: datetime, end_dt: datetime, max_rec
     url = f"https://api.gdeltproject.org/api/v2/doc/doc?{params}"
     items = []
     try:
-        data = _http_get_json(url)
+        data = _http_get_json(url, timeout=15)
         for art in data.get("articles", []) or []:
             title = base_job.clean_html(art.get("title", ""))
             link = (art.get("url") or "").strip()
@@ -82,18 +81,27 @@ def fetch_gdelt_window(query: str, start_dt: datetime, end_dt: datetime, max_rec
                 "published_utc": pub_dt.isoformat(),
             })
     except Exception as e:
-        logger.warning(f"GDELT 區間抓取失敗 [{start_dt.date()}~{end_dt.date()}]: {e}")
+        logger.warning(f"GDELT 區間抓取略過 [{start_dt.date()}~{end_dt.date()}]: {e}")
     return items
 
 
-def fetch_gnews_range_window(query_plain: str, start_dt: datetime, end_dt: datetime, hl="zh-TW", gl="TW", ceid="TW:zh-Hant") -> List[Dict[str, Any]]:
-    """透過 Google News RSS after:/before: 語法抓取指定日期區間的中文 AI 供應鏈新聞"""
+def fetch_gnews_range_window(
+    query_plain: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    feed_label: str,
+    hl: str = "zh-TW",
+    gl: str = "TW",
+    ceid: str = "TW:zh-Hant",
+    max_items: int = 12,
+) -> List[Dict[str, Any]]:
+    """透過 Google News RSS after:/before: 語法抓取指定日期區間的歷史新聞（支援美股英文與台股中文）"""
     q_expr = f"{query_plain} after:{start_dt.strftime('%Y-%m-%d')} before:{end_dt.strftime('%Y-%m-%d')}"
     params = urllib.parse.urlencode({"q": q_expr, "hl": hl, "gl": gl, "ceid": ceid})
     url = f"https://news.google.com/rss/search?{params}"
     items = []
     try:
-        xml_txt = _http_get_text(url)
+        xml_txt = _http_get_text(url, timeout=20)
         root = ET.fromstring(xml_txt)
         for ch in root.findall("./channel"):
             for it in ch.findall("./item"):
@@ -111,19 +119,29 @@ def fetch_gnews_range_window(query_plain: str, start_dt: datetime, end_dt: datet
                         pub_dt = pub_dt.astimezone(timezone.utc)
                 except Exception:
                     pub_dt = start_dt + timedelta(days=2)
+                # 僅保留落在該時間窗內的新聞，確保時間軸均勻分布
+                if pub_dt < (start_dt - timedelta(days=1)) or pub_dt > (end_dt + timedelta(days=1)):
+                    continue
                 items.append({
-                    "feed_name": "GoogleNews_TW_Backfill",
+                    "feed_name": feed_label,
                     "title": title,
                     "summary": desc,
                     "url": link,
                     "published_utc": pub_dt.isoformat(),
                 })
+                if len(items) >= max_items:
+                    break
     except Exception as e:
-        logger.warning(f"Google News 區間抓取失敗 [{start_dt.date()}~{end_dt.date()}]: {e}")
+        logger.warning(f"Google News [{feed_label}] 區間抓取失敗 [{start_dt.date()}~{end_dt.date()}]: {e}")
     return items
 
 
 def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> List[Dict[str, Any]]:
+    """
+    分週均勻回補歷史新聞（v1.3.1）：
+    - 每個 7 天視窗同步抓取：美股半導體 (Google News US)、美股雲端AI (Google News US)、台股供應鏈 (Google News TW)、GDELT 備援
+    - 每週固定配額抽樣（最多 24 篇／週，總上限 360 篇），確保 9 月～12 月每週都有均勻樣本，避免只集中在最近幾天
+    """
     cur = conn.execute("SELECT title, url FROM events")
     rows = cur.fetchall()
     existing_urls = {r[1] for r in rows if r[1]}
@@ -133,7 +151,6 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
     start_dt = datetime.strptime(start_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     now_dt = datetime.now(timezone.utc)
 
-    # 以 7 天為一個時間窗，從 start_date 推進到今天
     windows = []
     cur_s = start_dt
     while cur_s < now_dt:
@@ -141,42 +158,68 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
         windows.append((cur_s, cur_e))
         cur_s = cur_e
 
-    raw_candidates = []
-    gdelt_q = '(NVIDIA OR TSMC OR HBM OR ASIC OR "AI server" OR CoWoS OR "data center" OR hyperscaler OR OpenAI OR "AI agent")'
-    tw_q = "台積電 OR 鴻海 OR 廣達 OR 聯發科 OR 緯穎 OR 奇鋐 OR 台達電 OR AI伺服器 OR CoWoS OR 散熱 OR 記憶體"
+    # 精簡查詢關鍵字，避免 Google News RSS / GDELT 查詢過長導致空結果
+    us_semi_q = "(NVIDIA OR TSMC OR Broadcom OR Micron OR semiconductor OR HBM)"
+    us_cloud_q = '(OpenAI OR Microsoft OR Alphabet OR Amazon OR Meta) ("AI" OR "data center")'
+    tw_semi_q = "(台積電 OR 鴻海 OR 廣達 OR 聯發科 OR AI伺服器 OR CoWoS)"
+    gdelt_q = "(NVIDIA OR TSMC OR semiconductor OR OpenAI) sourcelang:english"
+
+    per_window_cap = 24
+    all_selected: List[Dict[str, Any]] = []
 
     for w_start, w_end in windows:
-        g_items = fetch_gdelt_window(gdelt_q, w_start, w_end, max_records=30)
-        tw_items = fetch_gnews_range_window(tw_q, w_start, w_end)
-        raw_candidates.extend(g_items)
-        raw_candidates.extend(tw_items)
-        time.sleep(0.6)
+        w_pool = []
+        w_pool.extend(
+            fetch_gnews_range_window(
+                us_semi_q, w_start, w_end, "GNews_US_Semi",
+                hl="en-US", gl="US", ceid="US:en", max_items=10,
+            )
+        )
+        w_pool.extend(
+            fetch_gnews_range_window(
+                us_cloud_q, w_start, w_end, "GNews_US_Cloud",
+                hl="en-US", gl="US", ceid="US:en", max_items=8,
+            )
+        )
+        w_pool.extend(
+            fetch_gnews_range_window(
+                tw_semi_q, w_start, w_end, "GNews_TW_AI",
+                hl="zh-TW", gl="TW", ceid="TW:zh-Hant", max_items=10,
+            )
+        )
+        # 若 Google News 該週偏少，以 GDELT 補充
+        if len(w_pool) < 12:
+            w_pool.extend(fetch_gdelt_window(gdelt_q, w_start, w_end, max_records=12))
 
-    deduped = []
-    for item in raw_candidates:
-        link = item["url"]
-        norm_t = base_job.normalize_title(item["title"])
-        if not norm_t or link in existing_urls:
-            continue
-        if base_job.is_duplicate_title(norm_t, existing_norm_titles, sim_th):
-            continue
-        existing_urls.add(link)
-        existing_norm_titles.append(norm_t)
-        deduped.append(item)
+        w_deduped = []
+        for item in w_pool:
+            link = item["url"]
+            norm_t = base_job.normalize_title(item["title"])
+            if not norm_t or link in existing_urls:
+                continue
+            if base_job.is_duplicate_title(norm_t, existing_norm_titles, sim_th):
+                continue
+            existing_urls.add(link)
+            existing_norm_titles.append(norm_t)
+            w_deduped.append(item)
+            if len(w_deduped) >= per_window_cap:
+                break
 
-    # 控制單次執行上限在 180 篇以內，避免超出 GitHub Actions 單次 API 額度或逾時
-    max_backfill_items = 180
-    if len(deduped) > max_backfill_items:
-        # 均勻抽樣涵蓋整個 9 月至今的時間軸
-        indices = np.linspace(0, len(deduped) - 1, max_backfill_items, dtype=int)
-        deduped = [deduped[i] for i in indices]
+        logger.info(f"視窗 [{w_start.date()} ~ {w_end.date()}] 取得 {len(w_deduped)} 篇不重複候選新聞")
+        all_selected.extend(w_deduped)
+        time.sleep(0.5)
 
-    logger.info(f"歷史回補 [{start_date_str} 至今] 去重後共 {len(deduped)} 篇候選新聞")
-    return deduped
+    max_backfill_items = 360
+    if len(all_selected) > max_backfill_items:
+        indices = np.linspace(0, len(all_selected) - 1, max_backfill_items, dtype=int)
+        all_selected = [all_selected[i] for i in indices]
+
+    logger.info(f"歷史回補 [{start_date_str} 至今] 去重後共 {len(all_selected)} 篇候選新聞（涵蓋 {len(windows)} 週）")
+    return all_selected
 
 
 def score_historical_news_strict(candidates: List[Dict[str, Any]], cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """嚴格防偷看評分：僅依新聞標題與發布日期評估，禁止引用後續市場走勢"""
+    """嚴格防偷看＋因果過濾評分：僅依新聞發布當下語意評分，排除純事後行情報導"""
     if not candidates:
         return []
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -205,9 +248,9 @@ def score_historical_news_strict(candidates: List[Dict[str, Any]], cfg: Dict[str
 
         prompt = f"""你是客觀的半導體與 AI 產業事件標註員。請針對以下歷史新聞進行 AI 五層產業分類與情緒強度評分。
 
-【嚴格防後見之明規則】
-- 只能根據每則新聞各自的 `published_utc` 與 `title` / `summary` 在當下公開時的語意進行評分。
-- 嚴禁使用該新聞發布日期之後才發生的行情或事件來調整分數。
+【嚴格防後見之明與因果過濾規則】
+- 只能根據每則新聞各自的 `published_utc` 與 `title` / `summary` 在當下公開時的語意進行評分，嚴禁引用之後發生的行情。
+- 若新聞只是在事後描述「股價大漲／大跌／重挫／收黑」的盤後行情報導（而非基本面、訂單、財報、政策、技術或資本支出事件），請將 `is_ai_related` 設為 `false`。
 
 【AI 五層產業定義】
 - L1_Infra_Power_Cooling: 電力、能源、變壓器、液冷散熱、資料中心機房基建
@@ -217,7 +260,7 @@ def score_historical_news_strict(candidates: List[Dict[str, Any]], cfg: Dict[str
 - L5_Apps_Agents_Software: 企業 AI 軟體、AI Agent、自動化與商業變現
 
 【評分標準】
-- `is_ai_related`: 與 AI 五層相關且具產業/市場意涵設為 true，否則 false。
+- `is_ai_related`: 與 AI 五層相關且具實質產業/基本面意涵設為 true，否則 false。
 - `is_duplicate_in_batch`: 同批內重複報導同一事件者設為 true（只留最具代表性的一則）。
 - `direction`: -2(重大利空), -1(一般利空), 1(一般利多), 2(重大利多)（中性或無方向設 0）。
 - `importance`: 1~5 整數。
@@ -283,14 +326,14 @@ idx, is_ai_related, is_duplicate_in_batch, layer, companies, direction, importan
                 })
         except Exception as e:
             logger.error(f"回補 Gemini 批次評分失敗: {e}")
-        time.sleep(1.0)
+        time.sleep(0.8)
 
     logger.info(f"歷史新聞 AI 評分完成，共 {len(scored_events)} 則有效事件")
     return scored_events
 
 
 def compute_historical_daily_metrics(conn, cfg: Dict[str, Any], prices: Dict[str, pd.Series], start_date_str: str) -> List[Dict[str, Any]]:
-    """委派給 nrs_daily_job.compute_daily_metrics_range，確保日常與回補使用完全一致的校正版 PZ/NZ 公式"""
+    """委派給 nrs_daily_job.compute_daily_metrics_range，確保日常與回補使用完全一致的 v1.3.0-causal 邏輯"""
     return base_job.compute_daily_metrics_range(conn, cfg, prices, start_date_str)
 
 
@@ -306,9 +349,23 @@ def main():
     base_job.persist_new_events(conn, scored_events, cfg)
 
     prices = base_job.download_price_history(cfg, lookback_days=450)
-    base_job.update_pending_cars(conn, cfg, prices)
+    base_job.update_pending_cars(conn, cfg, prices, force_realign=True)
     latest_summaries = compute_historical_daily_metrics(conn, cfg, prices, start_date_str)
     base_job.export_artifacts(conn, latest_summaries, cfg)
+
+    # 輸出各月與各標的回補覆蓋率摘要，方便於 GitHub Actions 日誌直接確認
+    m_check = pd.read_sql_query(
+        """
+        SELECT ticker,
+               COUNT(*) AS total_days,
+               SUM(CASE WHEN (pos_count + neg_count) > 0 THEN 1 ELSE 0 END) AS active_event_days,
+               SUM(CASE WHEN nrs_pos IS NOT NULL OR nrs_neg IS NOT NULL THEN 1 ELSE 0 END) AS valid_nrs_days
+        FROM daily_metrics
+        GROUP BY ticker
+        """,
+        conn,
+    )
+    logger.info("回補後各標的覆蓋率摘要：\n" + m_check.to_string(index=False))
     conn.close()
 
 
