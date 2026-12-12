@@ -1,8 +1,16 @@
 ﻿event_id,published_utc,layer,companies,direction,importance,weight,ticker,t0_date,car_1d,car_3d,car_5d,status,title
+3eb8ef23c4b89905,2026-12-12T14:12:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.6,QQQ,,,,,PENDING,Howard Lutnick is pointing fingers over Nvidia scandal before his Senate hearing this week - The Independent
+3eb8ef23c4b89905,2026-12-12T14:12:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.6,SOXX,,,,,PENDING,Howard Lutnick is pointing fingers over Nvidia scandal before his Senate hearing this week - The Independent
 f5b7c7dfbf3c7fbe,2026-12-12T14:06:01+00:00,L2_Semi_Foundry_HBM,"Nvidia,AMD",1,3,0.36,QQQ,,,,,PENDING,Prediction: This Artificial Intelligence (AI) Stock Will Beat Nvidia and AMD in 2027 - The Motley Fool
 f5b7c7dfbf3c7fbe,2026-12-12T14:06:01+00:00,L2_Semi_Foundry_HBM,"Nvidia,AMD",1,3,0.36,SOXX,,,,,PENDING,Prediction: This Artificial Intelligence (AI) Stock Will Beat Nvidia and AMD in 2027 - The Motley Fool
 97b8a74705128dc3,2026-12-12T13:57:37+00:00,L2_Semi_Foundry_HBM,Broadcom,2,4,2.688,QQQ,,,,,PENDING,Broadcom’s AI Chips Beat by $600 Million. Nothing Else Moved the Needle - TIKR.com
 97b8a74705128dc3,2026-12-12T13:57:37+00:00,L2_Semi_Foundry_HBM,Broadcom,2,4,2.688,SOXX,,,,,PENDING,Broadcom’s AI Chips Beat by $600 Million. Nothing Else Moved the Needle - TIKR.com
+ddb1afeefb6aeee4,2026-12-12T13:38:51+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.216,0050.TW,,,,,PENDING,2330 台積電 - 🔥台股暴跌2065點後終於等來了一點好消息- 股市爆料同學會 - CMoney
+ddb1afeefb6aeee4,2026-12-12T13:38:51+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.216,SOXX,,,,,PENDING,2330 台積電 - 🔥台股暴跌2065點後終於等來了一點好消息- 股市爆料同學會 - CMoney
+64e794481f38a1c6,2026-12-12T13:35:02+00:00,L2_Semi_Foundry_HBM,iShares Semiconductor ETF,1,3,0.504,QQQ,,,,,PENDING,Should You Buy the iShares Semiconductor ETF After Its 38% Crash? The Answer Might Surprise You. - The Motley Fool
+64e794481f38a1c6,2026-12-12T13:35:02+00:00,L2_Semi_Foundry_HBM,iShares Semiconductor ETF,1,3,0.504,SOXX,,,,,PENDING,Should You Buy the iShares Semiconductor ETF After Its 38% Crash? The Answer Might Surprise You. - The Motley Fool
+454b1d896fe835c1,2026-12-12T13:10:00+00:00,L2_Semi_Foundry_HBM,,1,3,0.36,QQQ,,,,,PENDING,Ugly Week Despite Friday's Tech Bounce; 7 Stocks To Watch - Investor's Business Daily
+454b1d896fe835c1,2026-12-12T13:10:00+00:00,L2_Semi_Foundry_HBM,,1,3,0.36,SOXX,,,,,PENDING,Ugly Week Despite Friday's Tech Bounce; 7 Stocks To Watch - Investor's Business Daily
 1de9a2d77d03f24f,2026-12-12T13:09:07+00:00,L2_Semi_Foundry_HBM,"Nvidia,Cisco",-1,3,0.63,QQQ,,,,,PENDING,Nvidia Scandal Puts Cisco Stock And AI Security Shares In Focus - Yahoo Finance
 1de9a2d77d03f24f,2026-12-12T13:09:07+00:00,L2_Semi_Foundry_HBM,"Nvidia,Cisco",-1,3,0.63,SOXX,,,,,PENDING,Nvidia Scandal Puts Cisco Stock And AI Security Shares In Focus - Yahoo Finance
 9b28498977119706,2026-12-12T13:00:01+00:00,L5_Apps_Agents_Software,"Amazon,Fauna Robotics",1,3,0.672,QQQ,,,,,PENDING,Amazon’s Fauna wants to build ‘robots for everyone.’ Its humanoids still have a way to go
@@ -33,46 +41,120 @@ fbd7459bf9d61bc4,2026-12-12T12:47:00+00:00,L2_Semi_Foundry_HBM,"TSMC,Samsung,Tes
 a0e1e22f45233f5b,2026-12-12T12:14:06+00:00,L1_Infra_Power_Cooling,Nexans,-1,3,0.72,QQQ,,,,,PENDING,Nexans executive warns electrical design threatens AI capacity plans - ET Datacenters
 a0e1e22f45233f5b,2026-12-12T12:14:06+00:00,L1_Infra_Power_Cooling,Nexans,-1,3,0.72,SOXX,,,,,PENDING,Nexans executive warns electrical design threatens AI capacity plans - ET Datacenters
 a9d2ff3268d20910,2026-12-12T12:13:00+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.63,QQQ,,,,,PENDING,Nvidia Stock Faces a New Headache From Washington Over Jensen Huang - 24/7 Wall St.
+09fb2c4533d24628,2026-12-12T12:03:40+00:00,L2_Semi_Foundry_HBM,台積電,-1,2,0.06,0050.TW,,,,,PENDING,2330 台積電 - 來看過去60個交易日美國大型股最慘S N D K - 股市爆料同學會 - CMoney
 29297c8cc894560e,2026-12-12T12:03:01+00:00,L2_Semi_Foundry_HBM,"Broadcom,Nvidia",1,3,0.63,QQQ,,,,,PENDING,Broadcom Just Proved Why It's a Better Buy Than Nvidia for 2027 - The Motley Fool
 29297c8cc894560e,2026-12-12T12:03:01+00:00,L2_Semi_Foundry_HBM,"Broadcom,Nvidia",1,3,0.63,SOXX,,,,,PENDING,Broadcom Just Proved Why It's a Better Buy Than Nvidia for 2027 - The Motley Fool
+581f8eff29c33ec1,2026-12-12T12:01:51+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.525,QQQ,,,,,PENDING,"I’m a Marine veteran responsible for my defense company’s security clearance, and the Nvidia story revealed what every tech board is missing - Fortune"
+581f8eff29c33ec1,2026-12-12T12:01:51+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.525,SOXX,,,,,PENDING,"I’m a Marine veteran responsible for my defense company’s security clearance, and the Nvidia story revealed what every tech board is missing - Fortune"
+f3823f2dfc0956ee,2026-12-12T12:00:00+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.252,0050.TW,,,,,PENDING,年前封關倒數！台股回檔該逃還是買？吳嘉隆親授「長短線資金配置法」：台積電供應商這樣挑，勝率最高！ - 優分析 UAnalyze
+cbef84f4fd84382a,2026-12-12T11:58:37+00:00,L2_Semi_Foundry_HBM,,1,2,0.168,0050.TW,,,,,PENDING,匯豐投信首檔台股ETF！00427A主動篩選AI供應鏈開募兩大高息ETF同日除息升息後消費力道怎麼了？11月零售銷售加PMI 揭曉中油宣布油價不變｜投資早知道 - Yahoo股市
 4f4dc04510560a0a,2026-12-12T11:56:02+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.144,QQQ,,,,,PENDING,Prediction: Nvidia Stock Will Be Worth This Much by the End of 2031 - Yahoo Finance
 d70d27e1651a0abf,2026-12-12T11:56:02+00:00,L1_Infra_Power_Cooling,"Micron,Nvidia",1,3,0.36,QQQ,,,,,PENDING,My Top Artificial Intelligence (AI) Stock to Buy in December Is This Incredibly Cheap Infrastructure Provider (Hint: It Isn’t Micron or Nvidia) - Yahoo Finance
 d70d27e1651a0abf,2026-12-12T11:56:02+00:00,L1_Infra_Power_Cooling,"Micron,Nvidia",1,3,0.36,SOXX,,,,,PENDING,My Top Artificial Intelligence (AI) Stock to Buy in December Is This Incredibly Cheap Infrastructure Provider (Hint: It Isn’t Micron or Nvidia) - Yahoo Finance
 f3ee22dd4c058d13,2026-12-12T11:40:00+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.192,QQQ,,,,,PENDING,"Welcome to the $1 club, Jensen Huang - Business Insider"
 d5de42142a12019a,2026-12-12T11:35:00+00:00,L1_Infra_Power_Cooling,TSMC,-1,3,0.42,0050.TW,,,,,PENDING,外資提款破千億玩大逃殺！「這檔金融」遭砍近5萬張淪賣超王台積電再遇缺電議題、營收月減陷2千元保衛戰 - Yahoo股市
 94ddcf5eab64b917,2026-12-12T11:33:52+00:00,L2_Semi_Foundry_HBM,TSMC,-1,3,0.42,0050.TW,,,,,PENDING,2330 台積電 - 台積電單日重挫百元勉力守住兩千大關！外資提款砍出黃金坑？ - 股市爆料同學會 - CMoney
+4ae515d27b5d7b2a,2026-12-12T11:13:15+00:00,L2_Semi_Foundry_HBM,,1,3,0.42,QQQ,,,,,PENDING,半導體 ETF SMH 從6月高點跌逾三成，美股 AI 公司真的變便宜了嗎？-下午先生 - CMoney投資網誌
+4ae515d27b5d7b2a,2026-12-12T11:13:15+00:00,L2_Semi_Foundry_HBM,,1,3,0.42,SOXX,,,,,PENDING,半導體 ETF SMH 從6月高點跌逾三成，美股 AI 公司真的變便宜了嗎？-下午先生 - CMoney投資網誌
+322d74d5d6006bd8,2026-12-12T11:11:33+00:00,L2_Semi_Foundry_HBM,台積電,1,2,0.03,0050.TW,,,,,PENDING,2330 台積電 - 黑暗即將離去光明再次降臨- 股市爆料同學會 - CMoney
 12d01dbd9f77ee4a,2026-12-12T11:05:24+00:00,L2_Semi_Foundry_HBM,Broadcom,1,3,0.864,QQQ,,,,,PENDING,"“Look Who’s Laughing Now,” Says Broadcom’s Chip Chief. Custom Chips Now Give Broadcom Pricing Power - TIKR.com"
 12d01dbd9f77ee4a,2026-12-12T11:05:24+00:00,L2_Semi_Foundry_HBM,Broadcom,1,3,0.864,SOXX,,,,,PENDING,"“Look Who’s Laughing Now,” Says Broadcom’s Chip Chief. Custom Chips Now Give Broadcom Pricing Power - TIKR.com"
 3e94580c4c901575,2026-12-12T11:01:35+00:00,L1_Infra_Power_Cooling,,-1,3,0.525,QQQ,,,,,PENDING,"For Texas Data Centers, Saving Water Means Using More Power - Energy Connects"
+07fafe839295b110,2026-12-12T10:57:22+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.36,0050.TW,,,,,PENDING,2330 台積電 - 台積電本益比只剩14倍！AI進入「汰弱留強」淘汰賽! - 股市爆料同學會 - CMoney
+07fafe839295b110,2026-12-12T10:57:22+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.36,SOXX,,,,,PENDING,2330 台積電 - 台積電本益比只剩14倍！AI進入「汰弱留強」淘汰賽! - 股市爆料同學會 - CMoney
 64b8673dbcbc983d,2026-12-12T10:55:42+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,4,1.728,QQQ,,,,,PENDING,"U.S. Stocks Slide on Inflation, Nvidia, AI Funding Fears - WSJ"
 64b8673dbcbc983d,2026-12-12T10:55:42+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,4,1.728,SOXX,,,,,PENDING,"U.S. Stocks Slide on Inflation, Nvidia, AI Funding Fears - WSJ"
 3cf9a18c926b210b,2026-12-12T10:55:30+00:00,L1_Infra_Power_Cooling,台達電,-1,3,0.3,0050.TW,,,,,PENDING,2308 台達電 - 美伊戰爭，油價大漲，美國國債40兆美元，美國9月cpi 3.... - 股市爆料同學會 - CMoney
+7b2c8d5585651aab,2026-12-12T10:54:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,1,3,0.576,QQQ,,,,,PENDING,"Down 47% From Its High, Is Nvidia a Must-Buy Heading Into 2027? - Nasdaq"
+7b2c8d5585651aab,2026-12-12T10:54:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,1,3,0.576,SOXX,,,,,PENDING,"Down 47% From Its High, Is Nvidia a Must-Buy Heading Into 2027? - Nasdaq"
 a46912b36bd067ba,2026-12-12T10:49:35+00:00,L2_Semi_Foundry_HBM,聯發科,1,3,0.525,0050.TW,,,,,PENDING,2454 聯發科 - ASIC三雄募資逾50億美元！ - 股市爆料同學會 - CMoney
 a46912b36bd067ba,2026-12-12T10:49:35+00:00,L2_Semi_Foundry_HBM,聯發科,1,3,0.525,SOXX,,,,,PENDING,2454 聯發科 - ASIC三雄募資逾50億美元！ - 股市爆料同學會 - CMoney
 6bd41405ae19c17f,2026-12-12T10:25:00+00:00,L2_Semi_Foundry_HBM,台積電,-2,5,5.76,0050.TW,,,,,PENDING,韓智庫警告別輕忽解放軍封鎖台海！台積電4周內停擺，韓國經濟也將受重創 - Yahoo新聞
 6bd41405ae19c17f,2026-12-12T10:25:00+00:00,L2_Semi_Foundry_HBM,台積電,-2,5,5.76,SOXX,,,,,PENDING,韓智庫警告別輕忽解放軍封鎖台海！台積電4周內停擺，韓國經濟也將受重創 - Yahoo新聞
 81553deb9d8e21ed,2026-12-12T10:23:05+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.81,QQQ,,,,,PENDING,Nvidia’s $952 Billion Rally Fades as Markets Turn - Bloomberg
 81553deb9d8e21ed,2026-12-12T10:23:05+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.81,SOXX,,,,,PENDING,Nvidia’s $952 Billion Rally Fades as Markets Turn - Bloomberg
+8040e8faa989ce8f,2026-12-12T10:17:00+00:00,L4_Models_Training_Inference,"Anthropic,Nvidia",-1,3,0.72,QQQ,,,,,PENDING,Anthropic's Daniela Amodei took Nvidia's $10 billion—and is still fighting Jensen Huang over chips for China - Fortune
+8040e8faa989ce8f,2026-12-12T10:17:00+00:00,L4_Models_Training_Inference,"Anthropic,Nvidia",-1,3,0.72,SOXX,,,,,PENDING,Anthropic's Daniela Amodei took Nvidia's $10 billion—and is still fighting Jensen Huang over chips for China - Fortune
+5cdc6a52e209fc59,2026-12-12T10:14:06+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.6,QQQ,,,,,PENDING,"Nvidia Chips to China: Timeline of What Trump Administration Officials Knew, and When They Knew It - Just Security"
+5cdc6a52e209fc59,2026-12-12T10:14:06+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.6,SOXX,,,,,PENDING,"Nvidia Chips to China: Timeline of What Trump Administration Officials Knew, and When They Knew It - Just Security"
 2d67aa8e3b78714e,2026-12-12T10:13:58+00:00,L2_Semi_Foundry_HBM,,1,3,0.72,SOXX,,,,,PENDING,卡塔爾與荷蘭建立戰略合作伙伴關係 聚焦半導體、AI等領域 - 富途牛牛
 3d80dbe11b350021,2026-12-12T10:06:02+00:00,L2_Semi_Foundry_HBM,,1,3,0.42,0050.TW,,,,,PENDING,台股1212前跌成促銷價？ ASIC訂單穩健24檔 - 三立新聞
 3d80dbe11b350021,2026-12-12T10:06:02+00:00,L2_Semi_Foundry_HBM,,1,3,0.42,SOXX,,,,,PENDING,台股1212前跌成促銷價？ ASIC訂單穩健24檔 - 三立新聞
 3671e626a625fd26,2026-12-12T10:00:00+00:00,L1_Infra_Power_Cooling,Nvidia,-2,4,4.096,QQQ,,,,,PENDING,Nscale’s data center stall is the first crack in Nvidia’s AI financing machine. Wall Street is bracing for more - Yahoo Finance Australia
 3671e626a625fd26,2026-12-12T10:00:00+00:00,L1_Infra_Power_Cooling,Nvidia,-2,4,4.096,SOXX,,,,,PENDING,Nscale’s data center stall is the first crack in Nvidia’s AI financing machine. Wall Street is bracing for more - Yahoo Finance Australia
+7bc165d2ffa2d5f4,2026-12-12T10:00:00+00:00,L3_Cloud_Server_CapEx,"Anthropic,Nvidia,Nscale",-2,4,2.688,QQQ,,,,,PENDING,Nscale’s Anthropic data center stall exposes the weakest link in Nvidia’s AI financing empire - Fortune
+7bc165d2ffa2d5f4,2026-12-12T10:00:00+00:00,L3_Cloud_Server_CapEx,"Anthropic,Nvidia,Nscale",-2,4,2.688,SOXX,,,,,PENDING,Nscale’s Anthropic data center stall exposes the weakest link in Nvidia’s AI financing empire - Fortune
+45722f1c51d102f8,2026-12-12T10:00:00+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,2,0.192,SOXX,,,,,PENDING,Nvidia’s Huang voices regret for ‘poor judgment’ on security - Fulton Sun
+98f7437a65883cfd,2026-12-12T10:00:00+00:00,L2_Semi_Foundry_HBM,"TSMC,Nvidia",-2,5,5.04,0050.TW,,,,,PENDING,12/12國際晚報｜韓智庫：中國海上隔離台灣，台積電恐2至4週停擺、蓋茲批川普插手輝達董事會、台灣虎航米子飛台北明年4月增為週3班 | 國際中心 | 新聞 - 風傳媒
+98f7437a65883cfd,2026-12-12T10:00:00+00:00,L2_Semi_Foundry_HBM,"TSMC,Nvidia",-2,5,5.04,QQQ,,,,,PENDING,12/12國際晚報｜韓智庫：中國海上隔離台灣，台積電恐2至4週停擺、蓋茲批川普插手輝達董事會、台灣虎航米子飛台北明年4月增為週3班 | 國際中心 | 新聞 - 風傳媒
+98f7437a65883cfd,2026-12-12T10:00:00+00:00,L2_Semi_Foundry_HBM,"TSMC,Nvidia",-2,5,5.04,SOXX,,,,,PENDING,12/12國際晚報｜韓智庫：中國海上隔離台灣，台積電恐2至4週停擺、蓋茲批川普插手輝達董事會、台灣虎航米子飛台北明年4月增為週3班 | 國際中心 | 新聞 - 風傳媒
 a9e7a221ac19aee4,2026-12-12T09:42:13+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.63,QQQ,,,,,PENDING,"Opinion: “The Best Days of the AI Trade Are Now in the Rearview Mirror.” Nvidia Holders, Brace Yourselves - TIKR.com"
 a9e7a221ac19aee4,2026-12-12T09:42:13+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.63,SOXX,,,,,PENDING,"Opinion: “The Best Days of the AI Trade Are Now in the Rearview Mirror.” Nvidia Holders, Brace Yourselves - TIKR.com"
 7bc49a434b544460,2026-12-12T09:22:08+00:00,L2_Semi_Foundry_HBM,"Broadcom,Nvidia",1,3,0.756,SOXX,,,,,PENDING,Broadcom: A Dividend Growth Machine Coming For Nvidia - Seeking Alpha
 f39ecb00b40b7ed2,2026-12-12T09:17:39+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.63,SOXX,,,,,PENDING,輝達AI晶片「只租不賣」韓國好緊張！憂記憶體訂單添變數 - 自由時報
+ec35be920857f166,2026-12-12T09:03:51+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,2,0.144,SOXX,,,,,PENDING,Himes says intelligence officials owe Congress answers on Nvidia security concerns - CT Insider
 7fd9024d356b1885,2026-12-12T09:03:02+00:00,L2_Semi_Foundry_HBM,,-2,4,2.688,0050.TW,,,,,PENDING,本周台股重挫10.1%、周線紅翻黑 法人：AI融資疑慮增溫 台股回探支撐 - Yahoo新聞
 7fd9024d356b1885,2026-12-12T09:03:02+00:00,L2_Semi_Foundry_HBM,,-2,4,2.688,SOXX,,,,,PENDING,本周台股重挫10.1%、周線紅翻黑 法人：AI融資疑慮增溫 台股回探支撐 - Yahoo新聞
+3274bc2662c68b24,2026-12-12T08:14:08+00:00,L3_Cloud_Server_CapEx,,-2,4,2.24,0050.TW,,,,,PENDING,AI融資疑慮引爆台股暴跌｜新聞事件整理與重點摘要 - Yahoo新聞
+3274bc2662c68b24,2026-12-12T08:14:08+00:00,L3_Cloud_Server_CapEx,,-2,4,2.24,QQQ,,,,,PENDING,AI融資疑慮引爆台股暴跌｜新聞事件整理與重點摘要 - Yahoo新聞
 485e9b78a1241642,2026-12-12T08:04:51+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.81,QQQ,,,,,PENDING,"3 charged with allegedly diverting Nvidia chips to China for Megaspeed in elaborate scheme - ABC News - Breaking News, Latest News and Videos"
 485e9b78a1241642,2026-12-12T08:04:51+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,3,0.81,SOXX,,,,,PENDING,"3 charged with allegedly diverting Nvidia chips to China for Megaspeed in elaborate scheme - ABC News - Breaking News, Latest News and Videos"
 0c126b7224f67f22,2026-12-12T08:03:04+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.72,0050.TW,,,,,PENDING,台積電在內！2027年「最具高度信心投資標的」3家公司出爐 - 自由財經
 0c126b7224f67f22,2026-12-12T08:03:04+00:00,L2_Semi_Foundry_HBM,台積電,1,3,0.72,SOXX,,,,,PENDING,台積電在內！2027年「最具高度信心投資標的」3家公司出爐 - 自由財經
 40fae6c2a374ecc0,2026-12-12T07:44:11+00:00,L1_Infra_Power_Cooling,,1,2,0.192,0050.TW,,,,,PENDING,電腦機殼改採8度傾斜風道 強打顯卡直吹散熱累計銷量破20萬台 - 商傳媒
 ab1a864334ba86cf,2026-12-12T07:39:11+00:00,L2_Semi_Foundry_HBM,Micron,1,3,0.63,SOXX,,,,,PENDING,美光搶先送車用記憶體樣品，AI 汽車會是下一個大訂單嗎？-下午先生 - CMoney投資網誌
+9865f50c6400d5af,2026-12-12T07:31:57+00:00,L2_Semi_Foundry_HBM,,-1,2,0.12,0050.TW,,,,,PENDING,台股崩跌專家喊不是反轉、不可只看基本面- 財經新聞 - PChome Online 新聞
 51372c0ee5d6d743,2026-12-12T07:30:09+00:00,L2_Semi_Foundry_HBM,"TSMC,中芯國際",1,4,1.536,0050.TW,,,,,PENDING,中芯創辦人：中國半導體和台積電的差距正擴大到6年之差| 國際焦點 - 太報 TaiSounds
 51372c0ee5d6d743,2026-12-12T07:30:09+00:00,L2_Semi_Foundry_HBM,"TSMC,中芯國際",1,4,1.536,QQQ,,,,,PENDING,中芯創辦人：中國半導體和台積電的差距正擴大到6年之差| 國際焦點 - 太報 TaiSounds
 51372c0ee5d6d743,2026-12-12T07:30:09+00:00,L2_Semi_Foundry_HBM,"TSMC,中芯國際",1,4,1.536,SOXX,,,,,PENDING,中芯創辦人：中國半導體和台積電的差距正擴大到6年之差| 國際焦點 - 太報 TaiSounds
 2f24c7b552d04bf1,2026-12-12T07:29:27+00:00,L2_Semi_Foundry_HBM,TSMC,2,5,5.67,0050.TW,,,,,PENDING,台積電合併營收年增63.5%創歷年11月最高紀錄-財經焦點情報站 - CMoney投資網誌
 2f24c7b552d04bf1,2026-12-12T07:29:27+00:00,L2_Semi_Foundry_HBM,TSMC,2,5,5.67,SOXX,,,,,PENDING,台積電合併營收年增63.5%創歷年11月最高紀錄-財經焦點情報站 - CMoney投資網誌
 6681c2eaa2b0cad6,2026-12-12T07:25:34+00:00,L2_Semi_Foundry_HBM,聯發科,1,3,0.336,0050.TW,,,,,PENDING,2454 聯發科 - 12/11摩根大通發布聯發科研究報告- 股市爆料同學會 - CMoney
+1b4b57a3cb207f48,2026-12-12T07:17:00+00:00,L2_Semi_Foundry_HBM,,-1,3,0.315,0050.TW,,,,,PENDING,外資瘋狂提款台股 這2檔就佔86% - 東森新聞
+c038a2fc984084c0,2026-12-12T07:09:00+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.168,QQQ,,,,,PENDING,Nvidia Bull Says Huang’s Return Could Cement Company’s AI Lead Despite ‘Lapses In Judgment’ — ‘Jensen 2.0’ - Yahoo Finance
+c038a2fc984084c0,2026-12-12T07:09:00+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.168,SOXX,,,,,PENDING,Nvidia Bull Says Huang’s Return Could Cement Company’s AI Lead Despite ‘Lapses In Judgment’ — ‘Jensen 2.0’ - Yahoo Finance
+f03c3b9cdcfcd664,2026-12-12T07:06:34+00:00,L3_Cloud_Server_CapEx,,1,2,0.14,0050.TW,,,,,PENDING,聯準會轉鷹升息風再起？法人點名AI與息收股成台股雙引擎 - 鉅亨網
+b363a0b6caf1d3dd,2026-12-12T06:58:00+00:00,L2_Semi_Foundry_HBM,,1,3,0.378,0050.TW,,,,,PENDING,台股狂瀉逾2千點該進場？法人點名半導體與AI具長線價值 4類非電股可留意 - Yahoo股市
+b363a0b6caf1d3dd,2026-12-12T06:58:00+00:00,L2_Semi_Foundry_HBM,,1,3,0.378,SOXX,,,,,PENDING,台股狂瀉逾2千點該進場？法人點名半導體與AI具長線價值 4類非電股可留意 - Yahoo股市
+dee12a1bf4950a14,2026-12-12T06:20:00+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,2,0.112,QQQ,,,,,PENDING,Nvidia Is Still Down 42% From Its High After Jensen Huang's Testimony in Congress. Here's What I'm Doing Before 2027. - Nasdaq
+dee12a1bf4950a14,2026-12-12T06:20:00+00:00,L2_Semi_Foundry_HBM,Nvidia,-1,2,0.112,SOXX,,,,,PENDING,Nvidia Is Still Down 42% From Its High After Jensen Huang's Testimony in Congress. Here's What I'm Doing Before 2027. - Nasdaq
+572cda6a8e306892,2026-12-12T06:20:00+00:00,L2_Semi_Foundry_HBM,Micron,1,2,0.224,SOXX,,,,,PENDING,Micron Just Grabbed the Lead in Automotive Memory. Are the Cyclical Fears Overdone? - Nasdaq
+d63d55969a14e0e9,2026-12-12T06:17:00+00:00,L2_Semi_Foundry_HBM,TSMC,1,3,0.6,0050.TW,,,,,PENDING,台積電擬德州設廠 獲租稅優惠 - 世界新聞網
+d63d55969a14e0e9,2026-12-12T06:17:00+00:00,L2_Semi_Foundry_HBM,TSMC,1,3,0.6,SOXX,,,,,PENDING,台積電擬德州設廠 獲租稅優惠 - 世界新聞網
+7c0765b9223624bb,2026-12-12T06:10:34+00:00,L2_Semi_Foundry_HBM,TSMC,-1,3,0.378,0050.TW,,,,,PENDING,台股崩跌「國家隊」護盤慘套牢104億！台積電本益比落回甜蜜點 專家點名「這類個股」 - Yahoo新聞
+01369ab0d7df0431,2026-12-12T06:06:54+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.084,QQQ,,,,,PENDING,September 2026 Interview: Nvidia CTO Michael Kagan on what Israel must do to win the AI race - Israel Hayom
+01369ab0d7df0431,2026-12-12T06:06:54+00:00,L2_Semi_Foundry_HBM,Nvidia,1,2,0.084,SOXX,,,,,PENDING,September 2026 Interview: Nvidia CTO Michael Kagan on what Israel must do to win the AI race - Israel Hayom
+95772b1c4bb2a5c7,2026-12-12T06:05:06+00:00,L2_Semi_Foundry_HBM,DRAM suppliers,-1,3,1.008,QQQ,,,,,PENDING,AI伺服器擠佔DRAM產能，歐洲車企2027年額外成本或達40億歐元 - 鉅亨網
+95772b1c4bb2a5c7,2026-12-12T06:05:06+00:00,L2_Semi_Foundry_HBM,DRAM suppliers,-1,3,1.008,SOXX,,,,,PENDING,AI伺服器擠佔DRAM產能，歐洲車企2027年額外成本或達40億歐元 - 鉅亨網
+2e2cc442e6120899,2026-12-12T06:04:11+00:00,L1_Infra_Power_Cooling,"Cooler Master,Aleria",1,3,0.6,QQQ,,,,,PENDING,"Cooler Master, Aleria Partner for AI Data Centre Cooling - Construction World"
+d3eba373769d4e5e,2026-12-12T06:00:01+00:00,L1_Infra_Power_Cooling,,1,3,1.008,QQQ,,,,,PENDING,Europe is betting on homegrown energy startups to power its AI ambitions
+c9b10098d250df0f,2026-12-12T05:55:46+00:00,L2_Semi_Foundry_HBM,,-1,2,0.28,0050.TW,,,,,PENDING,小心AI景氣反轉！明年預算編完遇台股交易萎縮 許宇甄：舉債恐破4300億 - 太報 TaiSounds
+3dc4c5b12dedec15,2026-12-12T05:46:00+00:00,L1_Infra_Power_Cooling,Karman,2,4,4.032,QQQ,,,,,PENDING,Karman raises $320 million to manufacture waterless cooling for AI data centers - Superpower Daily
+f0c9fc606f7c78a2,2026-12-12T05:23:45+00:00,L2_Semi_Foundry_HBM,,1,3,0.864,0050.TW,,,,,PENDING,AI伺服器爆發搶光產能 高階PCB載板缺貨交期拉長至一年 - 商傳媒
+f0c9fc606f7c78a2,2026-12-12T05:23:45+00:00,L2_Semi_Foundry_HBM,,1,3,0.864,SOXX,,,,,PENDING,AI伺服器爆發搶光產能 高階PCB載板缺貨交期拉長至一年 - 商傳媒
+b1eda45f9bad9594,2026-12-12T05:17:00+00:00,L1_Infra_Power_Cooling,Eaton,1,3,0.72,QQQ,,,,,PENDING,Eaton (ETN) Draws Fresh Focus In Ukraine Grid Rebuild And AI Cooling - Yahoo Finance
+cb23a28968cbf200,2026-12-12T05:11:41+00:00,L2_Semi_Foundry_HBM,,1,3,0.63,0050.TW,,,,,PENDING,日本擬鬆綁外資融資限制 為半導體與AI大型併購注活水 - ENN台灣電報
+cb23a28968cbf200,2026-12-12T05:11:41+00:00,L2_Semi_Foundry_HBM,,1,3,0.63,SOXX,,,,,PENDING,日本擬鬆綁外資融資限制 為半導體與AI大型併購注活水 - ENN台灣電報
+bbb6e78e2541559c,2026-12-12T04:55:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,1,4,1.728,QQQ,2026-12-11,0.010054,,,PARTIAL,Huang Is Turning Nvidia Into World’s Gatekeeper of AI Computing - Bloomberg.com
+bbb6e78e2541559c,2026-12-12T04:55:00+00:00,L2_Semi_Foundry_HBM,NVIDIA,1,4,1.728,SOXX,2026-12-11,0.026317,,,PARTIAL,Huang Is Turning Nvidia Into World’s Gatekeeper of AI Computing - Bloomberg.com
+dcf56047af47d5a5,2026-12-12T04:45:57+00:00,L3_Cloud_Server_CapEx,Morgan Stanley,1,3,0.84,QQQ,2026-12-11,0.010054,,,PARTIAL,大摩相信AI的「最差情景」已不會發生！但「抄底時間尚早」 - 鉅亨號
+5176d2075058e9ca,2026-12-12T04:20:12+00:00,L2_Semi_Foundry_HBM,TSMC,1,4,1.44,0050.TW,,,,,PENDING,AI股全面回血！美股深跌反彈 台積電ADR勁揚 - Yahoo新聞
+5176d2075058e9ca,2026-12-12T04:20:12+00:00,L2_Semi_Foundry_HBM,TSMC,1,4,1.44,QQQ,2026-12-11,0.010054,,,PARTIAL,AI股全面回血！美股深跌反彈 台積電ADR勁揚 - Yahoo新聞
+5176d2075058e9ca,2026-12-12T04:20:12+00:00,L2_Semi_Foundry_HBM,TSMC,1,4,1.44,SOXX,2026-12-11,0.026317,,,PARTIAL,AI股全面回血！美股深跌反彈 台積電ADR勁揚 - Yahoo新聞
+96d2ad93b26148ec,2026-12-12T04:10:03+00:00,L2_Semi_Foundry_HBM,TSMC,1,3,0.648,0050.TW,,,,,PENDING,台積電Q4財測達陣近7成、Fed升息1碼、11月CPI年增2.53%通膨拉警報 本周大事回顧 - 鉅亨網
+623f1e5cc24e9f19,2026-12-12T03:59:18+00:00,L2_Semi_Foundry_HBM,TSMC,1,3,0.675,0050.TW,,,,,PENDING,加入護國神山把握機會！台積電明年初啟動徵才巡迴 開放跨區面試 - Yahoo新聞
+cadf67a630d89561,2026-12-12T03:33:34+00:00,L2_Semi_Foundry_HBM,TeamGroup,1,2,0.336,0050.TW,,,,,PENDING,十銓推DDR5 10400超高頻記憶體2mm散熱片設計已送樣驗證- 科技新聞 - PChome Online 新聞
+c22b929cf5fde221,2026-12-12T03:07:16+00:00,L2_Semi_Foundry_HBM,Penguin Solutions,-1,3,0.72,SOXX,2026-12-11,0.026317,,,PARTIAL,AI 記憶體廠股價暴跌 9%！Penguin Solutions 連四日走弱、CEO 堅稱需求未變 - CMoney投資網誌
+8497a7effd8467c3,2026-12-12T02:37:00+00:00,L2_Semi_Foundry_HBM,Broadcom,1,4,1.512,QQQ,2026-12-11,0.010054,,,PARTIAL,Broadcom (AVGO) Shares Soar. Investors Cheer Over 3 Reasons - Yahoo Finance
+8497a7effd8467c3,2026-12-12T02:37:00+00:00,L2_Semi_Foundry_HBM,Broadcom,1,4,1.512,SOXX,2026-12-11,0.026317,,,PARTIAL,Broadcom (AVGO) Shares Soar. Investors Cheer Over 3 Reasons - Yahoo Finance
+6ca3896a728aa4a0,2026-12-12T02:33:52+00:00,L2_Semi_Foundry_HBM,TSMC,1,3,0.81,0050.TW,,,,,PENDING,台積電德州擬設新廠 學區通過10年減稅協議 - Yahoo新聞
+dafd52e7d7f8e34b,2026-12-12T02:20:14+00:00,L1_Infra_Power_Cooling,,-1,2,0.42,QQQ,2026-12-11,0.010054,,,PARTIAL,Ciarán Reilly outlines contamination risks in liquid-cooled data centers - ET Datacenters
+62f1ae148e2f5bf3,2026-12-12T02:11:07+00:00,L2_Semi_Foundry_HBM,,1,2,0.28,0050.TW,,,,,PENDING,台中經發局訪泰國促進半導體與AI供應鏈合作 - 蕃新聞
+4b8e1d06c6aee97f,2026-12-12T01:53:42+00:00,L1_Infra_Power_Cooling,,1,2,0.28,QQQ,2026-12-11,0.010054,,,PARTIAL,"Battery Cooling Depends on Interface Changes, Review Finds - Bioengineer.org"
+9b7acea6bc03c8b7,2026-12-12T01:49:44+00:00,L2_Semi_Foundry_HBM,台積電,1,2,0.216,0050.TW,,,,,PENDING,年前先卡位 台積電明年1月辦3場招募說明會 - Yahoo新聞
+9b7acea6bc03c8b7,2026-12-12T01:49:44+00:00,L2_Semi_Foundry_HBM,台積電,1,2,0.216,SOXX,2026-12-11,0.026317,,,PARTIAL,年前先卡位 台積電明年1月辦3場招募說明會 - Yahoo新聞
+5c8cb41b500bde2d,2026-12-12T01:39:53+00:00,L2_Semi_Foundry_HBM,,1,1,0.056,0050.TW,,,,,PENDING,中市經發局訪泰國標竿台商 促高規橡膠接軌半導體與AI供應鏈 - 臺中市政府全球資訊網
+513d0dd6752c5116,2026-12-12T01:28:34+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.81,QQQ,2026-12-11,0.010054,,,PARTIAL,DOJ accuses CEO of smuggling Nvidia chips to China - Fox Business
+513d0dd6752c5116,2026-12-12T01:28:34+00:00,L2_Semi_Foundry_HBM,NVIDIA,-1,3,0.81,SOXX,2026-12-11,0.026317,,,PARTIAL,DOJ accuses CEO of smuggling Nvidia chips to China - Fox Business
+35b8efd448e2c13f,2026-12-12T01:22:36+00:00,L2_Semi_Foundry_HBM,,-1,2,0.24,QQQ,2026-12-11,0.010054,,,PARTIAL,00406A單日大跌近8%，半導體與AI加碼能否扭轉壓力？-林彥廷看盤室 - CMoney投資網誌
+35b8efd448e2c13f,2026-12-12T01:22:36+00:00,L2_Semi_Foundry_HBM,,-1,2,0.24,SOXX,2026-12-11,0.026317,,,PARTIAL,00406A單日大跌近8%，半導體與AI加碼能否扭轉壓力？-林彥廷看盤室 - CMoney投資網誌
