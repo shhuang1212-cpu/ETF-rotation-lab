@@ -12,9 +12,11 @@ from plotly.subplots import make_subplots
 
 try:
     from google import genai
+    from google.genai import types as genai_types
     HAS_GENAI = True
 except ImportError:
     HAS_GENAI = False
+    genai_types = None
 
 # ==========================================
 # 1. 頁面設定與頂部「電腦版 / 手機版」切換
@@ -196,9 +198,10 @@ DEFAULT_FIN_CONFIG = {
         {"代號": "00670L", "持有張數": 10.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
         {"代號": "00865B", "持有張數": 20.0, "質押張數": 20.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
     ],
+    "investment_accounts": ["元大", "永豐金", "中國信託", "富邦金"],
     "investment_journal": [
-        {"日期": "2026-07-10", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
-        {"日期": "2026-11-10", "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
+        {"日期": "2026-07-10", "帳戶": "永豐金", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
+        {"日期": "2026-11-10", "帳戶": "元大",   "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
     ]
 }
 
@@ -334,6 +337,17 @@ def sanitize_config(raw_cfg):
     else:
         clean["holdings"] = DEFAULT_FIN_CONFIG["holdings"]
 
+    raw_accts = raw_cfg.get("investment_accounts")
+    accts_clean = []
+    if isinstance(raw_accts, list):
+        for a in raw_accts:
+            a_s = str(a or "").strip()
+            if a_s and a_s not in accts_clean:
+                accts_clean.append(a_s)
+    if not accts_clean:
+        accts_clean = list(DEFAULT_FIN_CONFIG["investment_accounts"])
+    default_acct = accts_clean[0]
+
     if "investment_journal" in raw_cfg and isinstance(raw_cfg["investment_journal"], list):
         j_list = []
         for item in raw_cfg["investment_journal"]:
@@ -342,6 +356,11 @@ def sanitize_config(raw_cfg):
             sym = str(item.get("股票代號") or "").strip().upper()
             if not sym:
                 continue
+            acct = str(item.get("帳戶") or default_acct).strip()
+            if not acct:
+                acct = default_acct
+            if acct not in accts_clean:
+                accts_clean.append(acct)
             side = str(item.get("買/賣") or "買").strip()
             if side not in ("買", "賣", "觀望"):
                 side = "買"
@@ -360,6 +379,7 @@ def sanitize_config(raw_cfg):
                 fund_src = "自有現金流"
             j_list.append({
                 "日期": _to_date_str(item.get("日期"), datetime.date.today().strftime("%Y-%m-%d")),
+                "帳戶": acct,
                 "買/賣": side,
                 "股票代號": sym,
                 "張數": lots,
@@ -375,6 +395,7 @@ def sanitize_config(raw_cfg):
         clean["investment_journal"] = j_list
     else:
         clean["investment_journal"] = DEFAULT_FIN_CONFIG["investment_journal"]
+    clean["investment_accounts"] = accts_clean
 
     return clean
 
@@ -400,6 +421,7 @@ if "cfg" not in st.session_state:
     st.session_state["last_uploaded_file_id"] = None
     st.session_state["ai_last_result"] = None
     st.session_state["journal_ai_review"] = None
+    st.session_state["ocr_extracted_trades"] = None
 
 def load_nrs_read_only_data():
     """唯讀載入 data/nrs_status.json、data/nrs_daily_metrics.csv 與 data/nrs_events.csv"""
@@ -672,6 +694,7 @@ def build_journal_portfolio_series(journal_tuple):
 
             trade_bar_rows.append({
                 "日期": dt,
+                "帳戶": str(tr.get("帳戶") or "預設帳戶"),
                 "股票代號": sym,
                 "買/賣": side,
                 "張數": lots,
@@ -753,6 +776,89 @@ def build_journal_portfolio_series(journal_tuple):
     }
     return daily_df, bars_df, stats
 
+
+
+def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_files, default_account: str, known_accounts: list):
+    """使用 Gemini Multimodal 辨識券商成交回報／對帳單截圖，自動抓取 日期、動作、股票代號、張數、價格、帳戶"""
+    if not HAS_GENAI or genai_types is None:
+        return [], "尚未安裝 `google-genai` 套件！"
+    if not api_key:
+        return [], "尚未設定 Gemini API Key（請於左側邊欄「🔑 Gemini AI & GitHub 金鑰」輸入或設定 Secrets）。"
+    if not uploaded_files:
+        return [], "請先上傳至少一張交易截圖。"
+
+    client = genai.Client(api_key=api_key)
+    today_yr = datetime.date.today().year
+    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    accts_hint = "、".join(known_accounts) if known_accounts else default_account
+
+    prompt = f"""你是精準的台灣與美股券商對帳單／成交回報 OCR 辨識專家。
+請仔細閱讀這張交易截圖，抓出畫面中「所有已成交或委託的買賣交易紀錄」，並嚴格回傳合法 JSON Array（不要包含任何說明文字）。
+
+【欄位轉換規則】
+1. `日期`: 統一轉為 `YYYY-MM-DD`（西元年）。若截圖為民國年（例如 115/12/11 或 115.12.11），請加 1911 轉為西元年（2026-12-11）；若只有月/日（例如 12/11），年份預設為 {today_yr}；若截圖完全沒顯示日期，填入 "{today_str}"。
+2. `動作`: 統一為 `"買"` 或 `"賣"`（買進／現股買進／定期定額／零股買進／融資買進 → `"買"`；賣出／現股賣出／零股賣出 → `"賣"`）。
+3. `股票代號`: 純代號字串（如 `"0050"`、`"00935"`、`"2330"`、`"QQQ"`），去掉 `.TW` 與中文名稱；若圖中只有中文名稱（如「元大台灣50」），請自動對應正確代號（`"0050"`）。
+4. `張數`: 統一換算成「張」（1 張 = 1,000 股，浮點數）。例如顯示 `1,000股` 填 `1.0`、`500股` 填 `0.5`、`200股` 填 `0.2`、`5張` 填 `5.0`。
+5. `價格`: 成交價或均價（浮點數）；若畫面未顯示價格請填 `0.0`。
+6. `帳戶`: 若截圖中可明確辨識券商（例如 {accts_hint}），填入對應名稱；若無法辨識，填入 `"{default_account}"`。
+
+【回傳格式範例】
+[
+  {{"日期": "2026-12-11", "帳戶": "{default_account}", "買/賣": "買", "股票代號": "0050", "張數": 1.0, "價格": 86.15}}
+]
+若截圖中沒有任何股票交易紀錄，請回傳空陣列 `[]`。"""
+
+    all_extracted = []
+    errors = []
+    for uf in uploaded_files:
+        try:
+            img_bytes = uf.getvalue()
+            mime_type = uf.type or "image/png"
+            part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+            resp = client.models.generate_content(model=model_name, contents=[prompt, part])
+            raw_txt = (resp.text or "").strip()
+            cleaned = raw_txt
+            if "```" in cleaned:
+                for seg in cleaned.split("```"):
+                    s = seg.strip()
+                    if s.startswith("json"):
+                        s = s[4:].strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        cleaned = s
+                        break
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            if isinstance(parsed, list):
+                for row in parsed:
+                    if not isinstance(row, dict):
+                        continue
+                    sym = str(row.get("股票代號") or "").strip().upper().replace(".TW", "").replace(".TWO", "")
+                    if not sym:
+                        continue
+                    side = str(row.get("買/賣") or row.get("動作") or "買").strip()
+                    if "賣" in side:
+                        side = "賣"
+                    elif "觀" in side:
+                        side = "觀望"
+                    else:
+                        side = "買"
+                    acct = str(row.get("帳戶") or default_account).strip() or default_account
+                    all_extracted.append({
+                        "日期": _to_date_str(row.get("日期"), today_str),
+                        "帳戶": acct,
+                        "買/賣": side,
+                        "股票代號": sym,
+                        "張數": max(0.0, float(row.get("張數", 0.0) or 0.0)),
+                        "價格": max(0.0, float(row.get("價格", 0.0) or 0.0)),
+                        "來源截圖": uf.name,
+                    })
+        except Exception as e:
+            errors.append(f"{uf.name}: {e}")
+
+    err_msg = "；".join(errors) if errors else None
+    return all_extracted, err_msg
 
 def enrich_journal_with_market_snapshot(bars_df, market_weekly_df):
     """依每筆交易日期自動對齊當時台美股 S 值與 VIX 恐慌積分（免手填）"""
@@ -2423,44 +2529,162 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(pd.DataFrame(holding_details), use_container_width=True, hide_index=True)
 
 # ==========================================
-# 8B. 工作區 3B：📓 個人投資日誌（圖表 → 日誌紀錄表 → 歸因統計 → 可收合 AI 覆盤）
+# 8B. 工作區 3B：📓 個人投資日誌（多帳戶總合／分帳聯動 → 截圖自動記帳 → 歸因統計 → 可收合 AI 覆盤）
 # ==========================================
 elif nav_page == "📓 個人投資日誌":
     st.title("📓 個人投資日誌")
-    st.caption("結合實際買賣紀錄、含息總資產淨值曲線、真實時間加權回撤（MDD%）、快速記帳、情緒／紀律歸因與可收合 AI 行為覆盤。")
+    st.caption("支援多券商帳戶管理（總合與分帳戶即時聯動）、上傳截圖 AI 自動辨識記帳、含息淨值與時間加權 MDD%、情緒／紀律歸因與可收合 AI 覆盤。")
 
+    acct_list = list(cfg.get("investment_accounts", DEFAULT_FIN_CONFIG["investment_accounts"]))
     journal_list = cfg.get("investment_journal", [])
-    j_tuple = tuple(tuple(sorted(item.items())) for item in journal_list)
-    j_daily_df, j_bars_raw, j_stats = build_journal_portfolio_series(j_tuple)
+
+    # 確保所有既有日誌裡的帳戶都出現在清單中
+    for r in journal_list:
+        a_n = str(r.get("帳戶") or acct_list[0]).strip()
+        if a_n and a_n not in acct_list:
+            acct_list.append(a_n)
+
+    # ==========================================================
+    # 頂部區塊 0：🏦 多帳戶切換與新增／管理介面（聯動全頁 KPI 與 Trend Chart）
+    # ==========================================================
+    ALL_ACCT_LABEL = "🌐 全部帳戶（總合）"
+    acct_view_options = [ALL_ACCT_LABEL] + acct_list
+
+    with st.container(border=True):
+        if is_mobile:
+            sel_acct_view = st.selectbox("🏦 選擇檢視帳戶（聯動下方總覽與趨勢圖）", acct_view_options, index=0, key="journal_acct_selector")
+        else:
+            ac_sel_col, ac_add_col = st.columns([2.2, 1.4])
+            with ac_sel_col:
+                sel_acct_view = st.radio(
+                    "🏦 選擇檢視帳戶（聯動總覽與 Trend Chart）：",
+                    acct_view_options,
+                    horizontal=True,
+                    key="journal_acct_selector",
+                )
+            with ac_add_col:
+                with st.expander("➕ 新增／管理券商帳戶", expanded=False):
+                    new_acct_name = st.text_input("輸入新帳戶名稱（如：國泰、玉山、複委託）", placeholder="例如：國泰證券", key="input_new_acct_name")
+                    if st.button("➕ 新增帳戶", use_container_width=True, key="btn_add_new_acct"):
+                        clean_a = new_acct_name.strip()
+                        if not clean_a:
+                            st.warning("請輸入帳戶名稱。")
+                        elif clean_a in acct_list:
+                            st.info(f"帳戶「{clean_a}」已存在。")
+                        else:
+                            updated_cfg = dict(st.session_state["cfg"])
+                            updated_cfg["investment_accounts"] = acct_list + [clean_a]
+                            st.session_state["cfg"] = sanitize_config(updated_cfg)
+                            save_finance_config(st.session_state["cfg"])
+                            st.toast(f"✅ 已新增投資帳戶「{clean_a}」！", icon="🏦")
+                            st.rerun()
+                    used_accts = {str(r.get("帳戶") or "") for r in journal_list}
+                    removable_accts = [a for a in acct_list if a not in used_accts and len(acct_list) > 1]
+                    if removable_accts:
+                        del_a = st.selectbox("移除未使用的帳戶", ["(不移除)"] + removable_accts, key="sel_del_acct")
+                        if del_a != "(不移除)" and st.button("🗑️ 移除選取帳戶", use_container_width=True, key="btn_del_acct"):
+                            updated_cfg = dict(st.session_state["cfg"])
+                            updated_cfg["investment_accounts"] = [a for a in acct_list if a != del_a]
+                            st.session_state["cfg"] = sanitize_config(updated_cfg)
+                            save_finance_config(st.session_state["cfg"])
+                            st.toast(f"🗑️ 已移除帳戶「{del_a}」", icon="🏦")
+                            st.rerun()
+
+        if is_mobile:
+            with st.expander("➕ 新增／管理券商帳戶", expanded=False):
+                new_acct_name = st.text_input("輸入新帳戶名稱（如：國泰、玉山、複委託）", placeholder="例如：國泰證券", key="input_new_acct_name_m")
+                if st.button("➕ 新增帳戶", use_container_width=True, key="btn_add_new_acct_m"):
+                    clean_a = new_acct_name.strip()
+                    if clean_a and clean_a not in acct_list:
+                        updated_cfg = dict(st.session_state["cfg"])
+                        updated_cfg["investment_accounts"] = acct_list + [clean_a]
+                        st.session_state["cfg"] = sanitize_config(updated_cfg)
+                        save_finance_config(st.session_state["cfg"])
+                        st.toast(f"✅ 已新增投資帳戶「{clean_a}」！", icon="🏦")
+                        st.rerun()
+
+    # 計算「全部帳戶（總合）」與「各個帳戶」的淨值、MDD 與統計
+    j_tuple_all = tuple(tuple(sorted(item.items())) for item in journal_list)
+    all_daily_df, all_bars_raw, all_stats = build_journal_portfolio_series(j_tuple_all)
+
+    per_acct_results = {}
+    acct_summary_rows = []
+    if all_stats:
+        all_hold_cnt = int((all_bars_raw["買/賣"] == "觀望").sum()) if not all_bars_raw.empty else 0
+        acct_summary_rows.append({
+            "帳戶": ALL_ACCT_LABEL,
+            "含息總淨值(萬)": all_stats["final_nav_wan"],
+            "淨投入成本(萬)": all_stats["net_cost_wan"],
+            "累計配息(萬)": all_stats["cum_div_wan"],
+            "累計含息報酬率(%)": all_stats["total_ret_pct"],
+            "最大回撤 MDD(%)": all_stats["mdd_pct"],
+            "交易 / 觀望": f"{all_stats['trade_count'] - all_hold_cnt} 筆 / {all_hold_cnt} 次",
+        })
+
+    for a_name in acct_list:
+        sub_j = [r for r in journal_list if str(r.get("帳戶") or acct_list[0]).strip() == a_name]
+        if not sub_j:
+            continue
+        sub_tuple = tuple(tuple(sorted(item.items())) for item in sub_j)
+        a_daily, a_bars, a_stats = build_journal_portfolio_series(sub_tuple)
+        per_acct_results[a_name] = (a_daily, a_bars, a_stats)
+        if a_stats:
+            a_hold_cnt = int((a_bars["買/賣"] == "觀望").sum()) if not a_bars.empty else 0
+            acct_summary_rows.append({
+                "帳戶": f"🏦 {a_name}",
+                "含息總淨值(萬)": a_stats["final_nav_wan"],
+                "淨投入成本(萬)": a_stats["net_cost_wan"],
+                "累計配息(萬)": a_stats["cum_div_wan"],
+                "累計含息報酬率(%)": a_stats["total_ret_pct"],
+                "最大回撤 MDD(%)": a_stats["mdd_pct"],
+                "交易 / 觀望": f"{a_stats['trade_count'] - a_hold_cnt} 筆 / {a_hold_cnt} 次",
+            })
+
+    # 決定目前主畫面顯示的資料集（總合 or 單一帳戶）
+    is_all_view = (sel_acct_view == ALL_ACCT_LABEL)
+    if is_all_view:
+        j_daily_df, j_bars_raw, j_stats = all_daily_df, all_bars_raw, all_stats
+        view_badge = "全部帳戶總合"
+    else:
+        j_daily_df, j_bars_raw, j_stats = per_acct_results.get(sel_acct_view, (pd.DataFrame(), pd.DataFrame(), {}))
+        view_badge = f"帳戶：{sel_acct_view}"
+
     j_bars_df = enrich_journal_with_market_snapshot(j_bars_raw, data) if not j_bars_raw.empty else pd.DataFrame()
 
+    # 頂部 KPI（目前檢視帳戶）＋ 總合與各帳戶即時總覽表
     if j_stats:
         hold_watch_cnt = int((j_bars_df["買/賣"] == "觀望").sum()) if not j_bars_df.empty else 0
         trade_exec_cnt = j_stats["trade_count"] - hold_watch_cnt
         render_metrics([
-            ("含息總資產淨值", f"{j_stats['final_nav_wan']:,.2f} 萬", f"含累計配息 +{j_stats['cum_div_wan']:,.2f} 萬"),
+            (f"含息總資產淨值（{view_badge}）", f"{j_stats['final_nav_wan']:,.2f} 萬", f"含累計配息 +{j_stats['cum_div_wan']:,.2f} 萬"),
             ("累計含息報酬率", f"{j_stats['total_ret_pct']:+.2f}%", f"淨投入成本 {j_stats['net_cost_wan']:,.2f} 萬"),
             ("最大回撤 MDD (%)", f"{j_stats['mdd_pct']:.2f}%", "時間加權淨值（排除加碼失真）", "off"),
             ("交易 / 忍住觀望", f"{trade_exec_cnt} 筆 / {hold_watch_cnt} 次", f"目前持股市值 {j_stats['mkt_val_wan']:,.2f} 萬", "off"),
         ])
 
+    if len(acct_summary_rows) > 1:
+        with st.expander("🏦 總合與各帳戶即時績效對照表（點擊收合／展開）", expanded=True):
+            st.dataframe(pd.DataFrame(acct_summary_rows), use_container_width=True, hide_index=True)
+
     # ==========================================================
-    # 區塊 1：📊 含息總資產淨值、回撤幅度 (MDD%) 與買賣點位圖
+    # 區塊 1：📊 含息總資產淨值、回撤幅度 (MDD%) 與買賣點位圖（聯動總合與各帳戶）
     # ==========================================================
     if not j_daily_df.empty and not j_bars_df.empty:
-        st.subheader("📊 含息總資產淨值、回撤幅度 (MDD%) 與買賣點位圖")
+        st.subheader(f"📊 含息總資產淨值、回撤幅度 (MDD%) 與買賣點位圖 — 【{view_badge}】")
 
-        # 輕量級篩選器：時間區間 + 標的篩選（避免長期紀錄後圖表過擠）
         all_j_syms = sorted(j_bars_df["股票代號"].dropna().unique().tolist())
         if is_mobile:
             j_range_opt = st.selectbox("顯示區間", ["全部", "近 6 個月", "近 3 個月", "近 1 個月"], index=0, key="j_chart_range")
             j_sym_filter = st.multiselect("篩選買賣柱狀標的（空白＝全部）", options=all_j_syms, default=[], key="j_chart_syms")
+            show_acct_overlay = st.checkbox("疊加顯示各帳戶淨值曲線", value=(len(per_acct_results) > 1), key="j_chart_acct_overlay") if is_all_view and len(per_acct_results) > 1 else False
         else:
-            jf1, jf2 = st.columns([1.0, 2.0])
+            jf1, jf2, jf3 = st.columns([1.15, 1.55, 0.9])
             with jf1:
                 j_range_opt = st.radio("顯示區間：", ["全部", "近 6 個月", "近 3 個月", "近 1 個月"], horizontal=True, key="j_chart_range")
             with jf2:
                 j_sym_filter = st.multiselect("篩選買賣柱狀標的（留空顯示全部）：", options=all_j_syms, default=[], key="j_chart_syms")
+            with jf3:
+                show_acct_overlay = st.checkbox("疊加各帳戶淨值線", value=(len(per_acct_results) > 1), key="j_chart_acct_overlay") if is_all_view and len(per_acct_results) > 1 else False
 
         max_j_dt = j_daily_df.index.max()
         if j_range_opt == "近 6 個月":
@@ -2477,26 +2701,26 @@ elif nav_page == "📓 個人投資日誌":
         if j_sym_filter:
             plot_bars = plot_bars[plot_bars["股票代號"].isin(j_sym_filter)]
 
-        st.caption("柱狀圖說明：**往上代表買進金額（萬）、往下代表賣出金額（萬）**，同日多檔自動堆疊；**色階代表報酬率（%），越紅色賺越多、越綠色賠越多**。MDD 已採用時間加權淨值計算，不會因加碼投入新資金而失真歸零。")
+        st.caption("柱狀圖說明：**往上代表買進金額（萬）、往下代表賣出金額（萬）**，同日多檔自動堆疊；**色階代表報酬率（%），越紅色賺越多、越綠色賠越多**。切換上方帳戶即會即時聯動整張趨勢圖。")
 
         fig_j = make_subplots(
             rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
             row_heights=[0.42, 0.24, 0.34],
             subplot_titles=(
-                "總資產淨值曲線（萬元 TWD｜含累計配息）",
-                "真實回撤幅度 MDD (%｜時間加權排除加碼干擾)",
-                "買進／賣出金額柱狀圖（往上買、往下賣｜色階＝報酬率 %：越紅賺越多、越綠賠越多）"
+                f"總資產淨值曲線（萬元 TWD｜{view_badge}｜含累計配息）",
+                f"真實回撤幅度 MDD (%｜{view_badge}｜時間加權排除加碼干擾)",
+                f"買進／賣出金額柱狀圖（{view_badge}｜往上買、往下賣｜色階＝報酬率 %）"
             )
         )
 
-        # Row 1: 含息總資產淨值曲線 + 淨投入成本線
+        # Row 1: 含息總資產淨值曲線 + 淨投入成本線 + (總合模式下可選疊加各帳戶獨立淨值曲線)
         fig_j.add_trace(
             go.Scatter(
                 x=plot_daily.index, y=plot_daily["含息總淨值(萬)"],
-                name="含息總資產淨值 (萬)", mode="lines",
-                line=dict(color="#38bdf8", width=2.4),
+                name=f"{view_badge} 淨值 (萬)", mode="lines",
+                line=dict(color="#38bdf8", width=2.6),
                 fill="tozeroy", fillcolor="rgba(56, 189, 248, 0.10)",
-                hovertemplate="含息總淨值: %{y:,.2f} 萬<extra></extra>"
+                hovertemplate=f"{view_badge} 含息淨值: %{{y:,.2f}} 萬<extra></extra>"
             ),
             row=1, col=1
         )
@@ -2510,6 +2734,24 @@ elif nav_page == "📓 個人投資日誌":
             row=1, col=1
         )
 
+        if is_all_view and show_acct_overlay:
+            acct_palette = ["#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#fb7185", "#2dd4bf"]
+            for idx_a, (a_name, (a_ddf, _, _)) in enumerate(per_acct_results.items()):
+                if a_ddf.empty:
+                    continue
+                sub_a = a_ddf.loc[a_ddf.index >= cutoff_j]
+                if sub_a.empty:
+                    continue
+                fig_j.add_trace(
+                    go.Scatter(
+                        x=sub_a.index, y=sub_a["含息總淨值(萬)"],
+                        name=f"🏦 {a_name} 淨值", mode="lines",
+                        line=dict(color=acct_palette[idx_a % len(acct_palette)], width=1.6, dash="dot"),
+                        hovertemplate=f"🏦 {a_name}: %{{y:,.2f}} 萬<extra></extra>"
+                    ),
+                    row=1, col=1
+                )
+
         # Row 2: 真實回撤幅度 MDD (%)
         fig_j.add_trace(
             go.Scatter(
@@ -2522,20 +2764,19 @@ elif nav_page == "📓 個人投資日誌":
             row=2, col=1
         )
 
-        # Row 3: 買進／賣出金額柱狀圖（修正稀疏日期柱寬過寬問題，並用柔和灰白代表 0%）
+        # Row 3: 買進／賣出金額柱狀圖
         trade_only_bars = plot_bars[plot_bars["買/賣"].isin(["買", "賣"])]
         if not trade_only_bars.empty:
             max_abs_roi = max(15.0, float(trade_only_bars["報酬率(%)"].abs().max()))
             span_days = max(7, int((plot_daily.index.max() - plot_daily.index.min()).days))
-            # 動態計算合理柱寬（毫秒）：介於 1.2 天 ~ 4.5 天之間，避免交易少時柱子過粗
             bar_width_ms = int(min(4.5, max(1.2, span_days * 0.045)) * 24 * 3600 * 1000)
 
             custom_colorscale = [
-                [0.0, "#059669"],   # 深綠（賠最多）
-                [0.35, "#6ee7b7"],  # 淺綠（小賠）
-                [0.5, "#cbd5e1"],   # 柔和淺灰（0%，暗色背景下不刺眼且文字清晰）
-                [0.65, "#fca5a5"],  # 淺紅（小賺）
-                [1.0, "#dc2626"],   # 深紅（賺最多）
+                [0.0, "#059669"],
+                [0.35, "#6ee7b7"],
+                [0.5, "#cbd5e1"],
+                [0.65, "#fca5a5"],
+                [1.0, "#dc2626"],
             ]
 
             for idx_b, (_, b_row) in enumerate(trade_only_bars.iterrows()):
@@ -2544,8 +2785,9 @@ elif nav_page == "📓 個人投資日誌":
                 c90_txt = f"{b_row['後90D變化(%)']:+.1f}%" if pd.notna(b_row.get("後90D變化(%)")) else "未滿90日"
                 tw_s_t = f"{b_row['台股S值']:+.2f}" if pd.notna(b_row.get("台股S值")) else "N/A"
                 us_s_t = f"{b_row['美股S值']:+.2f}" if pd.notna(b_row.get("美股S值")) else "N/A"
+                acct_tag = b_row.get("帳戶", "")
                 hover_txt = (
-                    f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
+                    f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜[{acct_tag}] {b_row['股票代號']} ({b_row['買/賣']})</b><br>"
                     f"類型：{b_row['交易類型']}｜資金：{b_row['資金來源']}<br>"
                     f"張數：{b_row['張數']:g} 張｜價格：{b_row['價格']:g}｜金額：{b_row['金額(萬)']:,.2f} 萬<br>"
                     f"報酬率：{b_row['報酬率(%)']:+.2f}%（後30D：{c30_txt}｜後90D：{c90_txt}）<br>"
@@ -2554,6 +2796,7 @@ elif nav_page == "📓 個人投資日誌":
                     f"預期劇本：{b_row['預期劇本'] or '無'}<br>"
                     f"日誌：{b_row['日誌'] or '無'}"
                 )
+                bar_lbl = f"[{acct_tag}] {b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%" if is_all_view else f"{b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%"
                 fig_j.add_trace(
                     go.Bar(
                         x=[b_row["日期"]],
@@ -2561,7 +2804,7 @@ elif nav_page == "📓 個人投資日誌":
                         width=bar_width_ms,
                         name=f"{b_row['股票代號']} ({b_row['買/賣']})",
                         showlegend=False,
-                        text=[f"{b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%"],
+                        text=[bar_lbl],
                         textposition="auto",
                         textfont=dict(size=10),
                         marker=dict(
@@ -2600,30 +2843,143 @@ elif nav_page == "📓 個人投資日誌":
         fig_j.update_yaxes(title_text="買(+)/賣(-) 萬", gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
         show_chart(fig_j, mobile_height=680)
     else:
-        st.info("請於下方新增至少一筆買進紀錄並儲存，系統將自動繪製含息淨值曲線、MDD% 與買賣柱狀圖。")
+        st.info(f"「{view_badge}」目前尚無交易紀錄。請於下方日誌表新增，或直接使用「📸 懶人截圖辨識」匯入。")
 
     st.divider()
 
     # ==========================================================
-    # 區塊 2：📝 股票投資日誌表（快速記一筆表單 + 完整明細編輯表）
+    # 區塊 2：📝 股票投資日誌表（快速記一筆 + 完整編輯表 + 懶人截圖 AI 辨識）
     # ==========================================================
     unreviewed_cnt = sum(1 for r in journal_list if not str(r.get("事後檢討") or "").strip())
     jh1, jh2 = st.columns([2.2, 1.0]) if not is_mobile else (st.container(), st.container())
     with jh1:
-        st.subheader("📝 股票投資日誌表（紀錄買賣、紀律標籤、心情與事後檢討）")
+        st.subheader("📝 股票投資日誌表（紀錄買賣、帳戶、紀律標籤、心情與事後檢討）")
     with jh2:
         if unreviewed_cnt > 0:
             st.warning(f"🔔 尚有 **{unreviewed_cnt} 筆** 未填「事後檢討」")
 
-    # 快速新增表單（解決 12 欄表格需要左右滑動輸入的痛點，同時提供當下系統位階參考）
-    with st.expander("➕ 快速記一筆交易（推薦：免左右滑動，自動對照當下系統訊號）", expanded=False):
+    # 懶人專用：📸 上傳券商截圖，AI 自動辨識 日期 / 動作 / 股票代號 / 張數 / 價格
+    with st.container(border=True):
+        st.markdown("##### 📸 懶人記帳：上傳券商成交回報／對帳單截圖（AI 自動抓取日期、動作、代號、張數、價格）")
+        if is_mobile:
+            ocr_def_acct = st.selectbox("預設歸屬帳戶（若截圖看得出券商會自動辨識）", acct_list, index=0 if is_all_view else acct_list.index(sel_acct_view), key="ocr_def_acct")
+            ocr_def_type = st.selectbox("預設交易類型", ["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], key="ocr_def_type")
+            ocr_def_fund = st.selectbox("預設資金來源", ["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], key="ocr_def_fund")
+        else:
+            oc1, oc2, oc3 = st.columns(3)
+            ocr_def_acct = oc1.selectbox("預設歸屬帳戶（AI 會優先辨識截圖券商）", acct_list, index=0 if is_all_view else acct_list.index(sel_acct_view), key="ocr_def_acct")
+            ocr_def_type = oc2.selectbox("預設交易類型", ["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], key="ocr_def_type")
+            ocr_def_fund = oc3.selectbox("預設資金來源", ["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], key="ocr_def_fund")
+
+        ocr_files = st.file_uploader(
+            "拖曳或選擇券商成交回報／對帳單截圖（支援同時上傳多張 PNG / JPG / WEBP，零股會自動換算為張數）",
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            key="journal_ocr_uploader",
+        )
+
+        if ocr_files:
+            if st.button("🤖 AI 自動辨識截圖並預覽結果", type="primary", use_container_width=True, key="btn_run_journal_ocr"):
+                with st.spinner(f"正在使用 {ai_model_name} 辨識 {len(ocr_files)} 張交易截圖..."):
+                    extracted_rows, ocr_err = extract_trades_from_screenshots(
+                        active_api_key, ai_model_name, ocr_files, ocr_def_acct, acct_list
+                    )
+                if ocr_err:
+                    st.error(f"辨識過程中發生錯誤：{ocr_err}")
+                if extracted_rows:
+                    st.session_state["ocr_extracted_trades"] = extracted_rows
+                    st.toast(f"✅ 成功從截圖抓出 {len(extracted_rows)} 筆交易，請確認下方預覽後一鍵匯入！", icon="📸")
+                elif not ocr_err:
+                    st.warning("截圖中未辨識到股票交易紀錄，請確認圖片清晰且包含成交明細。")
+
+        if st.session_state.get("ocr_extracted_trades"):
+            st.markdown("**🔎 AI 辨識預覽（可直接微調數字或刪除非交易列，確認無誤後按下方按鈕匯入）：**")
+            ocr_prev_df = pd.DataFrame(st.session_state["ocr_extracted_trades"])
+            if not ocr_prev_df.empty:
+                ocr_prev_df["日期"] = pd.to_datetime(ocr_prev_df["日期"]).dt.date
+            # 確保辨識出的新帳戶也在選項內
+            ocr_acct_opts = list(acct_list)
+            for a_val in ocr_prev_df.get("帳戶", []):
+                if a_val and a_val not in ocr_acct_opts:
+                    ocr_acct_opts.append(a_val)
+
+            edited_ocr_df = st.data_editor(
+                ocr_prev_df,
+                num_rows="dynamic",
+                use_container_width=True,
+                column_config={
+                    "日期": st.column_config.DateColumn("日期", format="YYYY-MM-DD", required=True),
+                    "帳戶": st.column_config.SelectboxColumn("帳戶", options=ocr_acct_opts, default=ocr_def_acct, required=True),
+                    "買/賣": st.column_config.SelectboxColumn("動作", options=["買", "賣", "觀望"], default="買", required=True),
+                    "股票代號": st.column_config.TextColumn("股票代號", required=True),
+                    "張數": st.column_config.NumberColumn("張數", min_value=0.0, max_value=10000.0, step=0.01, format="%.3f"),
+                    "價格": st.column_config.NumberColumn("價格（0自動抓收盤）", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f"),
+                    "來源截圖": st.column_config.TextColumn("來源截圖", disabled=True),
+                },
+                key="editor_ocr_preview",
+            )
+            ob1, ob2 = st.columns([2.2, 0.8]) if not is_mobile else (st.container(), st.container())
+            with ob1:
+                if st.button("✅ 確認匯入至個人投資日誌", type="primary", use_container_width=True, key="btn_confirm_ocr_import"):
+                    recs_to_add = edited_ocr_df.dropna(how="all").to_dict("records")
+                    pairs_zero = []
+                    for r in recs_to_add:
+                        sym = str(r.get("股票代號") or "").strip().upper()
+                        dt_s = _to_date_str(r.get("日期"), datetime.date.today().strftime("%Y-%m-%d"))
+                        px_v = float(r.get("價格") or 0.0)
+                        if sym and px_v <= 0.0:
+                            pairs_zero.append((sym, dt_s))
+                    closes_map = fetch_journal_close_prices(tuple(sorted(set(pairs_zero)))) if pairs_zero else {}
+
+                    new_items = []
+                    for r in recs_to_add:
+                        sym = str(r.get("股票代號") or "").strip().upper()
+                        if not sym:
+                            continue
+                        dt_s = _to_date_str(r.get("日期"), datetime.date.today().strftime("%Y-%m-%d"))
+                        px_v = float(r.get("價格") or 0.0)
+                        if px_v <= 0.0:
+                            px_v = closes_map.get((sym, dt_s), 0.0)
+                        new_items.append({
+                            "日期": dt_s,
+                            "帳戶": str(r.get("帳戶") or ocr_def_acct).strip(),
+                            "買/賣": str(r.get("買/賣") or "買").strip(),
+                            "股票代號": sym,
+                            "張數": float(r.get("張數") or 0.0),
+                            "價格": px_v,
+                            "交易類型": ocr_def_type,
+                            "資金來源": ocr_def_fund,
+                            "心情指數": "😐 普通",
+                            "滿分十分": 7,
+                            "預期劇本": "",
+                            "日誌": f"截圖匯入 ({r.get('來源截圖', '')})",
+                            "事後檢討": "",
+                        })
+                    if new_items:
+                        updated_cfg = dict(st.session_state["cfg"])
+                        updated_cfg["investment_journal"] = list(updated_cfg.get("investment_journal", [])) + new_items
+                        st.session_state["cfg"] = sanitize_config(updated_cfg)
+                        save_finance_config(st.session_state["cfg"])
+                        st.session_state["ocr_extracted_trades"] = None
+                        st.cache_data.clear()
+                        st.toast(f"🎉 已成功匯入 {len(new_items)} 筆交易並更新全頁圖表！", icon="✅")
+                        st.rerun()
+            with ob2:
+                if st.button("🗑️ 清除預覽", use_container_width=True, key="btn_clear_ocr_preview"):
+                    st.session_state["ocr_extracted_trades"] = None
+                    st.rerun()
+
+    # 快速新增表單（免左右滑動）
+    with st.expander("➕ 手動快速記一筆交易（自動對照當下系統訊號）", expanded=False):
         st.info(
             f"📌 **目前系統位階參考（{latest_date}）**：台股 0050 `S={latest['tw_S']:+.2f}`（{tw_sig_txt.split('：')[0]}）｜"
             f"美股 QQQ `S={latest['us_S']:+.2f}`（{us_sig_txt.split('：')[0]}）"
         )
         with st.form("quick_add_journal_form", clear_on_submit=True):
+            def_qa_acct_idx = 0 if is_all_view else acct_list.index(sel_acct_view)
             if is_mobile:
                 q_date = st.date_input("交易日期", value=datetime.date.today(), key="qa_date")
+                q_acct = st.selectbox("券商帳戶", acct_list, index=def_qa_acct_idx, key="qa_acct")
                 q_side = st.selectbox("動作（買 / 賣 / 觀望）", ["買", "賣", "觀望"], key="qa_side", help="選「觀望」可紀錄忍住未下單的決定，系統仍會自動追蹤後 30D／90D 驗證是否避開回檔")
                 q_sym = st.text_input("股票代號", value="0050", key="qa_sym")
                 q_lots = st.number_input("張數（觀望可填 0）", min_value=0.0, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
@@ -2633,12 +2989,13 @@ elif nav_page == "📓 個人投資日誌":
                 q_mood = st.selectbox("心情指數", ["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"], key="qa_mood")
                 q_score = st.slider("決策清晰度（1~10：下單時內心是否平靜且符合原則？）", 1, 10, 7, key="qa_score")
             else:
-                qr1c1, qr1c2, qr1c3, qr1c4, qr1c5 = st.columns([1.1, 0.7, 0.9, 0.8, 1.2])
+                qr1c1, qr1c2, qr1c3, qr1c4, qr1c5, qr1c6 = st.columns([1.05, 0.9, 0.7, 0.85, 0.8, 1.15])
                 q_date = qr1c1.date_input("交易日期", value=datetime.date.today(), key="qa_date")
-                q_side = qr1c2.selectbox("動作", ["買", "賣", "觀望"], key="qa_side", help="選「觀望」可紀錄忍住未下單的決定，不影響持倉但仍追蹤後 30D／90D")
-                q_sym = qr1c3.text_input("股票代號", value="0050", key="qa_sym")
-                q_lots = qr1c4.number_input("張數(觀望填0)", min_value=0.0, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
-                q_px = qr1c5.number_input("價格（0＝自動抓收盤）", min_value=0.0, max_value=100000.0, value=0.0, step=0.1, key="qa_px")
+                q_acct = qr1c2.selectbox("券商帳戶", acct_list, index=def_qa_acct_idx, key="qa_acct")
+                q_side = qr1c3.selectbox("動作", ["買", "賣", "觀望"], key="qa_side", help="選「觀望」可紀錄忍住未下單的決定，不影響持倉但仍追蹤後 30D／90D")
+                q_sym = qr1c4.text_input("股票代號", value="0050", key="qa_sym")
+                q_lots = qr1c5.number_input("張數(觀望填0)", min_value=0.0, max_value=10000.0, value=1.0, step=1.0, key="qa_lots")
+                q_px = qr1c6.number_input("價格（0＝自動抓收盤）", min_value=0.0, max_value=100000.0, value=0.0, step=0.1, key="qa_px")
 
                 qr2c1, qr2c2, qr2c3, qr2c4 = st.columns([1.0, 1.0, 1.0, 1.2])
                 q_type = qr2c1.selectbox("交易類型", ["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], key="qa_type")
@@ -2661,7 +3018,7 @@ elif nav_page == "📓 個人投資日誌":
                         fetched_one = fetch_journal_close_prices(((sym_clean, dt_s),))
                         final_px = fetched_one.get((sym_clean, dt_s), 0.0)
                     new_rec = {
-                        "日期": dt_s, "買/賣": q_side, "股票代號": sym_clean, "張數": float(q_lots),
+                        "日期": dt_s, "帳戶": q_acct, "買/賣": q_side, "股票代號": sym_clean, "張數": float(q_lots),
                         "價格": final_px, "交易類型": q_type, "資金來源": q_fund,
                         "心情指數": q_mood, "滿分十分": int(q_score),
                         "預期劇本": q_plan.strip(), "日誌": q_note.strip(), "事後檢討": ""
@@ -2671,17 +3028,17 @@ elif nav_page == "📓 個人投資日誌":
                     st.session_state["cfg"] = sanitize_config(updated_cfg)
                     save_finance_config(st.session_state["cfg"])
                     st.cache_data.clear()
-                    st.toast(f"✅ 已新增 {dt_s} {q_side} {sym_clean}（價格 {final_px:.2f}）！", icon="🎉")
+                    st.toast(f"✅ 已新增 [{q_acct}] {dt_s} {q_side} {sym_clean}（價格 {final_px:.2f}）！", icon="🎉")
                     st.rerun()
 
-    st.caption("也可直接在下表批次修改、補寫「事後檢討」或刪除列；新增列「價格」留 `0` 按儲存會自動帶入該日收盤價。")
+    st.caption("也可直接在下表批次修改、指定「帳戶」、補寫「事後檢討」或刪除列；新增列「價格」留 `0` 按儲存會自動帶入該日收盤價。")
 
     with st.form("investment_journal_form"):
-        j_cols = ["日期", "買/賣", "股票代號", "張數", "價格", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
+        j_cols = ["日期", "帳戶", "買/賣", "股票代號", "張數", "價格", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
         j_in_df = pd.DataFrame(journal_list) if journal_list else pd.DataFrame(columns=j_cols)
         for col_c in j_cols:
             if col_c not in j_in_df.columns:
-                j_in_df[col_c] = ""
+                j_in_df[col_c] = acct_list[0] if col_c == "帳戶" else ""
         j_in_df = j_in_df[j_cols]
         if not j_in_df.empty:
             j_in_df["日期"] = pd.to_datetime(j_in_df["日期"]).dt.date
@@ -2692,6 +3049,7 @@ elif nav_page == "📓 個人投資日誌":
             use_container_width=True,
             column_config={
                 "日期": st.column_config.DateColumn("日期", format="YYYY-MM-DD", default=datetime.date.today(), required=True),
+                "帳戶": st.column_config.SelectboxColumn("帳戶", options=acct_list, default=acct_list[0] if is_all_view else sel_acct_view, required=True),
                 "買/賣": st.column_config.SelectboxColumn("動作", options=["買", "賣", "觀望"], default="買", required=True, help="選「觀望」代表忍住沒下單，不影響淨值但仍追蹤 30D／90D 走勢"),
                 "股票代號": st.column_config.TextColumn("股票代號", default="0050", required=True),
                 "張數": st.column_config.NumberColumn("張數", min_value=0.0, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
@@ -2768,32 +3126,34 @@ elif nav_page == "📓 個人投資日誌":
         )
 
     # ==========================================================
-    # 區塊 3：🔍 紀律、情緒與資金來源歸因統計
+    # 區塊 3：🔍 紀律、帳戶、情緒與資金來源歸因統計
     # ==========================================================
     if not j_bars_df.empty:
         st.divider()
-        st.subheader("🔍 紀律、情緒與資金來源歸因統計")
-        st.caption("把「照紀律下單」與「情緒主觀操作」、以及「自有現金」與「質押借貸」的績效分開檢視，抓出最賺錢與最傷績效的習慣。")
-        at1, at2, at3, at4, at5 = st.tabs([
-            "🎯 交易類型歸因", "😄 心情指數歸因", "🏦 資金來源歸因",
+        st.subheader(f"🔍 紀律、帳戶、情緒與資金來源歸因統計 — 【{view_badge}】")
+        st.caption("把「不同券商帳戶」、「照紀律下單」與「情緒主觀操作」、以及「自有現金」與「質押借貸」的績效分開檢視。")
+        at1, at2, at3, at4, at5, at6 = st.tabs([
+            "🏦 帳戶別歸因", "🎯 交易類型歸因", "😄 心情指數歸因", "💳 資金來源歸因",
             "📦 日誌推算持倉與均價", "📡 當下 S 值與後 30D／90D 追蹤"
         ])
 
         with at1:
-            st.dataframe(build_journal_attribution_table(j_bars_df, "交易類型"), use_container_width=True, hide_index=True)
+            st.dataframe(build_journal_attribution_table(j_bars_df, "帳戶"), use_container_width=True, hide_index=True)
         with at2:
-            st.dataframe(build_journal_attribution_table(j_bars_df, "心情指數"), use_container_width=True, hide_index=True)
+            st.dataframe(build_journal_attribution_table(j_bars_df, "交易類型"), use_container_width=True, hide_index=True)
         with at3:
-            st.dataframe(build_journal_attribution_table(j_bars_df, "資金來源"), use_container_width=True, hide_index=True)
+            st.dataframe(build_journal_attribution_table(j_bars_df, "心情指數"), use_container_width=True, hide_index=True)
         with at4:
+            st.dataframe(build_journal_attribution_table(j_bars_df, "資金來源"), use_container_width=True, hide_index=True)
+        with at5:
             h_rows = j_stats.get("holdings_rows", [])
             if h_rows:
                 st.dataframe(pd.DataFrame(h_rows), use_container_width=True, hide_index=True)
-                st.caption("ℹ️ 依上方投資日誌逐筆買賣推算之各標的剩餘張數、移動平均成本、累計配息與含息損益。")
+                st.caption(f"ℹ️ 依【{view_badge}】逐筆買賣推算之各標的剩餘張數、移動平均成本、累計配息與含息損益。")
             else:
                 st.info("目前日誌無剩餘持倉。")
-        with at5:
-            track_cols = ["日期", "買/賣", "股票代號", "交易類型", "資金來源", "價格", "報酬率(%)", "後30D變化(%)", "後90D變化(%)", "台股S值", "美股S值", "台股VIX積分", "美股VXN積分"]
+        with at6:
+            track_cols = ["日期", "帳戶", "買/賣", "股票代號", "交易類型", "資金來源", "價格", "報酬率(%)", "後30D變化(%)", "後90D變化(%)", "台股S值", "美股S值", "台股VIX積分", "美股VXN積分"]
             track_disp = j_bars_df[[c for c in track_cols if c in j_bars_df.columns]].copy()
             track_disp["日期"] = pd.to_datetime(track_disp["日期"]).dt.strftime("%Y-%m-%d")
             st.dataframe(track_disp.sort_values("日期", ascending=False), use_container_width=True, hide_index=True)
@@ -2803,7 +3163,7 @@ elif nav_page == "📓 個人投資日誌":
         # 區塊 4：🤖 AI 交易行為與紀律覆盤（重點卡片 + 可收合／展開詳細分析）
         # ==========================================================
         st.divider()
-        st.subheader("🤖 AI 交易行為與紀律覆盤")
+        st.subheader(f"🤖 AI 交易行為與紀律覆盤 — 【{view_badge}】")
         st.caption("直出重點摘要卡片（總評＋3 條關鍵盲點＋3 條鐵律），細節預設收合，避免畫面過長。")
 
         ac1, ac2 = st.columns([2.2, 1.0]) if not is_mobile else (st.container(), st.container())
@@ -2823,7 +3183,9 @@ elif nav_page == "📓 個人投資日誌":
                     j_export = j_bars_df.copy()
                     j_export["日期"] = pd.to_datetime(j_export["日期"]).dt.strftime("%Y-%m-%d")
                     review_payload = {
+                        "檢視範圍": view_badge,
                         "組合統計": {k: v for k, v in j_stats.items() if k != "holdings_rows"},
+                        "帳戶別歸因": build_journal_attribution_table(j_bars_df, "帳戶").to_dict("records"),
                         "交易類型歸因": build_journal_attribution_table(j_bars_df, "交易類型").to_dict("records"),
                         "心情指數歸因": build_journal_attribution_table(j_bars_df, "心情指數").to_dict("records"),
                         "資金來源歸因": build_journal_attribution_table(j_bars_df, "資金來源").to_dict("records"),
@@ -2850,12 +3212,11 @@ elif nav_page == "📓 個人投資日誌":
   ],
   "detail_discipline": "紀律 vs 情緒詳細分析（最多 3 句）",
   "detail_timing": "市場位階 (S值/VIX) 與後 30D/90D 進出場檢討（最多 3 句）",
-  "detail_leverage": "資金來源與質押/槓桿品質檢核（最多 3 句）"
+  "detail_leverage": "資金來源、多帳戶配置與槓桿品質檢核（最多 3 句）"
 }}"""
                     with st.spinner("Gemini 正在提煉交易覆盤重點..."):
                         resp_ai = client.models.generate_content(model=ai_model_name, contents=review_prompt)
                         raw_txt = (resp_ai.text or "").strip()
-                        # 嘗試解析結構化 JSON
                         cleaned_json = raw_txt
                         if "```" in cleaned_json:
                             parts = cleaned_json.split("```")
@@ -2904,9 +3265,9 @@ elif nav_page == "📓 個人投資日誌":
                                 st.markdown(f"{idx_r}. {it}")
 
                 with st.expander("📖 展開完整分項深度分析（紀律／位階／資金細節）", expanded=False):
-                    st.markdown(f"**1. 紀律 vs 情緒診斷**\n\n{rev_obj.get('detail_discipline', '無')}")
-                    st.markdown(f"**2. 市場位階與進出場檢討**\n\n{rev_obj.get('detail_timing', '無')}")
-                    st.markdown(f"**3. 資金來源與槓桿品質檢核**\n\n{rev_obj.get('detail_leverage', '無')}")
+                    st.markdown("**1. 紀律 vs 情緒診斷**\n\n" + str(rev_obj.get("detail_discipline", "無")))
+                    st.markdown("**2. 市場位階與進出場檢討**\n\n" + str(rev_obj.get("detail_timing", "無")))
+                    st.markdown("**3. 資金來源與槓桿品質檢核**\n\n" + str(rev_obj.get("detail_leverage", "無")))
             else:
                 raw_fallback = rev_obj.get("raw_text", str(rev_obj)) if isinstance(rev_obj, dict) else str(rev_obj)
                 with st.expander("📋 AI 交易行為覆盤報告（點擊收合／展開）", expanded=True):
