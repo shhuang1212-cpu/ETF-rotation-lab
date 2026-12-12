@@ -521,7 +521,7 @@ def compute_daily_metrics_range(
         SELECT r.t0_date, e.direction, e.weight, r.car_1d
         FROM event_reactions r
         JOIN events e ON r.event_id = e.event_id
-        WHERE r.ticker = ? AND r.car_1d IS NOT NULL
+        WHERE r.ticker = ? AND r.t0_date IS NOT NULL
         """
         ev_df = pd.read_sql_query(q, conn, params=(ticker,))
 
@@ -538,20 +538,50 @@ def compute_daily_metrics_range(
             ):
                 df_calc[col] = np.nan
         else:
-            ev_df["t0_date"] = pd.to_datetime(ev_df["t0_date"]).dt.normalize()
-            pos_df = ev_df[ev_df["direction"] > 0].copy()
-            neg_df = ev_df[ev_df["direction"] < 0].copy()
+            ev_df["t0_key"] = pd.to_datetime(ev_df["t0_date"]).dt.strftime("%Y-%m-%d")
+            td_keys = td_index.strftime("%Y-%m-%d")
 
-            pos_df["w_car"] = pos_df["weight"] * pos_df["car_1d"]
-            neg_df["w_ncar"] = neg_df["weight"] * (-neg_df["car_1d"])
+            pos_all = ev_df[ev_df["direction"] > 0].copy()
+            neg_all = ev_df[ev_df["direction"] < 0].copy()
 
-            daily_pos_w = pos_df.groupby("t0_date")["weight"].sum().reindex(td_index, fill_value=0.0)
-            daily_pos_wc = pos_df.groupby("t0_date")["w_car"].sum().reindex(td_index, fill_value=0.0)
-            daily_pos_cnt = pos_df.groupby("t0_date")["weight"].count().reindex(td_index, fill_value=0)
+            daily_pos_w = pd.Series(
+                pos_all.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            daily_pos_cnt = pd.Series(
+                pos_all.groupby("t0_key")["weight"].count().reindex(td_keys, fill_value=0).values,
+                index=td_index,
+            )
+            daily_neg_w = pd.Series(
+                neg_all.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            daily_neg_cnt = pd.Series(
+                neg_all.groupby("t0_key")["weight"].count().reindex(td_keys, fill_value=0).values,
+                index=td_index,
+            )
 
-            daily_neg_w = neg_df.groupby("t0_date")["weight"].sum().reindex(td_index, fill_value=0.0)
-            daily_neg_wc = neg_df.groupby("t0_date")["w_ncar"].sum().reindex(td_index, fill_value=0.0)
-            daily_neg_cnt = neg_df.groupby("t0_date")["weight"].count().reindex(td_index, fill_value=0)
+            pos_car = pos_all[pos_all["car_1d"].notna()].copy()
+            neg_car = neg_all[neg_all["car_1d"].notna()].copy()
+            pos_car["w_car"] = pos_car["weight"] * pos_car["car_1d"]
+            neg_car["w_ncar"] = neg_car["weight"] * (-neg_car["car_1d"])
+
+            daily_pos_w_car = pd.Series(
+                pos_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            daily_pos_wc = pd.Series(
+                pos_car.groupby("t0_key")["w_car"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            daily_neg_w_car = pd.Series(
+                neg_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            daily_neg_wc = pd.Series(
+                neg_car.groupby("t0_key")["w_ncar"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
 
             df_calc["pos_count"] = daily_pos_cnt
             df_calc["neg_count"] = daily_neg_cnt
@@ -559,11 +589,11 @@ def compute_daily_metrics_range(
             df_calc["neg_w"] = daily_neg_w
 
             for w in (w_s, w_m, w_l):
-                sum_pw = daily_pos_w.rolling(w, min_periods=1).sum()
+                sum_pw = daily_pos_w_car.rolling(w, min_periods=1).sum()
                 sum_pwc = daily_pos_wc.rolling(w, min_periods=1).sum()
                 df_calc[f"r_pos_{w}d"] = np.where(sum_pw > 0, sum_pwc / sum_pw, np.nan)
 
-                sum_nw = daily_neg_w.rolling(w, min_periods=1).sum()
+                sum_nw = daily_neg_w_car.rolling(w, min_periods=1).sum()
                 sum_nwc = daily_neg_wc.rolling(w, min_periods=1).sum()
                 df_calc[f"r_neg_{w}d"] = np.where(sum_nw > 0, sum_nwc / sum_nw, np.nan)
 
