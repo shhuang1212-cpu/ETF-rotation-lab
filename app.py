@@ -2114,8 +2114,7 @@ elif nav_page == "📰 NRS 情緒觀測":
             st.subheader("📡 核心標的即時情緒狀態卡")
             has_uncalibrated_pz_nz = False
 
-            def _render_nrs_card(container, item):
-                nonlocal has_uncalibrated_pz_nz
+            def _render_nrs_card(container, item) -> bool:
                 tk = str(item.get("ticker", ""))
                 dt_s = str(item.get("as_of_date", ""))
                 pos_c = int(item.get("pos_count", 0) or 0)
@@ -2129,8 +2128,10 @@ elif nav_page == "📰 NRS 情緒觀測":
                 bot_s = item.get("bottom_score")
                 top_s = item.get("top_score")
 
-                if (pz_v is not None and abs(float(pz_v)) > 3.6) or (nz_v is not None and abs(float(nz_v)) > 3.6):
-                    has_uncalibrated_pz_nz = True
+                is_uncal = bool(
+                    (pz_v is not None and abs(float(pz_v)) > 3.6)
+                    or (nz_v is not None and abs(float(nz_v)) > 3.6)
+                )
 
                 act_d = active_days_by_tk.get(tk, 0)
                 prog_ratio = min(1.0, max(0.0, act_d / 15.0))
@@ -2149,14 +2150,17 @@ elif nav_page == "📰 NRS 情緒觀測":
                     b_str = "暖機" if bot_s is None else f"{float(bot_s):.0f}"
                     t_str = "暖機" if top_s is None else f"{float(top_s):.0f}"
                     c_d.markdown(f"• 轉折分 底/頂：`{b_str} / {t_str}`")
+                return is_uncal
 
             if is_mobile:
                 for it in latest_list:
-                    _render_nrs_card(st, it)
+                    if _render_nrs_card(st, it):
+                        has_uncalibrated_pz_nz = True
             else:
                 card_cols = st.columns(len(latest_list))
                 for col_i, it in zip(card_cols, latest_list):
-                    _render_nrs_card(col_i, it)
+                    if _render_nrs_card(col_i, it):
+                        has_uncalibrated_pz_nz = True
 
             if has_uncalibrated_pz_nz:
                 st.info("ℹ️ 偵測到部分舊版歷史資料的 `PZ / NZ` 超過 `±3.5σ`（初期稀疏樣本所致）。更新新版 `nrs_daily_job.py` 並跑過一次每日排程後，系統將自動以 `log1p` 校正並覆寫歷史數值。")
