@@ -465,6 +465,25 @@ def load_nrs_read_only_data():
 
     return status_data, status_err, metrics_df, metrics_err, events_df, events_err
 
+@st.cache_data(ttl=1800)
+def fetch_nrs_target_price_series(ticker_sym: str, start_str: str, end_str: str) -> pd.Series:
+    """抓取 NRS 追蹤標的（0050.TW / QQQ / SOXX）每日收盤價，供價量與情緒背離雙層連動圖使用"""
+    try:
+        dl_end = (pd.to_datetime(end_str) + pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+        df_p = yf.download(ticker_sym, start=start_str, end=dl_end, auto_adjust=True, progress=False)
+        if df_p.empty:
+            return pd.Series(dtype=float)
+        if isinstance(df_p.columns, pd.MultiIndex):
+            df_p = df_p.droplevel(1, axis=1)
+        s = df_p["Close"].dropna()
+        if s.index.tz is not None:
+            s.index = s.index.tz_localize(None)
+        s.index = pd.to_datetime(s.index).normalize()
+        return s[~s.index.duplicated(keep="last")].sort_index()
+    except Exception:
+        return pd.Series(dtype=float)
+
+
 def trigger_github_nrs_workflow(gh_token: str, ref: str = "main", run_mode: str = "daily"):
     """透過 GitHub REST API 觸發 NRS Daily AI Agent Pipeline (workflow_dispatch)"""
     token = (gh_token or "").strip()
@@ -1976,32 +1995,44 @@ if nav_page == "🏠 今日決策總覽":
         st.success(f"💡 **高息債務優化機會**：信貸加權利率 ({avg_pl_rate:.2f}%) 高於 {best_n} ({best_r:.2f}%)，可至「🏦 金流、負債與置換」試算置換效益。")
 
 # ==========================================
-# 6B. 工作區 1B：📰 NRS 情緒觀測（唯讀讀取 data/ 累積成果）
+# 6B. 工作區 1B：📰 NRS 情緒觀測（白話狀態卡 × 股價背離連動圖 × 中文化收合明細）
 # ==========================================
 elif nav_page == "📰 NRS 情緒觀測":
     st.title("📰 NRS 情緒觀測（唯讀累積看板）")
     st.caption("獨立 Sub-Agent 每日 05:30 寫入 `data/`；本分頁僅供唯讀檢視，不干擾定案版 `v1` 輪動與風控紀律。")
 
+    # 未設定 GITHUB_TOKEN 時隱藏顯眼紅色按鈕，降低視覺雜訊與焦慮感
     with st.container(border=True):
-        if is_mobile:
-            b1, b2 = st.columns(2)
-            with b1:
-                btn_trigger_nrs = st.button("🚀 立即觸發更新", type="primary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並計算 NRS")
-            with b2:
-                btn_reload_nrs = st.button("🔃 重新讀取資料", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+        btn_trigger_nrs = False
+        if active_gh_token:
+            if is_mobile:
+                b1, b2 = st.columns(2)
+                with b1:
+                    btn_trigger_nrs = st.button("🚀 觸發每日更新", type="secondary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並重算校正版 NRS")
+                with b2:
+                    btn_reload_nrs = st.button("🔃 重新讀取資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+            else:
+                b1, b2, b3 = st.columns([1.0, 1.0, 2.2])
+                with b1:
+                    btn_trigger_nrs = st.button("🚀 觸發每日更新", type="secondary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並重算校正版 NRS")
+                with b2:
+                    btn_reload_nrs = st.button("🔃 重新讀取資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+                with b3:
+                    st.caption("排程：週一至五 05:30 自動執行 ｜ 🟢 GITHUB_TOKEN 已就緒")
         else:
-            b1, b2, b3 = st.columns([1.1, 1.1, 2.0])
-            with b1:
-                btn_trigger_nrs = st.button("🚀 立即觸發更新", type="primary", use_container_width=True, help="遠端啟動 GitHub Actions 抓取最新 AI 新聞並計算 NRS")
-            with b2:
-                btn_reload_nrs = st.button("🔃 重新讀取資料", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
-            with b3:
-                gh_state_txt = "🟢 GITHUB_TOKEN 已就緒" if active_gh_token else "⚪ 未設 GITHUB_TOKEN（僅可重新讀取，無法遠端觸發）"
-                st.caption(f"排程：週一至五 05:30 自動執行 ｜ {gh_state_txt}")
+            if is_mobile:
+                btn_reload_nrs = st.button("🔃 重新讀取最新 NRS 資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+                st.caption("排程：週一至五 05:30 自動執行（若需網頁遠端觸發，請於左側邊欄設定 GITHUB_TOKEN）")
+            else:
+                b1, b2 = st.columns([1.1, 3.1])
+                with b1:
+                    btn_reload_nrs = st.button("🔃 重新讀取資料", type="secondary", use_container_width=True, help="重新載入 data/ 目錄最新檔案並清除快取")
+                with b2:
+                    st.caption("排程：週一至五 05:30 自動執行 ｜ ⚪ 靜默唯讀模式（如需網頁遠端觸發，可於左側邊欄設定 GITHUB_TOKEN）")
 
         if btn_trigger_nrs:
             with st.spinner("正在呼叫 GitHub Actions 啟動 NRS 管線..."):
-                ok, msg = trigger_github_nrs_workflow(active_gh_token, ref="main")
+                ok, msg = trigger_github_nrs_workflow(active_gh_token, ref="main", run_mode="daily")
             if ok:
                 st.success(msg)
             else:
@@ -2024,21 +2055,52 @@ elif nav_page == "📰 NRS 情緒觀測":
     if nrs_status is None:
         st.info("尚未找到 `data/nrs_status.json`。請先至 GitHub Actions 執行 **NRS Daily AI Agent Pipeline** 產生 `data/` 資料。")
     else:
+        REGIME_ZH = {
+            "WARMUP_ACCUMULATING": "⏳ 暖機累積中",
+            "LOW_CONFIDENCE": "⚪ 樣本偏少",
+            "POTENTIAL_BOTTOM_DIVERGENCE": "🔵 潛在底部背離（利空鈍化）",
+            "POTENTIAL_TOP_DIVERGENCE": "🔴 潛在頭部背離（利多鈍化）",
+            "BULL_NEWS_SENSITIVE": "📈 利多高度敏感",
+            "BEAR_NEWS_SENSITIVE": "📉 利空高度敏感",
+            "NORMAL_REACTION": "🟢 常態反應",
+        }
+        QUALITY_ZH = {
+            "WARMUP_INSUFFICIENT_HISTORY": "暖機累積期",
+            "LOW_EVENT_COVERAGE": "單日事件偏少",
+            "PASS": "品質通過",
+        }
+        TARGET_ZH = {
+            "0050.TW": "🇹🇼 台股 AI 供應鏈 (0050.TW)",
+            "QQQ": "🇺🇸 美國科技雲端 (QQQ)",
+            "SOXX": "🌐 全球半導體核心 (SOXX)",
+        }
+
         formal_ok = bool(nrs_status.get("formal_signal_allowed", False))
         gate_badge = "🟢 已解鎖正式觀測" if formal_ok else "🔒 暖機觀察期（正式訊號未啟用）"
         upd_str = str(nrs_status.get("updated_at_utc", "N/A"))[:19].replace("T", " ") + " UTC"
         st.caption(f"最後更新：{upd_str} ｜ 版本：`{nrs_status.get('version', 'N/A')}` ｜ 品質閘門：{gate_badge}")
 
+        # 計算整體最高已累積有效事件天數（至少有新聞事件或 20D 反應的交易日）
+        max_active_days = 0
+        active_days_by_tk = {}
+        if not nrs_metrics_df.empty and "ticker" in nrs_metrics_df.columns:
+            for tk_k, grp_k in nrs_metrics_df.groupby("ticker"):
+                ev_mask = (pd.to_numeric(grp_k.get("pos_count", 0), errors="coerce").fillna(0) +
+                           pd.to_numeric(grp_k.get("neg_count", 0), errors="coerce").fillna(0)) > 0
+                cnt_d = int(ev_mask.sum())
+                active_days_by_tk[str(tk_k)] = cnt_d
+                max_active_days = max(max_active_days, cnt_d)
+
         render_metrics([
             ("累計不重複 AI 事件", f"{int(nrs_status.get('total_unique_events', 0)):,} 筆", "每日去重累積"),
-            ("已完成 5D CAR 紀錄", f"{int(nrs_status.get('completed_5d_car_records', 0)):,} 筆", "需滿5個交易日回填"),
-            ("正式訊號閘門", "已啟用" if formal_ok else "鎖定中 (False)", "建議累積≥60日檢驗", "off"),
-            ("追蹤核心標的", f"{len(nrs_status.get('latest_ticker_metrics', []))} 檔", "0050.TW / QQQ / SOXX", "off"),
+            ("已完成 5D CAR 紀錄", f"{int(nrs_status.get('completed_5d_car_records', 0)):,} 筆", "滿 5 個交易日回填"),
+            ("暖機進度（最高標的）", f"{max_active_days} / 15 日", "滿 15 日畫圖｜60 日正式檢驗", "off"),
+            ("正式訊號閘門", "已啟用" if formal_ok else "鎖定中 (False)", "不干擾 v1 主策略", "off"),
         ])
 
         latest_list = nrs_status.get("latest_ticker_metrics", [])
         extreme_alerts = [
-            f"{it.get('ticker')} ({it.get('regime_state')})"
+            f"{it.get('ticker')}（{REGIME_ZH.get(it.get('regime_state'), it.get('regime_state'))}）"
             for it in latest_list
             if it.get("regime_state") in ("POTENTIAL_BOTTOM_DIVERGENCE", "POTENTIAL_TOP_DIVERGENCE")
         ]
@@ -2047,58 +2109,166 @@ elif nav_page == "📰 NRS 情緒觀測":
         else:
             st.success("🧘 **極端情緒過濾器：無異常訊號** — 每日新聞多屬短線噪音，無需因新聞標題改變長期配置。")
 
+        # --- 1. 三張白話狀態卡（取代原本生硬英文代碼表） ---
         if latest_list:
-            st.subheader("📡 各標的最新 NRS 與轉折指標快照")
-            snap_rows = []
-            for item in latest_list:
-                snap_rows.append({
-                    "基準日": item.get("as_of_date", ""),
-                    "標的": item.get("ticker", ""),
-                    "利多/利空事件數": f"+{item.get('pos_count', 0)} / -{item.get('neg_count', 0)}",
-                    "NRS+ (利多敏感度)": item.get("nrs_pos") if item.get("nrs_pos") is not None else "暖機中 (NaN)",
-                    "NRS- (利空敏感度)": item.get("nrs_neg") if item.get("nrs_neg") is not None else "暖機中 (NaN)",
-                    "PZ / NZ 強度": f"{item.get('pz') if item.get('pz') is not None else 'NaN'} / {item.get('nz') if item.get('nz') is not None else 'NaN'}",
-                    "Bottom Score": item.get("bottom_score") if item.get("bottom_score") is not None else "暖機中",
-                    "Top Score": item.get("top_score") if item.get("top_score") is not None else "暖機中",
-                    "市場狀態": item.get("regime_state", ""),
-                    "資料品質": item.get("data_quality", ""),
-                })
-            st.dataframe(pd.DataFrame(snap_rows), use_container_width=True, hide_index=True)
+            st.subheader("📡 核心標的即時情緒狀態卡")
+            has_uncalibrated_pz_nz = False
 
-        if not nrs_metrics_df.empty:
-            st.divider()
-            st.subheader("📈 每日 NRS 累積指標歷史表 (`nrs_daily_metrics.csv`)")
-            avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist()) if "ticker" in nrs_metrics_df.columns else []
-            if avail_tks:
-                sel_nrs_tk = st.selectbox("篩選追蹤標的：", ["全部"] + avail_tks, key="nrs_obs_ticker_sel")
-                m_show = nrs_metrics_df if sel_nrs_tk == "全部" else nrs_metrics_df[nrs_metrics_df["ticker"] == sel_nrs_tk]
+            def _render_nrs_card(container, item):
+                nonlocal has_uncalibrated_pz_nz
+                tk = str(item.get("ticker", ""))
+                dt_s = str(item.get("as_of_date", ""))
+                pos_c = int(item.get("pos_count", 0) or 0)
+                neg_c = int(item.get("neg_count", 0) or 0)
+                reg_raw = str(item.get("regime_state", ""))
+                reg_zh = REGIME_ZH.get(reg_raw, reg_raw)
+                nrs_p = item.get("nrs_pos")
+                nrs_n = item.get("nrs_neg")
+                pz_v = item.get("pz")
+                nz_v = item.get("nz")
+                bot_s = item.get("bottom_score")
+                top_s = item.get("top_score")
+
+                if (pz_v is not None and abs(float(pz_v)) > 3.6) or (nz_v is not None and abs(float(nz_v)) > 3.6):
+                    has_uncalibrated_pz_nz = True
+
+                act_d = active_days_by_tk.get(tk, 0)
+                prog_ratio = min(1.0, max(0.0, act_d / 15.0))
+
+                with container.container(border=True):
+                    st.markdown(f"**{TARGET_ZH.get(tk, tk)}**")
+                    st.caption(f"基準日：{dt_s} ｜ 狀態：**{reg_zh}**")
+                    st.progress(prog_ratio, text=f"暖機有效日：{act_d} / 15 日（正式檢驗建議 60 日）")
+                    c_a, c_b = st.columns(2)
+                    c_a.markdown(f"• 單日事件：`+{pos_c} / -{neg_c}`")
+                    c_b.markdown(f"• NRS+ / NRS-：`{'暖機' if nrs_p is None else f'{float(nrs_p):+.2f}'} / {'暖機' if nrs_n is None else f'{float(nrs_n):+.2f}'}`")
+                    c_c, c_d = st.columns(2)
+                    pz_str = "暖機" if pz_v is None else f"{float(pz_v):+.2f}σ"
+                    nz_str = "暖機" if nz_v is None else f"{float(nz_v):+.2f}σ"
+                    c_c.markdown(f"• PZ / NZ 強度：`{pz_str} / {nz_str}`")
+                    b_str = "暖機" if bot_s is None else f"{float(bot_s):.0f}"
+                    t_str = "暖機" if top_s is None else f"{float(top_s):.0f}"
+                    c_d.markdown(f"• 轉折分 底/頂：`{b_str} / {t_str}`")
+
+            if is_mobile:
+                for it in latest_list:
+                    _render_nrs_card(st, it)
             else:
-                m_show = nrs_metrics_df
-            st.dataframe(m_show.head(60), use_container_width=True, hide_index=True)
+                card_cols = st.columns(len(latest_list))
+                for col_i, it in zip(card_cols, latest_list):
+                    _render_nrs_card(col_i, it)
 
-            if "as_of_date" in m_show.columns and "ticker" in m_show.columns:
-                plot_m = m_show.copy()
-                plot_m["as_of_date"] = pd.to_datetime(plot_m["as_of_date"])
-                plot_m = plot_m.sort_values("as_of_date")
-                has_nrs_num = False
-                fig_nrs = go.Figure()
-                for tk_name, grp in plot_m.groupby("ticker"):
-                    s_pos = pd.to_numeric(grp["nrs_pos"], errors="coerce")
-                    s_neg = pd.to_numeric(grp["nrs_neg"], errors="coerce")
-                    if s_pos.notna().any():
-                        has_nrs_num = True
-                        fig_nrs.add_trace(go.Scatter(x=grp["as_of_date"], y=s_pos, mode="lines+markers", name=f"{tk_name} NRS+"))
-                    if s_neg.notna().any():
-                        has_nrs_num = True
-                        fig_nrs.add_trace(go.Scatter(x=grp["as_of_date"], y=s_neg, mode="lines+markers", name=f"{tk_name} NRS-", line=dict(dash="dash")))
-                if has_nrs_num:
-                    fig_nrs.update_layout(title="NRS+ / NRS- 歷史累積走勢", yaxis_title="Z-score", height=360, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
-                    show_chart(fig_nrs, mobile_height=300)
-                else:
-                    st.caption("ℹ️ 目前處於暖機累積階段（樣本數不足時維持 NaN，不補 0），累積滿 15 個有效交易日後將自動繪製 Z-score 曲線。")
+            if has_uncalibrated_pz_nz:
+                st.info("ℹ️ 偵測到部分舊版歷史資料的 `PZ / NZ` 超過 `±3.5σ`（初期稀疏樣本所致）。更新新版 `nrs_daily_job.py` 並跑過一次每日排程後，系統將自動以 `log1p` 校正並覆寫歷史數值。")
+
+        # --- 2. 雙層連動背離視圖：上圖標的收盤價 vs 下圖 NRS+ / NRS-（暖機期自動顯示事件權重流） ---
+        if not nrs_metrics_df.empty and "as_of_date" in nrs_metrics_df.columns and "ticker" in nrs_metrics_df.columns:
+            st.divider()
+            st.subheader("📈 股價 vs 情緒敏感度雙層背離圖")
+            avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist())
+            sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
+
+            tk_df = nrs_metrics_df[nrs_metrics_df["ticker"] == sel_div_tk].copy()
+            tk_df["as_of_date"] = pd.to_datetime(tk_df["as_of_date"])
+            tk_df = tk_df.sort_values("as_of_date")
+
+            start_d_str = tk_df["as_of_date"].min().strftime("%Y-%m-%d")
+            end_d_str = tk_df["as_of_date"].max().strftime("%Y-%m-%d")
+            px_series = fetch_nrs_target_price_series(sel_div_tk, start_d_str, end_d_str)
+
+            s_pos_nrs = pd.to_numeric(tk_df["nrs_pos"], errors="coerce")
+            s_neg_nrs = pd.to_numeric(tk_df["nrs_neg"], errors="coerce")
+            valid_nrs_pts = int(s_pos_nrs.notna().sum() + s_neg_nrs.notna().sum())
+
+            if valid_nrs_pts >= 3:
+                bot_title = f"{sel_div_tk} — NRS+（利多敏感度）vs NRS-（利空敏感度）"
+            else:
+                bot_title = f"{sel_div_tk} — 暖機期每日利多／利空事件權重流（滿 15 有效日後自動切換 Z-score 曲線）"
+
+            fig_div_nrs = make_subplots(
+                rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
+                row_heights=[0.52, 0.48],
+                subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — 每日收盤價走勢", bot_title)
+            )
+
+            if not px_series.empty:
+                fig_div_nrs.add_trace(
+                    go.Scatter(
+                        x=px_series.index, y=px_series.values,
+                        name=f"{sel_div_tk} 收盤價", mode="lines",
+                        line=dict(color="#f8fafc", width=2.0),
+                        hovertemplate="收盤價: %{y:.2f}<extra></extra>"
+                    ),
+                    row=1, col=1
+                )
+
+            if valid_nrs_pts >= 3:
+                fig_div_nrs.add_hrect(y0=-3.5, y1=-1.0, fillcolor="rgba(59, 130, 246, 0.12)", line_width=0, row=2, col=1)
+                fig_div_nrs.add_hline(y=1.0, line_dash="dot", line_color="#fb923c", line_width=1.1, row=2, col=1)
+                fig_div_nrs.add_hline(y=-1.0, line_dash="dash", line_color="#38bdf8", line_width=1.2, row=2, col=1)
+                fig_div_nrs.add_hline(y=0.0, line_color="rgba(148,163,184,0.4)", line_width=1.0, row=2, col=1)
+                fig_div_nrs.add_trace(
+                    go.Scatter(x=tk_df["as_of_date"], y=s_pos_nrs, mode="lines+markers", name="NRS+ (利多敏感度)", line=dict(color="#f87171", width=2.0)),
+                    row=2, col=1
+                )
+                fig_div_nrs.add_trace(
+                    go.Scatter(x=tk_df["as_of_date"], y=s_neg_nrs, mode="lines+markers", name="NRS- (利空敏感度)", line=dict(color="#34d399", width=2.0, dash="dash")),
+                    row=2, col=1
+                )
+                fig_div_nrs.update_yaxes(title_text="Z-score (σ)", range=[-3.6, 3.6], gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+            else:
+                pos_w_s = pd.to_numeric(tk_df.get("pos_weight_sum", 0), errors="coerce").fillna(0.0)
+                neg_w_s = pd.to_numeric(tk_df.get("neg_weight_sum", 0), errors="coerce").fillna(0.0)
+                fig_div_nrs.add_trace(
+                    go.Bar(x=tk_df["as_of_date"], y=pos_w_s, name="利多事件權重 (+)", marker_color="#f87171"),
+                    row=2, col=1
+                )
+                fig_div_nrs.add_trace(
+                    go.Bar(x=tk_df["as_of_date"], y=-neg_w_s, name="利空事件權重 (-)", marker_color="#34d399"),
+                    row=2, col=1
+                )
+                fig_div_nrs.add_hline(y=0.0, line_color="#e2e8f0", line_width=1.0, row=2, col=1)
+                fig_div_nrs.update_yaxes(title_text="事件權重 (+多 / -空)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+
+            fig_div_nrs.update_layout(
+                height=520, barmode="relative", hovermode="x unified",
+                template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+                legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="center", x=0.5),
+                margin=dict(l=55, r=25, t=65, b=35)
+            )
+            fig_div_nrs.update_yaxes(title_text="收盤價", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+            show_chart(fig_div_nrs, mobile_height=440)
+            st.caption("💡 背離判讀要點：當下方藍色鈍化區（`NRS- ≤ -1.0σ`）出現且上方股價不再破底，代表市場對利空麻木（潛在底部）；反之 `NRS+ ≤ -1.0σ` 且股價滯漲代表利多鈍化。")
+
+            # --- 3. 將 16 欄原始歷史表中文化並收進摺疊面板 ---
+            st.divider()
+            with st.expander(f"📋 展開每日 NRS 指標歷史表（中文化明細｜預設收合｜共 {len(nrs_metrics_df)} 筆）", expanded=False):
+                sel_tbl_tk = st.selectbox("篩選標的：", ["全部"] + avail_tks, key="nrs_obs_ticker_sel")
+                m_show = nrs_metrics_df.copy() if sel_tbl_tk == "全部" else nrs_metrics_df[nrs_metrics_df["ticker"] == sel_tbl_tk].copy()
+                if "regime_state" in m_show.columns:
+                    m_show["regime_state"] = m_show["regime_state"].map(lambda x: REGIME_ZH.get(str(x), str(x)))
+                if "data_quality" in m_show.columns:
+                    m_show["data_quality"] = m_show["data_quality"].map(lambda x: QUALITY_ZH.get(str(x), str(x)))
+                zh_col_map = {
+                    "as_of_date": "基準日",
+                    "ticker": "標的",
+                    "pos_count": "利多數",
+                    "neg_count": "利空數",
+                    "pos_weight_sum": "利多權重",
+                    "neg_weight_sum": "利空權重",
+                    "nrs_pos": "NRS+ (利多敏感)",
+                    "nrs_neg": "NRS- (利空敏感)",
+                    "pz": "PZ 利多強度",
+                    "nz": "NZ 利空強度",
+                    "bottom_score": "底部轉折分",
+                    "top_score": "頭部轉折分",
+                    "regime_state": "市場狀態",
+                    "data_quality": "資料品質",
+                }
+                keep_cols = [c for c in zh_col_map.keys() if c in m_show.columns]
+                st.dataframe(m_show[keep_cols].rename(columns=zh_col_map).head(60), use_container_width=True, hide_index=True)
 
         if not nrs_events_df.empty:
-            st.divider()
             with st.expander(f"🗞️ 展開原始新聞事件明細（噪音區，預設收合｜共 {len(nrs_events_df)} 筆）", expanded=False):
                 st.caption("🧘 納瓦爾提醒：每日新聞多半只會製造焦慮；除非系統觸發極端情緒背離，否則不建議頻繁閱讀短線新聞。")
                 st.dataframe(nrs_events_df.head(50), use_container_width=True, hide_index=True)
