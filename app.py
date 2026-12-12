@@ -2123,10 +2123,62 @@ elif nav_page == "📰 NRS 情緒觀測":
         else:
             st.success("🧘 **極端情緒過濾器：無異常訊號** — 每日新聞多屬短線噪音，無需因新聞標題改變長期配置。")
 
-        # --- 1. 三張白話狀態卡（取代原本生硬英文代碼表） ---
+        # --- 1. 三張「投資人白話體感卡」（一秒看懂目前情緒與操作心法） ---
+        def _interpret_nrs_plain(nrs_p, nrs_n, reg_raw):
+            """將 NRS+ / NRS- 數值翻譯成一般投資人 3 秒看懂的白話標籤、顏色等級與操作提醒"""
+            p_val = None if (nrs_p is None or (isinstance(nrs_p, float) and np.isnan(nrs_p))) else float(nrs_p)
+            n_val = None if (nrs_n is None or (isinstance(nrs_n, float) and np.isnan(nrs_n))) else float(nrs_n)
+
+            if reg_raw == "POTENTIAL_BOTTOM_DIVERGENCE":
+                return "info", "🔵 利空不跌（潛在底部）", "壞消息頻傳但股價跌不下去，留意止跌築底與分批機會。"
+            if reg_raw == "POTENTIAL_TOP_DIVERGENCE":
+                return "error", "🔴 利多不漲（潛在高檔鈍化）", "好消息推不動股價，提防高檔震盪或拉回風險。"
+            if n_val is not None and n_val >= 1.0:
+                return "warning", "😰 恐慌脆弱（利空殺傷力強）", "市場對壞消息極度敏感、容易急殺，短線別急著猜底接刀。"
+            if p_val is not None and p_val <= -1.0:
+                return "warning", "⚠️ 利多不漲（反彈動能偏弱）", "好消息無法有效推升股價，短線提防反彈遇壓回測。"
+            if n_val is not None and n_val <= -1.0:
+                return "info", "🧊 利空漸鈍化（跌勢趨緩）", "壞消息殺傷力減弱，可持續觀察是否不再破低。"
+            if p_val is not None and p_val >= 1.0:
+                return "success", "🚀 買盤強勢（利多帶動上攻）", "市場對好消息反應積極，順勢抱牢原有部位即可。"
+            if p_val is None and n_val is None:
+                return "info", "⏳ 暖機累積中", "有效事件樣本累積中，暫不作為判讀依據。"
+            return "success", "🟢 情緒常態（無極端背離）", "市場對消息反應正常，照原有紀律持有即可、不必過度盯盤。"
+
+        def _fmt_plain_tag(val, is_pos_side: bool) -> str:
+            if val is None or pd.isna(val):
+                return "資料累積中"
+            v = float(val)
+            if is_pos_side:
+                if v >= 1.0:
+                    return f"{v:+.2f}σ（🚀 買盤積極）"
+                if v <= -1.0:
+                    return f"{v:+.2f}σ（⚠️ 利多不漲）"
+                return f"{v:+.2f}σ（正常）"
+            else:
+                if v >= 1.0:
+                    return f"{v:+.2f}σ（😰 恐慌易跌）"
+                if v <= -1.0:
+                    return f"{v:+.2f}σ（🧊 利空不跌）"
+                return f"{v:+.2f}σ（正常）"
+
         if latest_list:
-            st.subheader("📡 核心標的即時情緒狀態卡")
+            st.subheader("📡 核心標的即時情緒體感卡")
             has_uncalibrated_pz_nz = False
+
+            # 先取得各標的「最近一個非空 NRS+ / NRS-」供白話判讀，避免單日斷線就顯示空白
+            last_valid_nrs_by_tk = {}
+            if not nrs_metrics_df.empty and "ticker" in nrs_metrics_df.columns:
+                tmp_m = nrs_metrics_df.copy()
+                tmp_m["as_of_date"] = pd.to_datetime(tmp_m["as_of_date"])
+                tmp_m = tmp_m.sort_values("as_of_date")
+                for tk_k, grp_k in tmp_m.groupby("ticker"):
+                    vp = pd.to_numeric(grp_k.get("nrs_pos"), errors="coerce").dropna()
+                    vn = pd.to_numeric(grp_k.get("nrs_neg"), errors="coerce").dropna()
+                    last_valid_nrs_by_tk[str(tk_k)] = (
+                        float(vp.iloc[-1]) if not vp.empty else None,
+                        float(vn.iloc[-1]) if not vn.empty else None,
+                    )
 
             def _render_nrs_card(container, item) -> bool:
                 tk = str(item.get("ticker", ""))
@@ -2134,16 +2186,18 @@ elif nav_page == "📰 NRS 情緒觀測":
                 pos_c = int(item.get("pos_count", 0) or 0)
                 neg_c = int(item.get("neg_count", 0) or 0)
                 reg_raw = str(item.get("regime_state", ""))
-                reg_zh = REGIME_ZH.get(reg_raw, reg_raw)
                 nrs_p = item.get("nrs_pos")
                 nrs_n = item.get("nrs_neg")
                 pz_v = item.get("pz")
                 nz_v = item.get("nz")
-                bot_s = item.get("bottom_score")
-                top_s = item.get("top_score")
-                dom_d = item.get("dominance_d")
-                dom_side = str(item.get("dominant_side") or "NONE")
                 px_conf = str(item.get("price_confirm") or "NONE")
+
+                # 若當日單側暫無值，引用最近有效值作為體感參考
+                ref_p, ref_n = last_valid_nrs_by_tk.get(tk, (None, None))
+                disp_p = nrs_p if nrs_p is not None else ref_p
+                disp_n = nrs_n if nrs_n is not None else ref_n
+
+                lvl, plain_badge, plain_tip = _interpret_nrs_plain(disp_p, disp_n, reg_raw)
 
                 is_uncal = bool(
                     (pz_v is not None and abs(float(pz_v)) > 3.6)
@@ -2152,23 +2206,17 @@ elif nav_page == "📰 NRS 情緒觀測":
 
                 act_d = active_days_by_tk.get(tk, 0)
                 prog_ratio = min(1.0, max(0.0, act_d / 15.0))
-                dom_str = "無事件" if dom_d is None else f"{float(dom_d):+.2f}（{DOM_SIDE_ZH.get(dom_side, dom_side)}）"
 
                 with container.container(border=True):
                     st.markdown(f"**{TARGET_ZH.get(tk, tk)}**")
-                    st.caption(f"基準日：{dt_s} ｜ 狀態：**{reg_zh}**")
-                    st.progress(prog_ratio, text=f"暖機有效日：{act_d} / 15 日（正式檢驗建議 60 日）")
-                    c_a, c_b = st.columns(2)
-                    c_a.markdown(f"• 單日事件：`+{pos_c} / -{neg_c}`")
-                    c_b.markdown(f"• 方向主導 D：`{dom_str}`")
-                    c_c, c_d = st.columns(2)
-                    c_c.markdown(f"• NRS+ / NRS-：`{'暖機' if nrs_p is None else f'{float(nrs_p):+.2f}'} / {'暖機' if nrs_n is None else f'{float(nrs_n):+.2f}'}`")
-                    pz_str = "暖機" if pz_v is None else f"{float(pz_v):+.2f}σ"
-                    nz_str = "暖機" if nz_v is None else f"{float(nz_v):+.2f}σ"
-                    c_d.markdown(f"• PZ / NZ 強度：`{pz_str} / {nz_str}`")
-                    b_str = "暖機" if bot_s is None else f"{float(bot_s):.0f}"
-                    t_str = "暖機" if top_s is None else f"{float(top_s):.0f}"
-                    st.caption(f"純價位結構（底/頂）：`{b_str} / {t_str}` ｜ 2日確認：`{PRICE_CONFIRM_ZH.get(px_conf, px_conf)}`")
+                    getattr(st, lvl)(f"**{plain_badge}**\n\n{plain_tip}")
+                    st.markdown(f"• 好消息推升力：`{_fmt_plain_tag(disp_p, True)}`")
+                    st.markdown(f"• 壞消息殺傷力：`{_fmt_plain_tag(disp_n, False)}`")
+                    if act_d < 15:
+                        st.progress(prog_ratio, text=f"暖機進度：{act_d} / 15 日")
+                    else:
+                        conf_txt = f" ｜ 2日確認：`{PRICE_CONFIRM_ZH.get(px_conf, px_conf)}`" if px_conf != "NONE" else ""
+                        st.caption(f"基準日：{dt_s} ｜ 當日新聞：`+{pos_c} / -{neg_c}`{conf_txt}")
                 return is_uncal
 
             if is_mobile:
@@ -2184,16 +2232,25 @@ elif nav_page == "📰 NRS 情緒觀測":
             if has_uncalibrated_pz_nz:
                 st.info("ℹ️ 偵測到部分舊版歷史資料的 `PZ / NZ` 超過 `±3.5σ`（初期稀疏樣本所致）。更新新版 `nrs_daily_job.py` 並跑過一次每日排程後，系統將自動以 `log1p` 校正並覆寫歷史數值。")
 
-        # --- 2. 雙層連動背離視圖：上圖標的收盤價 vs 下圖 NRS+ / NRS-（暖機期自動顯示事件權重流） ---
+        # --- 2. 投資人直覺版：股價 vs 市場消息反應圖（含上圖事件標記 + 白話區間帶） ---
         if not nrs_metrics_df.empty and "as_of_date" in nrs_metrics_df.columns and "ticker" in nrs_metrics_df.columns:
             st.divider()
-            st.subheader("📈 股價 vs 情緒敏感度雙層背離圖")
+            st.subheader("📈 股價走勢 vs 市場對新聞的真實反應")
             avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist())
-            sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
+
+            if is_mobile:
+                sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
+                show_price_tags = st.checkbox("在股價圖上標示關鍵情緒點（利多不漲／恐慌殺盤／利空不跌）", value=True, key="nrs_show_price_tags")
+            else:
+                ct1, ct2 = st.columns([1.4, 1.6])
+                with ct1:
+                    sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
+                with ct2:
+                    show_price_tags = st.checkbox("✨ 在股價圖上直接標記「恐慌殺盤／利多不漲／利空不跌」點位", value=True, key="nrs_show_price_tags")
 
             tk_df = nrs_metrics_df[nrs_metrics_df["ticker"] == sel_div_tk].copy()
             tk_df["as_of_date"] = pd.to_datetime(tk_df["as_of_date"])
-            tk_df = tk_df.sort_values("as_of_date")
+            tk_df = tk_df.sort_values("as_of_date").reset_index(drop=True)
 
             start_d_str = tk_df["as_of_date"].min().strftime("%Y-%m-%d")
             end_d_str = tk_df["as_of_date"].max().strftime("%Y-%m-%d")
@@ -2203,12 +2260,20 @@ elif nav_page == "📰 NRS 情緒觀測":
             s_neg_nrs = pd.to_numeric(tk_df["nrs_neg"], errors="coerce")
             valid_nrs_pts = int(s_pos_nrs.notna().sum() + s_neg_nrs.notna().sum())
 
+            # 圖表正上方的「一句話白話即時判讀」
+            vp_all = s_pos_nrs.dropna()
+            vn_all = s_neg_nrs.dropna()
+            latest_p_val = float(vp_all.iloc[-1]) if not vp_all.empty else None
+            latest_n_val = float(vn_all.iloc[-1]) if not vn_all.empty else None
+            latest_reg_tk = str(tk_df["regime_state"].iloc[-1]) if "regime_state" in tk_df.columns and not tk_df.empty else ""
+            b_lvl, b_badge, b_tip = _interpret_nrs_plain(latest_p_val, latest_n_val, latest_reg_tk)
+            getattr(st, b_lvl)(f"**💡 {sel_div_tk} 一句話白話解讀：{b_badge}** — {b_tip}")
+
             pos_w_s = pd.to_numeric(tk_df["pos_weight_sum"], errors="coerce").fillna(0.0) if "pos_weight_sum" in tk_df.columns else pd.Series(0.0, index=tk_df.index)
             neg_w_s = pd.to_numeric(tk_df["neg_weight_sum"], errors="coerce").fillna(0.0) if "neg_weight_sum" in tk_df.columns else pd.Series(0.0, index=tk_df.index)
             bar_x = tk_df["as_of_date"]
             used_events_fallback = False
 
-            # 若 metrics CSV 的每日權重全為 0，自動從 nrs_events.csv 直接依日期彙整，避免圖表空白
             if (pos_w_s.abs().sum() + neg_w_s.abs().sum()) == 0 and not nrs_events_df.empty and "ticker" in nrs_events_df.columns:
                 ev_sub = nrs_events_df[nrs_events_df["ticker"] == sel_div_tk].copy()
                 if not ev_sub.empty:
@@ -2227,14 +2292,14 @@ elif nav_page == "📰 NRS 情緒觀測":
             nonzero_bar_days = int(((pos_w_s > 0) | (neg_w_s > 0)).sum())
 
             if valid_nrs_pts >= 1:
-                bot_title = f"{sel_div_tk} — NRS+（利多敏感度）vs NRS-（利空敏感度）"
+                bot_title = "市場對新聞的反應強度（紅線＝好消息推升力｜綠線＝壞消息殺傷力）"
             else:
-                bot_title = f"{sel_div_tk} — 暖機期每日利多／利空事件權重流（滿 15 有效日後自動切換 Z-score 曲線）"
+                bot_title = f"{sel_div_tk} — 暖機期每日利多／利空事件權重流（滿 15 有效日後自動切換）"
 
             fig_div_nrs = make_subplots(
-                rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
-                row_heights=[0.52, 0.48],
-                subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — 每日收盤價走勢", bot_title)
+                rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.11,
+                row_heights=[0.54, 0.46],
+                subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — 每日收盤價", bot_title)
             )
 
             if not px_series.empty:
@@ -2242,26 +2307,111 @@ elif nav_page == "📰 NRS 情緒觀測":
                     go.Scatter(
                         x=px_series.index, y=px_series.values,
                         name=f"{sel_div_tk} 收盤價", mode="lines",
-                        line=dict(color="#f8fafc", width=2.0),
+                        line=dict(color="#f8fafc", width=2.2),
                         hovertemplate="收盤價: %{y:.2f}<extra></extra>"
                     ),
                     row=1, col=1
                 )
 
+                # 直接在股價圖上疊加「投資人一看就懂」的情緒關鍵點位
+                if valid_nrs_pts >= 1 and show_price_tags:
+                    px_aligned = px_series.reindex(tk_df["as_of_date"], method="ffill")
+                    # 1. 恐慌殺盤（綠線 >= +1.0σ：壞消息殺傷力強）
+                    m_panic = s_neg_nrs >= 1.0
+                    if m_panic.any():
+                        fig_div_nrs.add_trace(
+                            go.Scatter(
+                                x=tk_df.loc[m_panic, "as_of_date"],
+                                y=px_aligned[m_panic],
+                                mode="markers",
+                                name="😰 恐慌脆弱（利空易重挫）",
+                                marker=dict(symbol="x", size=8, color="#facc15", line=dict(width=1.2)),
+                                hovertemplate="😰 恐慌脆弱區（壞消息殺傷力強）<br>收盤價: %{y:.2f}<extra></extra>",
+                            ),
+                            row=1, col=1
+                        )
+                    # 2. 利多不漲（紅線 <= -1.0σ：好消息推不動）
+                    m_pos_dull = s_pos_nrs <= -1.0
+                    if m_pos_dull.any():
+                        fig_div_nrs.add_trace(
+                            go.Scatter(
+                                x=tk_df.loc[m_pos_dull, "as_of_date"],
+                                y=px_aligned[m_pos_dull],
+                                mode="markers",
+                                name="⚠️ 利多不漲（反彈偏弱）",
+                                marker=dict(symbol="triangle-down", size=9, color="#fb7185", line=dict(color="#ffffff", width=0.5)),
+                                hovertemplate="⚠️ 利多不漲（好消息推不動）<br>收盤價: %{y:.2f}<extra></extra>",
+                            ),
+                            row=1, col=1
+                        )
+                    # 3. 利空不跌（綠線 <= -1.0σ：壞消息砸不下去）
+                    m_neg_dull = s_neg_nrs <= -1.0
+                    if m_neg_dull.any():
+                        fig_div_nrs.add_trace(
+                            go.Scatter(
+                                x=tk_df.loc[m_neg_dull, "as_of_date"],
+                                y=px_aligned[m_neg_dull],
+                                mode="markers",
+                                name="🔵 利空不跌（潛在底部）",
+                                marker=dict(symbol="triangle-up", size=10, color="#38bdf8", line=dict(color="#ffffff", width=0.6)),
+                                hovertemplate="🔵 利空不跌（壞消息鈍化）<br>收盤價: %{y:.2f}<extra></extra>",
+                            ),
+                            row=1, col=1
+                        )
+
             if valid_nrs_pts >= 1:
-                fig_div_nrs.add_hrect(y0=-3.5, y1=-1.0, fillcolor="rgba(59, 130, 246, 0.12)", line_width=0, row=2, col=1)
+                # 清楚的白話背景區間帶：上方高敏感區（橘紅淡底）、下方鈍化麻木區（藍淡底）
+                fig_div_nrs.add_hrect(
+                    y0=1.0, y1=3.5, fillcolor="rgba(251, 146, 60, 0.10)", line_width=0,
+                    annotation_text="🔥 高敏感區（紅=追價強 / 綠=恐慌殺）",
+                    annotation_position="top right",
+                    annotation_font=dict(size=10, color="#fdba74"),
+                    row=2, col=1
+                )
+                fig_div_nrs.add_hrect(
+                    y0=-3.5, y1=-1.0, fillcolor="rgba(56, 189, 248, 0.12)", line_width=0,
+                    annotation_text="🧊 鈍化麻木區（紅=利多不漲 / 綠=利空不跌）",
+                    annotation_position="bottom right",
+                    annotation_font=dict(size=10, color="#7dd3fc"),
+                    row=2, col=1
+                )
                 fig_div_nrs.add_hline(y=1.0, line_dash="dot", line_color="#fb923c", line_width=1.1, row=2, col=1)
                 fig_div_nrs.add_hline(y=-1.0, line_dash="dash", line_color="#38bdf8", line_width=1.2, row=2, col=1)
-                fig_div_nrs.add_hline(y=0.0, line_color="rgba(148,163,184,0.4)", line_width=1.0, row=2, col=1)
+                fig_div_nrs.add_hline(y=0.0, line_color="rgba(148,163,184,0.45)", line_width=1.0, row=2, col=1)
+
+                pos_hover_lbls = [_fmt_plain_tag(v, True) for v in s_pos_nrs]
+                neg_hover_lbls = [_fmt_plain_tag(v, False) for v in s_neg_nrs]
+
                 fig_div_nrs.add_trace(
-                    go.Scatter(x=tk_df["as_of_date"], y=s_pos_nrs, mode="lines+markers", marker=dict(size=7), name="NRS+ (利多敏感度)", line=dict(color="#f87171", width=2.0)),
+                    go.Scatter(
+                        x=tk_df["as_of_date"], y=s_pos_nrs,
+                        mode="lines+markers", marker=dict(size=6),
+                        name="📈 好消息推升力 (NRS+)",
+                        line=dict(color="#f87171", width=2.2),
+                        customdata=pos_hover_lbls,
+                        hovertemplate="好消息推升力: %{customdata}<extra></extra>",
+                    ),
                     row=2, col=1
                 )
                 fig_div_nrs.add_trace(
-                    go.Scatter(x=tk_df["as_of_date"], y=s_neg_nrs, mode="lines+markers", marker=dict(size=7), name="NRS- (利空敏感度)", line=dict(color="#34d399", width=2.0, dash="dash")),
+                    go.Scatter(
+                        x=tk_df["as_of_date"], y=s_neg_nrs,
+                        mode="lines+markers", marker=dict(size=6),
+                        name="📉 壞消息殺傷力 (NRS-)",
+                        line=dict(color="#34d399", width=2.2, dash="dash"),
+                        customdata=neg_hover_lbls,
+                        hovertemplate="壞消息殺傷力: %{customdata}<extra></extra>",
+                    ),
                     row=2, col=1
                 )
-                fig_div_nrs.update_yaxes(title_text="Z-score (σ)", range=[-3.6, 3.6], gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+                fig_div_nrs.update_yaxes(
+                    title_text="反應強度",
+                    range=[-3.6, 3.6],
+                    tickvals=[-2, -1, 0, 1, 2],
+                    ticktext=["-2 (極鈍化)", "-1 (鈍化)", "0 (正常)", "+1 (敏感)", "+2 (極敏感)"],
+                    gridcolor="rgba(148, 163, 184, 0.12)",
+                    row=2, col=1
+                )
             else:
                 fig_div_nrs.add_trace(
                     go.Bar(x=bar_x, y=pos_w_s, name="利多事件權重 (+)", marker_color="#f87171"),
@@ -2275,15 +2425,25 @@ elif nav_page == "📰 NRS 情緒觀測":
                 fig_div_nrs.update_yaxes(title_text="事件權重 (+多 / -空)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
 
             fig_div_nrs.update_layout(
-                height=520, barmode="relative", hovermode="x unified",
+                height=580, barmode="relative", hovermode="x unified",
                 template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="center", x=0.5),
-                margin=dict(l=55, r=25, t=65, b=35)
+                legend=dict(orientation="h", yanchor="bottom", y=1.07, xanchor="center", x=0.5, font=dict(size=11)),
+                margin=dict(l=85, r=25, t=95, b=35)
             )
             fig_div_nrs.update_yaxes(title_text="收盤價", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
-            show_chart(fig_div_nrs, mobile_height=440)
+            show_chart(fig_div_nrs, mobile_height=480)
+
+            # 3 格精簡圖例口訣，讓一般投資人 10 秒學會判讀
+            if is_mobile:
+                st.caption("📖 **3 秒看懂口訣**：⚠️ 紅線進藍區＝利多不漲（提防拉回）｜😰 綠線破橘線＝恐慌殺盤（別急接刀）｜🔵 綠線進藍區＝利空不跌（留意底部）")
+            else:
+                g1, g2, g3 = st.columns(3)
+                g1.warning("**⚠️ 紅線掉進藍區（利多不漲）**\n\n好消息推不動股價，反彈偏弱或高檔鈍化。")
+                g2.error("**😰 綠線衝破橘線（恐慌脆弱）**\n\n市場對壞消息極度敏感，容易急殺、勿急接刀。")
+                g3.info("**🔵 綠線掉進藍區（利空不跌）**\n\n壞消息滿天飛卻砸不下去，留意潛在底部背離。")
+
             fb_note = "（已自動由 `nrs_events.csv` 補齊顯示）" if used_events_fallback else ""
-            st.caption(f"🔎 {sel_div_tk} 目前狀態：有效事件日 **{nonzero_bar_days} 天**｜已產出 NRS Z-score 點數 **{valid_nrs_pts} 點**{fb_note}。當下方藍色鈍化區（`NRS- ≤ -1.0σ`）出現且上方股價不再破底，代表市場對利空麻木（潛在底部）。")
+            st.caption(f"🔎 {sel_div_tk} 資料統計：有效事件日 **{nonzero_bar_days} 天**｜已產出反應點數 **{valid_nrs_pts} 點**{fb_note}（線條中斷代表該 5 日內無單向主導新聞，系統刻意留白防污染）。")
 
             # --- 3. 將 16 欄原始歷史表中文化並收進摺疊面板 ---
             st.divider()
