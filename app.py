@@ -200,8 +200,8 @@ DEFAULT_FIN_CONFIG = {
     ],
     "investment_accounts": ["元大", "永豐金", "中國信託", "富邦金"],
     "investment_journal": [
-        {"日期": "2026-07-10", "帳戶": "永豐金", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "損益": None, "報酬率": None, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
-        {"日期": "2026-11-10", "帳戶": "元大",   "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "損益": None, "報酬率": None, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
+        {"日期": "2026-07-10", "帳戶": "永豐金", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "損益": None, "報酬率": None, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "進出場理由": "AI 權值拉回分批建立部位，長抱看年線", "事後檢討": ""},
+        {"日期": "2026-11-10", "帳戶": "元大",   "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "損益": None, "報酬率": None, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "進出場理由": "原定等回檔再買，見急漲提前進場",       "事後檢討": ""},
     ]
 }
 
@@ -402,8 +402,7 @@ def sanitize_config(raw_cfg):
                 "資金來源": fund_src,
                 "心情指數": mood,
                 "滿分十分": score10,
-                "預期劇本": str(item.get("預期劇本") or "").strip(),
-                "日誌": str(item.get("日誌") or "").strip(),
+                "進出場理由": str(item.get("進出場理由") or item.get("預期劇本") or "").strip(),
                 "事後檢討": str(item.get("事後檢討") or "").strip(),
             })
         clean["investment_journal"] = j_list
@@ -739,8 +738,7 @@ def build_journal_portfolio_series(journal_tuple):
                 "資金來源": tr.get("資金來源", "自有現金流"),
                 "心情指數": tr["心情指數"],
                 "滿分十分": tr["滿分十分"],
-                "預期劇本": tr.get("預期劇本", ""),
-                "日誌": tr["日誌"],
+                "進出場理由": tr.get("進出場理由") or tr.get("預期劇本", ""),
                 "事後檢討": tr["事後檢討"],
             })
 
@@ -2865,9 +2863,9 @@ elif nav_page == "📓 個人投資日誌":
                     f"張數：{b_row['張數']:g} 張<br>"
                     f"價格：{b_row['價格']:g}<br>"
                     f"金額：{b_row['金額(萬)']:,.2f} 萬<br>"
+                    f"報酬率：{b_row['報酬率(%)']:+.2f}%<br>"
                     f"心情：{b_row['心情指數']}"
                 )
-                bar_lbl = f"{b_row['報酬率(%)']:+.1f}%"
                 fig_j.add_trace(
                     go.Bar(
                         x=[b_row["日期"]],
@@ -2875,9 +2873,6 @@ elif nav_page == "📓 個人投資日誌":
                         width=bar_width_ms,
                         name=f"{b_row['股票代號']} ({b_row['買/賣']})",
                         showlegend=False,
-                        text=[bar_lbl],
-                        textposition="auto",
-                        textfont=dict(size=10),
                         marker=dict(
                             color=[b_row["報酬率(%)"]],
                             colorscale=custom_colorscale,
@@ -2924,7 +2919,7 @@ elif nav_page == "📓 個人投資日誌":
     unreviewed_cnt = sum(1 for r in journal_list if not str(r.get("事後檢討") or "").strip())
     jh1, jh2 = st.columns([2.2, 1.0]) if not is_mobile else (st.container(), st.container())
     with jh1:
-        st.subheader("📝 股票投資日誌表（紀錄買賣、帳戶、紀律標籤、心情與事後檢討）")
+        st.subheader("📝 投資日誌表")
     with jh2:
         if unreviewed_cnt > 0:
             st.warning(f"🔔 尚有 **{unreviewed_cnt} 筆** 未填「事後檢討」")
@@ -3031,8 +3026,7 @@ elif nav_page == "📓 個人投資日誌":
                             "資金來源": ocr_def_fund,
                             "心情指數": "😐 普通",
                             "滿分十分": 7,
-                            "預期劇本": "",
-                            "日誌": f"截圖匯入 ({r.get('來源截圖', '')})",
+                            "進出場理由": "",
                             "事後檢討": "",
                         })
                     if new_items:
@@ -3090,8 +3084,7 @@ elif nav_page == "📓 個人投資日誌":
                 qp1, qp2 = st.columns(2)
                 q_pnl = qp1.number_input("賣出損益(元｜僅賣出需填，買進留 0)", value=0.0, step=100.0, key="qa_pnl")
                 q_roi = qp2.number_input("賣出報酬率(%｜僅賣出需填，買進留 0)", value=0.0, step=0.1, key="qa_roi")
-            q_plan = st.text_input("預期劇本（進場理由／出場條件）", placeholder="例如：跌破 20W MA 照系統訊號分批轉正二", key="qa_plan")
-            q_note = st.text_input("日誌（當下心情想法）", placeholder="例如：盤中大跌有點怕，但照紀律執行", key="qa_note")
+            q_plan = st.text_input("進出場理由", placeholder="例如：跌破 20W MA 照系統訊號分批轉正二", key="qa_plan")
             q_submit = st.form_submit_button("✅ 新增這筆交易（自動帶入收盤價並更新圖表）", type="primary", use_container_width=True)
 
             if q_submit:
@@ -3111,7 +3104,7 @@ elif nav_page == "📓 個人投資日誌":
                         "報酬率": (float(q_roi) if (q_side == "賣" and q_roi != 0.0) else None),
                         "交易類型": q_type, "資金來源": q_fund,
                         "心情指數": q_mood, "滿分十分": int(q_score),
-                        "預期劇本": q_plan.strip(), "日誌": q_note.strip(), "事後檢討": ""
+                        "進出場理由": q_plan.strip(), "事後檢討": ""
                     }
                     updated_cfg = dict(st.session_state["cfg"])
                     updated_cfg["investment_journal"] = list(updated_cfg.get("investment_journal", [])) + [new_rec]
@@ -3124,7 +3117,7 @@ elif nav_page == "📓 個人投資日誌":
     st.caption("也可直接在下表批次修改、指定「帳戶」、補寫「事後檢討」或刪除列；新增列「價格」留 `0` 按儲存會自動帶入該日收盤價。")
 
     with st.form("investment_journal_form"):
-        j_cols = ["日期", "帳戶", "買/賣", "股票代號", "張數", "價格", "損益", "報酬率", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
+        j_cols = ["日期", "帳戶", "買/賣", "股票代號", "張數", "價格", "損益", "報酬率", "交易類型", "資金來源", "心情指數", "滿分十分", "進出場理由", "事後檢討"]
         j_in_df = pd.DataFrame(journal_list) if journal_list else pd.DataFrame(columns=j_cols)
         for col_c in j_cols:
             if col_c not in j_in_df.columns:
@@ -3159,8 +3152,7 @@ elif nav_page == "📓 個人投資日誌":
                     default="😄 笑臉"
                 ),
                 "滿分十分": st.column_config.NumberColumn("決策清晰度(10)", min_value=1, max_value=10, step=1, format="%d", default=7, help="評估當下內心是否平靜、決策是否清晰且符合原則"),
-                "預期劇本": st.column_config.TextColumn("預期劇本（進場理由）", default=""),
-                "日誌": st.column_config.TextColumn("日誌（當下心情想法）", default=""),
+                "進出場理由": st.column_config.TextColumn("進出場理由", default=""),
                 "事後檢討": st.column_config.TextColumn("事後檢討（覆盤修正）", default=""),
             },
             key="editor_investment_journal"
