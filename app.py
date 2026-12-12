@@ -2184,7 +2184,30 @@ elif nav_page == "📰 NRS 情緒觀測":
             s_neg_nrs = pd.to_numeric(tk_df["nrs_neg"], errors="coerce")
             valid_nrs_pts = int(s_pos_nrs.notna().sum() + s_neg_nrs.notna().sum())
 
-            if valid_nrs_pts >= 3:
+            pos_w_s = pd.to_numeric(tk_df["pos_weight_sum"], errors="coerce").fillna(0.0) if "pos_weight_sum" in tk_df.columns else pd.Series(0.0, index=tk_df.index)
+            neg_w_s = pd.to_numeric(tk_df["neg_weight_sum"], errors="coerce").fillna(0.0) if "neg_weight_sum" in tk_df.columns else pd.Series(0.0, index=tk_df.index)
+            bar_x = tk_df["as_of_date"]
+            used_events_fallback = False
+
+            # 若 metrics CSV 的每日權重全為 0，自動從 nrs_events.csv 直接依日期彙整，避免圖表空白
+            if (pos_w_s.abs().sum() + neg_w_s.abs().sum()) == 0 and not nrs_events_df.empty and "ticker" in nrs_events_df.columns:
+                ev_sub = nrs_events_df[nrs_events_df["ticker"] == sel_div_tk].copy()
+                if not ev_sub.empty:
+                    dt_col = "t0_date" if ("t0_date" in ev_sub.columns and ev_sub["t0_date"].notna().any()) else "published_utc"
+                    ev_sub["_dt"] = pd.to_datetime(ev_sub[dt_col], errors="coerce", utc=True).dt.tz_localize(None).dt.normalize()
+                    ev_sub["_dir"] = pd.to_numeric(ev_sub.get("direction", 0), errors="coerce").fillna(0)
+                    ev_sub["_w"] = pd.to_numeric(ev_sub.get("weight", 0), errors="coerce").fillna(0.0)
+                    ev_sub = ev_sub.dropna(subset=["_dt"])
+                    if not ev_sub.empty:
+                        all_ev_dates = sorted(set(ev_sub["_dt"]).union(set(tk_df["as_of_date"])))
+                        bar_x = pd.Series(all_ev_dates)
+                        pos_w_s = ev_sub[ev_sub["_dir"] > 0].groupby("_dt")["_w"].sum().reindex(all_ev_dates, fill_value=0.0).reset_index(drop=True)
+                        neg_w_s = ev_sub[ev_sub["_dir"] < 0].groupby("_dt")["_w"].sum().reindex(all_ev_dates, fill_value=0.0).reset_index(drop=True)
+                        used_events_fallback = True
+
+            nonzero_bar_days = int(((pos_w_s > 0) | (neg_w_s > 0)).sum())
+
+            if valid_nrs_pts >= 1:
                 bot_title = f"{sel_div_tk} — NRS+（利多敏感度）vs NRS-（利空敏感度）"
             else:
                 bot_title = f"{sel_div_tk} — 暖機期每日利多／利空事件權重流（滿 15 有效日後自動切換 Z-score 曲線）"
@@ -2206,29 +2229,27 @@ elif nav_page == "📰 NRS 情緒觀測":
                     row=1, col=1
                 )
 
-            if valid_nrs_pts >= 3:
+            if valid_nrs_pts >= 1:
                 fig_div_nrs.add_hrect(y0=-3.5, y1=-1.0, fillcolor="rgba(59, 130, 246, 0.12)", line_width=0, row=2, col=1)
                 fig_div_nrs.add_hline(y=1.0, line_dash="dot", line_color="#fb923c", line_width=1.1, row=2, col=1)
                 fig_div_nrs.add_hline(y=-1.0, line_dash="dash", line_color="#38bdf8", line_width=1.2, row=2, col=1)
                 fig_div_nrs.add_hline(y=0.0, line_color="rgba(148,163,184,0.4)", line_width=1.0, row=2, col=1)
                 fig_div_nrs.add_trace(
-                    go.Scatter(x=tk_df["as_of_date"], y=s_pos_nrs, mode="lines+markers", name="NRS+ (利多敏感度)", line=dict(color="#f87171", width=2.0)),
+                    go.Scatter(x=tk_df["as_of_date"], y=s_pos_nrs, mode="lines+markers", marker=dict(size=7), name="NRS+ (利多敏感度)", line=dict(color="#f87171", width=2.0)),
                     row=2, col=1
                 )
                 fig_div_nrs.add_trace(
-                    go.Scatter(x=tk_df["as_of_date"], y=s_neg_nrs, mode="lines+markers", name="NRS- (利空敏感度)", line=dict(color="#34d399", width=2.0, dash="dash")),
+                    go.Scatter(x=tk_df["as_of_date"], y=s_neg_nrs, mode="lines+markers", marker=dict(size=7), name="NRS- (利空敏感度)", line=dict(color="#34d399", width=2.0, dash="dash")),
                     row=2, col=1
                 )
                 fig_div_nrs.update_yaxes(title_text="Z-score (σ)", range=[-3.6, 3.6], gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
             else:
-                pos_w_s = pd.to_numeric(tk_df.get("pos_weight_sum", 0), errors="coerce").fillna(0.0)
-                neg_w_s = pd.to_numeric(tk_df.get("neg_weight_sum", 0), errors="coerce").fillna(0.0)
                 fig_div_nrs.add_trace(
-                    go.Bar(x=tk_df["as_of_date"], y=pos_w_s, name="利多事件權重 (+)", marker_color="#f87171"),
+                    go.Bar(x=bar_x, y=pos_w_s, name="利多事件權重 (+)", marker_color="#f87171"),
                     row=2, col=1
                 )
                 fig_div_nrs.add_trace(
-                    go.Bar(x=tk_df["as_of_date"], y=-neg_w_s, name="利空事件權重 (-)", marker_color="#34d399"),
+                    go.Bar(x=bar_x, y=-neg_w_s, name="利空事件權重 (-)", marker_color="#34d399"),
                     row=2, col=1
                 )
                 fig_div_nrs.add_hline(y=0.0, line_color="#e2e8f0", line_width=1.0, row=2, col=1)
@@ -2242,7 +2263,8 @@ elif nav_page == "📰 NRS 情緒觀測":
             )
             fig_div_nrs.update_yaxes(title_text="收盤價", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
             show_chart(fig_div_nrs, mobile_height=440)
-            st.caption("💡 背離判讀要點：當下方藍色鈍化區（`NRS- ≤ -1.0σ`）出現且上方股價不再破底，代表市場對利空麻木（潛在底部）；反之 `NRS+ ≤ -1.0σ` 且股價滯漲代表利多鈍化。")
+            fb_note = "（已自動由 `nrs_events.csv` 補齊顯示）" if used_events_fallback else ""
+            st.caption(f"🔎 {sel_div_tk} 目前狀態：有效事件日 **{nonzero_bar_days} 天**｜已產出 NRS Z-score 點數 **{valid_nrs_pts} 點**{fb_note}。當下方藍色鈍化區（`NRS- ≤ -1.0σ`）出現且上方股價不再破底，代表市場對利空麻木（潛在底部）。")
 
             # --- 3. 將 16 欄原始歷史表中文化並收進摺疊面板 ---
             st.divider()
