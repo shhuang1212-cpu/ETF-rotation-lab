@@ -200,8 +200,8 @@ DEFAULT_FIN_CONFIG = {
     ],
     "investment_accounts": ["元大", "永豐金", "中國信託", "富邦金"],
     "investment_journal": [
-        {"日期": "2026-07-10", "帳戶": "永豐金", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
-        {"日期": "2026-11-10", "帳戶": "元大",   "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
+        {"日期": "2026-07-10", "帳戶": "永豐金", "買/賣": "買", "股票代號": "00935", "張數": 3.0,  "價格": 40.0, "損益": None, "報酬率": None, "交易類型": "定期定額", "資金來源": "自有現金流", "心情指數": "😄 笑臉", "滿分十分": 6, "預期劇本": "AI 權值拉回分批建立部位，長抱看年線", "日誌": "冷靜觀察後下單", "事後檢討": ""},
+        {"日期": "2026-11-10", "帳戶": "元大",   "買/賣": "買", "股票代號": "0050",  "張數": 10.0, "價格": 70.0, "損益": None, "報酬率": None, "交易類型": "情緒衝動", "資金來源": "股票質押",   "心情指數": "😭 哭臉", "滿分十分": 9, "預期劇本": "原定等回檔再買，見急漲提前進場",       "日誌": "太心急",         "事後檢討": ""},
     ]
 }
 
@@ -377,6 +377,18 @@ def sanitize_config(raw_cfg):
             fund_src = str(item.get("資金來源") or "自有現金流").strip()
             if fund_src not in ("自有現金流", "輪動換倉", "股票質押", "信貸或保單"):
                 fund_src = "自有現金流"
+            def _opt_float(v):
+                if v is None or v == "":
+                    return None
+                try:
+                    fv = float(str(v).replace(",", "").replace("%", "").strip())
+                    return None if np.isnan(fv) else round(fv, 2)
+                except Exception:
+                    return None
+
+            pnl_val = _opt_float(item.get("損益"))
+            roi_val = _opt_float(item.get("報酬率"))
+
             j_list.append({
                 "日期": _to_date_str(item.get("日期"), datetime.date.today().strftime("%Y-%m-%d")),
                 "帳戶": acct,
@@ -384,6 +396,8 @@ def sanitize_config(raw_cfg):
                 "股票代號": sym,
                 "張數": lots,
                 "價格": px,
+                "損益": pnl_val,
+                "報酬率": roi_val,
                 "交易類型": trade_type,
                 "資金來源": fund_src,
                 "心情指數": mood,
@@ -660,10 +674,26 @@ def build_journal_portfolio_series(journal_tuple):
             elif side == "賣":
                 sell_lots = min(lots, lots_held[sym]) if lots_held[sym] > 0 else lots
                 cost_basis = avg_cost[sym] if avg_cost[sym] > 0 else px
-                roi_pct = ((px - cost_basis) / cost_basis * 100.0) if cost_basis > 0 else 0.0
-                realized_gain = (px - cost_basis) * sell_lots * 1000.0
+
+                raw_pnl = tr.get("損益")
+                raw_roi = tr.get("報酬率")
+                has_manual_pnl = (raw_pnl is not None) and not (isinstance(raw_pnl, float) and np.isnan(raw_pnl))
+                has_manual_roi = (raw_roi is not None) and not (isinstance(raw_roi, float) and np.isnan(raw_roi))
+
+                if has_manual_pnl:
+                    realized_gain = float(raw_pnl)
+                else:
+                    realized_gain = (px - cost_basis) * sell_lots * 1000.0
+
+                if has_manual_roi:
+                    roi_pct = float(raw_roi)
+                elif has_manual_pnl and (amt_twd - realized_gain) > 0:
+                    roi_pct = (realized_gain / (amt_twd - realized_gain)) * 100.0
+                else:
+                    roi_pct = ((px - cost_basis) / cost_basis * 100.0) if cost_basis > 0 else 0.0
+
                 cum_realized_pnl += realized_gain
-                cost_removed = cost_basis * sell_lots * 1000.0
+                cost_removed = cost_basis * sell_lots * 1000.0 if lots_held[sym] > 0 else max(0.0, amt_twd - realized_gain)
                 cum_net_invested = max(0.0, cum_net_invested - cost_removed)
                 day_cash_flow -= cost_removed
                 lots_held[sym] = max(0.0, lots_held[sym] - sell_lots)
@@ -701,6 +731,7 @@ def build_journal_portfolio_series(journal_tuple):
                 "價格": px,
                 "金額(萬)": round(amt_twd / 1e4, 2),
                 "有號金額(萬)": round(signed_wan, 2),
+                "損益": None if (tr.get("損益") is None or (isinstance(tr.get("損益"), float) and np.isnan(tr.get("損益")))) else round(float(tr.get("損益")), 2),
                 "報酬率(%)": round(roi_pct, 2),
                 "後30D變化(%)": chg_30d,
                 "後90D變化(%)": chg_90d,
@@ -802,10 +833,13 @@ def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_file
 4. `張數`: 統一換算成「張」（1 張 = 1,000 股，浮點數）。例如顯示 `1,000股` 填 `1.0`、`500股` 填 `0.5`、`200股` 填 `0.2`、`5張` 填 `5.0`。
 5. `價格`: 成交價或均價（浮點數）；若畫面未顯示價格請填 `0.0`。
 6. `帳戶`: 若截圖中可明確辨識券商（例如 {accts_hint}），填入對應名稱；若無法辨識，填入 `"{default_account}"`。
+7. `損益`: **僅當動作為 `"賣"` 時填寫**，辨識截圖中該筆已實現損益金額（單位：元，含正負號，去掉逗號，例如 `-12500` 或 `18400`）；若動作為 `"買"` 或截圖無顯示損益則填 `null`。
+8. `報酬率`: **僅當動作為 `"賣"` 時填寫**，辨識截圖中該筆已實現報酬率百分比數字（去掉 `%`，保留正負號，例如 `-12.5` 或 `15.8`）；若動作為 `"買"` 或截圖無顯示報酬率則填 `null`。
 
 【回傳格式範例】
 [
-  {{"日期": "2026-12-11", "帳戶": "{default_account}", "買/賣": "買", "股票代號": "0050", "張數": 1.0, "價格": 86.15}}
+  {{"日期": "2026-12-11", "帳戶": "{default_account}", "買/賣": "買", "股票代號": "0050", "張數": 1.0, "價格": 86.15, "損益": null, "報酬率": null}},
+  {{"日期": "2026-10-19", "帳戶": "{default_account}", "買/賣": "賣", "股票代號": "00662", "張數": 2.0, "價格": 123.4, "損益": 18500, "報酬率": 8.12}}
 ]
 若截圖中沒有任何股票交易紀錄，請回傳空陣列 `[]`。"""
 
@@ -845,6 +879,18 @@ def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_file
                     else:
                         side = "買"
                     acct = str(row.get("帳戶") or default_account).strip() or default_account
+                    def _parse_opt_num(val):
+                        if val is None or val == "":
+                            return None
+                        try:
+                            fv = float(str(val).replace(",", "").replace("%", "").strip())
+                            return None if np.isnan(fv) else round(fv, 2)
+                        except Exception:
+                            return None
+
+                    pnl_ocr = _parse_opt_num(row.get("損益")) if side == "賣" else None
+                    roi_ocr = _parse_opt_num(row.get("報酬率")) if side == "賣" else None
+
                     all_extracted.append({
                         "日期": _to_date_str(row.get("日期"), today_str),
                         "帳戶": acct,
@@ -852,6 +898,8 @@ def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_file
                         "股票代號": sym,
                         "張數": max(0.0, float(row.get("張數", 0.0) or 0.0)),
                         "價格": max(0.0, float(row.get("價格", 0.0) or 0.0)),
+                        "損益": pnl_ocr,
+                        "報酬率": roi_ocr,
                         "來源截圖": uf.name,
                     })
         except Exception as e:
@@ -2764,10 +2812,41 @@ elif nav_page == "📓 個人投資日誌":
             row=2, col=1
         )
 
-        # Row 3: 買進／賣出金額柱狀圖
-        trade_only_bars = plot_bars[plot_bars["買/賣"].isin(["買", "賣"])]
+        # Row 3: 買進／賣出金額柱狀圖（同日同標的同方向自動合併為一格，簡化標籤與游標）
+        trade_only_bars = plot_bars[plot_bars["買/賣"].isin(["買", "賣"])].copy()
         if not trade_only_bars.empty:
-            max_abs_roi = max(15.0, float(trade_only_bars["報酬率(%)"].abs().max()))
+            merged_bar_rows = []
+            for (g_dt, g_sym, g_side), grp in trade_only_bars.groupby(["日期", "股票代號", "買/賣"], sort=True):
+                tot_lots = float(grp["張數"].sum())
+                tot_amt_wan = float(grp["金額(萬)"].sum())
+                tot_signed_wan = float(grp["有號金額(萬)"].sum())
+                if tot_lots > 0:
+                    avg_px = float((grp["張數"] * grp["價格"]).sum() / tot_lots)
+                else:
+                    avg_px = float(grp["價格"].mean())
+                if tot_amt_wan > 0:
+                    avg_roi = float((grp["金額(萬)"] * grp["報酬率(%)"]).sum() / tot_amt_wan)
+                else:
+                    avg_roi = float(grp["報酬率(%)"].mean())
+                moods_uniq = []
+                for m_v in grp["心情指數"].dropna().astype(str):
+                    if m_v and m_v not in moods_uniq:
+                        moods_uniq.append(m_v)
+                mood_txt = " / ".join(moods_uniq) if moods_uniq else "😐 普通"
+                merged_bar_rows.append({
+                    "日期": g_dt,
+                    "股票代號": g_sym,
+                    "買/賣": g_side,
+                    "張數": round(tot_lots, 3),
+                    "價格": round(avg_px, 2),
+                    "金額(萬)": round(tot_amt_wan, 2),
+                    "有號金額(萬)": round(tot_signed_wan, 2),
+                    "報酬率(%)": round(avg_roi, 2),
+                    "心情指數": mood_txt,
+                })
+            merged_bars_df = pd.DataFrame(merged_bar_rows)
+
+            max_abs_roi = max(15.0, float(merged_bars_df["報酬率(%)"].abs().max()))
             span_days = max(7, int((plot_daily.index.max() - plot_daily.index.min()).days))
             bar_width_ms = int(min(4.5, max(1.2, span_days * 0.045)) * 24 * 3600 * 1000)
 
@@ -2779,24 +2858,16 @@ elif nav_page == "📓 個人投資日誌":
                 [1.0, "#dc2626"],
             ]
 
-            for idx_b, (_, b_row) in enumerate(trade_only_bars.iterrows()):
+            for idx_b, (_, b_row) in enumerate(merged_bars_df.iterrows()):
                 show_cb = (idx_b == 0)
-                c30_txt = f"{b_row['後30D變化(%)']:+.1f}%" if pd.notna(b_row.get("後30D變化(%)")) else "未滿30日"
-                c90_txt = f"{b_row['後90D變化(%)']:+.1f}%" if pd.notna(b_row.get("後90D變化(%)")) else "未滿90日"
-                tw_s_t = f"{b_row['台股S值']:+.2f}" if pd.notna(b_row.get("台股S值")) else "N/A"
-                us_s_t = f"{b_row['美股S值']:+.2f}" if pd.notna(b_row.get("美股S值")) else "N/A"
-                acct_tag = b_row.get("帳戶", "")
                 hover_txt = (
-                    f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜[{acct_tag}] {b_row['股票代號']} ({b_row['買/賣']})</b><br>"
-                    f"類型：{b_row['交易類型']}｜資金：{b_row['資金來源']}<br>"
-                    f"張數：{b_row['張數']:g} 張｜價格：{b_row['價格']:g}｜金額：{b_row['金額(萬)']:,.2f} 萬<br>"
-                    f"報酬率：{b_row['報酬率(%)']:+.2f}%（後30D：{c30_txt}｜後90D：{c90_txt}）<br>"
-                    f"當下位階：台股S={tw_s_t} / 美股S={us_s_t}<br>"
-                    f"心情：{b_row['心情指數']}（{b_row['滿分十分']}/10）<br>"
-                    f"預期劇本：{b_row['預期劇本'] or '無'}<br>"
-                    f"日誌：{b_row['日誌'] or '無'}"
+                    f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
+                    f"張數：{b_row['張數']:g} 張<br>"
+                    f"價格：{b_row['價格']:g}<br>"
+                    f"金額：{b_row['金額(萬)']:,.2f} 萬<br>"
+                    f"心情：{b_row['心情指數']}"
                 )
-                bar_lbl = f"[{acct_tag}] {b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%" if is_all_view else f"{b_row['股票代號']} {b_row['報酬率(%)']:+.1f}%"
+                bar_lbl = f"{b_row['報酬率(%)']:+.1f}%"
                 fig_j.add_trace(
                     go.Bar(
                         x=[b_row["日期"]],
@@ -2914,6 +2985,8 @@ elif nav_page == "📓 個人投資日誌":
                     "股票代號": st.column_config.TextColumn("股票代號", required=True),
                     "張數": st.column_config.NumberColumn("張數", min_value=0.0, max_value=10000.0, step=0.01, format="%.3f"),
                     "價格": st.column_config.NumberColumn("價格（0自動抓收盤）", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f"),
+                    "損益": st.column_config.NumberColumn("損益(元｜賣出填)", step=100.0, format="%.0f"),
+                    "報酬率": st.column_config.NumberColumn("報酬率(%｜賣出填)", step=0.1, format="%.2f"),
                     "來源截圖": st.column_config.TextColumn("來源截圖", disabled=True),
                 },
                 key="editor_ocr_preview",
@@ -2940,13 +3013,20 @@ elif nav_page == "📓 個人投資日誌":
                         px_v = float(r.get("價格") or 0.0)
                         if px_v <= 0.0:
                             px_v = closes_map.get((sym, dt_s), 0.0)
+                        side_v = str(r.get("買/賣") or "買").strip()
+                        raw_p = r.get("損益")
+                        raw_r = r.get("報酬率")
+                        pnl_imp = None if (side_v != "賣" or raw_p is None or (isinstance(raw_p, float) and np.isnan(raw_p))) else float(raw_p)
+                        roi_imp = None if (side_v != "賣" or raw_r is None or (isinstance(raw_r, float) and np.isnan(raw_r))) else float(raw_r)
                         new_items.append({
                             "日期": dt_s,
                             "帳戶": str(r.get("帳戶") or ocr_def_acct).strip(),
-                            "買/賣": str(r.get("買/賣") or "買").strip(),
+                            "買/賣": side_v,
                             "股票代號": sym,
                             "張數": float(r.get("張數") or 0.0),
                             "價格": px_v,
+                            "損益": pnl_imp,
+                            "報酬率": roi_imp,
                             "交易類型": ocr_def_type,
                             "資金來源": ocr_def_fund,
                             "心情指數": "😐 普通",
@@ -3003,6 +3083,13 @@ elif nav_page == "📓 個人投資日誌":
                 q_mood = qr2c3.selectbox("心情指數", ["😄 笑臉", "😊 安心", "😐 普通", "😰 焦慮", "😭 哭臉"], key="qa_mood")
                 q_score = qr2c4.slider("決策清晰度(1~10)", 1, 10, 7, key="qa_score", help="不以事後漲跌論成敗，評估當下內心是否平靜且符合原則")
 
+            if is_mobile:
+                q_pnl = st.number_input("賣出損益(元｜買進留 0)", value=0.0, step=100.0, key="qa_pnl")
+                q_roi = st.number_input("賣出報酬率(%｜買進留 0)", value=0.0, step=0.1, key="qa_roi")
+            else:
+                qp1, qp2 = st.columns(2)
+                q_pnl = qp1.number_input("賣出損益(元｜僅賣出需填，買進留 0)", value=0.0, step=100.0, key="qa_pnl")
+                q_roi = qp2.number_input("賣出報酬率(%｜僅賣出需填，買進留 0)", value=0.0, step=0.1, key="qa_roi")
             q_plan = st.text_input("預期劇本（進場理由／出場條件）", placeholder="例如：跌破 20W MA 照系統訊號分批轉正二", key="qa_plan")
             q_note = st.text_input("日誌（當下心情想法）", placeholder="例如：盤中大跌有點怕，但照紀律執行", key="qa_note")
             q_submit = st.form_submit_button("✅ 新增這筆交易（自動帶入收盤價並更新圖表）", type="primary", use_container_width=True)
@@ -3019,7 +3106,10 @@ elif nav_page == "📓 個人投資日誌":
                         final_px = fetched_one.get((sym_clean, dt_s), 0.0)
                     new_rec = {
                         "日期": dt_s, "帳戶": q_acct, "買/賣": q_side, "股票代號": sym_clean, "張數": float(q_lots),
-                        "價格": final_px, "交易類型": q_type, "資金來源": q_fund,
+                        "價格": final_px,
+                        "損益": (float(q_pnl) if (q_side == "賣" and q_pnl != 0.0) else None),
+                        "報酬率": (float(q_roi) if (q_side == "賣" and q_roi != 0.0) else None),
+                        "交易類型": q_type, "資金來源": q_fund,
                         "心情指數": q_mood, "滿分十分": int(q_score),
                         "預期劇本": q_plan.strip(), "日誌": q_note.strip(), "事後檢討": ""
                     }
@@ -3034,11 +3124,16 @@ elif nav_page == "📓 個人投資日誌":
     st.caption("也可直接在下表批次修改、指定「帳戶」、補寫「事後檢討」或刪除列；新增列「價格」留 `0` 按儲存會自動帶入該日收盤價。")
 
     with st.form("investment_journal_form"):
-        j_cols = ["日期", "帳戶", "買/賣", "股票代號", "張數", "價格", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
+        j_cols = ["日期", "帳戶", "買/賣", "股票代號", "張數", "價格", "損益", "報酬率", "交易類型", "資金來源", "心情指數", "滿分十分", "預期劇本", "日誌", "事後檢討"]
         j_in_df = pd.DataFrame(journal_list) if journal_list else pd.DataFrame(columns=j_cols)
         for col_c in j_cols:
             if col_c not in j_in_df.columns:
-                j_in_df[col_c] = acct_list[0] if col_c == "帳戶" else ""
+                if col_c == "帳戶":
+                    j_in_df[col_c] = acct_list[0]
+                elif col_c in ("損益", "報酬率"):
+                    j_in_df[col_c] = np.nan
+                else:
+                    j_in_df[col_c] = ""
         j_in_df = j_in_df[j_cols]
         if not j_in_df.empty:
             j_in_df["日期"] = pd.to_datetime(j_in_df["日期"]).dt.date
@@ -3054,6 +3149,8 @@ elif nav_page == "📓 個人投資日誌":
                 "股票代號": st.column_config.TextColumn("股票代號", default="0050", required=True),
                 "張數": st.column_config.NumberColumn("張數", min_value=0.0, max_value=10000.0, step=1.0, format="%.2f", default=1.0),
                 "價格": st.column_config.NumberColumn("價格（留0自動帶入收盤價）", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f", default=0.0, help="填 0 或留空，儲存時會自動抓該日期收盤價；亦可手動輸入實際成交價"),
+                "損益": st.column_config.NumberColumn("損益(元)", step=100.0, format="%.0f", help="賣出時自動從截圖辨識或手動輸入已實現損益（元）；買進留空即可"),
+                "報酬率": st.column_config.NumberColumn("報酬率(%)", step=0.1, format="%.2f", help="賣出時自動從截圖辨識或手動輸入已實現報酬率（%），將直接同步更新到直方圖色階與標籤"),
                 "交易類型": st.column_config.SelectboxColumn("交易類型", options=["系統訊號", "定期定額", "主觀加碼", "情緒衝動"], default="系統訊號"),
                 "資金來源": st.column_config.SelectboxColumn("資金來源", options=["自有現金流", "輪動換倉", "股票質押", "信貸或保單"], default="自有現金流"),
                 "心情指數": st.column_config.SelectboxColumn(
