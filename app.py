@@ -2315,14 +2315,18 @@ elif nav_page == "📰 NRS 情緒觀測":
 
                 # 直接在股價圖上疊加「投資人一看就懂」的情緒關鍵點位
                 if valid_nrs_pts >= 1 and show_price_tags:
-                    px_aligned = px_series.reindex(tk_df["as_of_date"], method="ffill")
+                    px_aligned = pd.Series(
+                        px_series.reindex(tk_df["as_of_date"], method="ffill").to_numpy(),
+                        index=tk_df.index,
+                    )
+                    valid_px = px_aligned.notna()
                     # 1. 恐慌殺盤（綠線 >= +1.0σ：壞消息殺傷力強）
-                    m_panic = s_neg_nrs >= 1.0
+                    m_panic = (s_neg_nrs >= 1.0).fillna(False) & valid_px
                     if m_panic.any():
                         fig_div_nrs.add_trace(
                             go.Scatter(
                                 x=tk_df.loc[m_panic, "as_of_date"],
-                                y=px_aligned[m_panic],
+                                y=px_aligned.loc[m_panic],
                                 mode="markers",
                                 name="😰 恐慌脆弱（利空易重挫）",
                                 marker=dict(symbol="x", size=8, color="#facc15", line=dict(width=1.2)),
@@ -2331,12 +2335,12 @@ elif nav_page == "📰 NRS 情緒觀測":
                             row=1, col=1
                         )
                     # 2. 利多不漲（紅線 <= -1.0σ：好消息推不動）
-                    m_pos_dull = s_pos_nrs <= -1.0
+                    m_pos_dull = (s_pos_nrs <= -1.0).fillna(False) & valid_px
                     if m_pos_dull.any():
                         fig_div_nrs.add_trace(
                             go.Scatter(
                                 x=tk_df.loc[m_pos_dull, "as_of_date"],
-                                y=px_aligned[m_pos_dull],
+                                y=px_aligned.loc[m_pos_dull],
                                 mode="markers",
                                 name="⚠️ 利多不漲（反彈偏弱）",
                                 marker=dict(symbol="triangle-down", size=9, color="#fb7185", line=dict(color="#ffffff", width=0.5)),
@@ -2345,12 +2349,12 @@ elif nav_page == "📰 NRS 情緒觀測":
                             row=1, col=1
                         )
                     # 3. 利空不跌（綠線 <= -1.0σ：壞消息砸不下去）
-                    m_neg_dull = s_neg_nrs <= -1.0
+                    m_neg_dull = (s_neg_nrs <= -1.0).fillna(False) & valid_px
                     if m_neg_dull.any():
                         fig_div_nrs.add_trace(
                             go.Scatter(
                                 x=tk_df.loc[m_neg_dull, "as_of_date"],
-                                y=px_aligned[m_neg_dull],
+                                y=px_aligned.loc[m_neg_dull],
                                 mode="markers",
                                 name="🔵 利空不跌（潛在底部）",
                                 marker=dict(symbol="triangle-up", size=10, color="#38bdf8", line=dict(color="#ffffff", width=0.6)),
