@@ -115,6 +115,8 @@ def init_db(db_path: str = DB_PATH) -> sqlite3.Connection:
             neg_count INTEGER,
             pos_weight_sum REAL,
             neg_weight_sum REAL,
+            dominance_d REAL,
+            dominant_side TEXT,
             r_pos_5d REAL,
             r_pos_20d REAL,
             r_pos_60d REAL,
@@ -127,6 +129,7 @@ def init_db(db_path: str = DB_PATH) -> sqlite3.Connection:
             nz REAL,
             bottom_score REAL,
             top_score REAL,
+            price_confirm TEXT,
             regime_state TEXT,
             data_quality TEXT,
             formal_signal_allowed INTEGER,
@@ -134,6 +137,16 @@ def init_db(db_path: str = DB_PATH) -> sqlite3.Connection:
         )
         """
     )
+    # 向下相容舊版資料庫：自動補齊 v1.3.0 新增欄位
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(daily_metrics)").fetchall()}
+    migrations = [
+        ("dominance_d", "REAL"),
+        ("dominant_side", "TEXT"),
+        ("price_confirm", "TEXT"),
+    ]
+    for col_name, col_type in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE daily_metrics ADD COLUMN {col_name} {col_type}")
     conn.commit()
     return conn
 
@@ -155,7 +168,7 @@ def fetch_rss_candidates(cfg: Dict[str, Any], conn: sqlite3.Connection) -> List[
         try:
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Daily-Bot/1.2)"},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; NRS-Daily-Bot/1.3)"},
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 xml_txt = resp.read().decode("utf-8", errors="ignore")
@@ -228,6 +241,9 @@ def score_news_with_gemini(candidates: List[Dict[str, Any]], cfg: Dict[str, Any]
 
         prompt = f"""你是客觀的半導體與 AI 產業事件標註員。請針對以下新聞進行 AI 五層產業分類與情緒強度評分。
 
+【嚴格因果過濾規則】
+- 若新聞只是在事後描述「股價大漲／大跌／重挫／收黑」的盤後行情報導（而非基本面、訂單、財報、政策、技術或資本支出事件），請將 `is_ai_related` 設為 `false`，避免把價格結果誤當成新聞原因。
+
 【AI 五層產業定義】
 - L1_Infra_Power_Cooling: 電力、能源、變壓器、液冷散熱、資料中心機房基建
 - L2_Semi_Foundry_HBM: 晶圓代工(TSMC)、GPU/ASIC(NVIDIA/Broadcom)、HBM、記憶體、先進封裝(CoWoS)
@@ -236,7 +252,7 @@ def score_news_with_gemini(candidates: List[Dict[str, Any]], cfg: Dict[str, Any]
 - L5_Apps_Agents_Software: 企業 AI 軟體、AI Agent、自動化與商業變現
 
 【評分標準】
-- `is_ai_related`: 與 AI 五層相關且具產業/市場意涵設為 true，否則 false。
+- `is_ai_related`: 與 AI 五層相關且具實質產業/基本面意涵設為 true，否則 false。
 - `is_duplicate_in_batch`: 同批內重複報導同一事件者設為 true（只留最具代表性的一則）。
 - `direction`: -2(重大利空), -1(一般利空), 1(一般利多), 2(重大利多)（中性或無方向設 0）。
 - `importance`: 1~5 整數。
@@ -345,7 +361,6 @@ def download_price_history(cfg: Dict[str, Any], lookback_days: int = 450) -> Dic
             all_syms.add(meta["benchmark"])
 
     start_str = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-    # 往後加 2 天，確保台北時間已收盤的台股 0050.TW 不會因 UTC 時差被截斷
     end_str = (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d")
 
     prices: Dict[str, pd.Series] = {}
@@ -369,15 +384,54 @@ def download_price_history(cfg: Dict[str, Any], lookback_days: int = 450) -> Dic
     return prices
 
 
-def update_pending_cars(conn: sqlite3.Connection, cfg: Dict[str, Any], prices: Dict[str, pd.Series]) -> None:
-    cur = conn.execute(
-        """
-        SELECT r.event_id, r.ticker, e.published_utc
-        FROM event_reactions r
-        JOIN events e ON r.event_id = e.event_id
-        WHERE r.status != 'COMPLETED' OR r.car_5d IS NULL OR r.t0_date IS NULL
-        """
-    )
+def resolve_causal_effective_day(pub_utc: str, market: str) -> Optional[pd.Timestamp]:
+    """
+    嚴格因果時間切點對齊：
+    - 台股 (TW): 台北時間 13:30 收盤，>= 13:30 發布之盤後新聞強制順延至次日
+    - 美股 (US): 美東時間 16:00 收盤，>= 16:00 發布之盤後新聞強制順延至次日
+    確保盤後新聞絕不回配剛收盤的日線（杜絕時間偷看）。
+    """
+    try:
+        pub_dt = pd.to_datetime(pub_utc, utc=True)
+        tz_name = "Asia/Taipei" if market == "TW" else "America/New_York"
+        local_dt = pub_dt.tz_convert(tz_name)
+        day_base = local_dt.tz_localize(None).normalize()
+        if market == "TW":
+            after_close = (local_dt.hour > 13) or (local_dt.hour == 13 and local_dt.minute >= 30)
+        else:
+            after_close = local_dt.hour >= 16
+        return day_base + pd.Timedelta(days=1) if after_close else day_base
+    except Exception:
+        return None
+
+
+def update_pending_cars(
+    conn: sqlite3.Connection,
+    cfg: Dict[str, Any],
+    prices: Dict[str, pd.Series],
+    force_realign: bool = True,
+) -> None:
+    """
+    計算並回填 event_reactions 的 t0_date 與 1D/3D/5D CAR。
+    v1.3.0 預設 force_realign=True，確保既有事件也套用盤後順延的嚴格因果切點。
+    """
+    if force_realign:
+        cur = conn.execute(
+            """
+            SELECT r.event_id, r.ticker, e.published_utc
+            FROM event_reactions r
+            JOIN events e ON r.event_id = e.event_id
+            """
+        )
+    else:
+        cur = conn.execute(
+            """
+            SELECT r.event_id, r.ticker, e.published_utc
+            FROM event_reactions r
+            JOIN events e ON r.event_id = e.event_id
+            WHERE r.status != 'COMPLETED' OR r.car_5d IS NULL OR r.t0_date IS NULL
+            """
+        )
     rows = cur.fetchall()
     if not rows:
         return
@@ -386,22 +440,28 @@ def update_pending_cars(conn: sqlite3.Connection, cfg: Dict[str, Any], prices: D
     for ev_id, tk, pub_utc in rows:
         meta = cfg["targets"].get(tk, {})
         bm = meta.get("benchmark")
+        market = meta.get("market", "US")
         if tk not in prices or prices[tk].empty:
             continue
         s_tk = prices[tk]
         s_bm = prices.get(bm) if bm else None
 
-        try:
-            pub_dt = pd.to_datetime(pub_utc)
-            if pub_dt.tzinfo is not None:
-                pub_dt = pub_dt.tz_convert("Asia/Taipei" if meta.get("market") == "TW" else "America/New_York")
-            pub_day = pub_dt.tz_localize(None).normalize()
-        except Exception:
+        eff_day = resolve_causal_effective_day(pub_utc, market)
+        if eff_day is None:
             continue
 
         td_idx = s_tk.index
-        pos = int(td_idx.searchsorted(pub_day, side="left"))
+        pos = int(td_idx.searchsorted(eff_day, side="left"))
         if pos >= len(td_idx):
+            # 尚無對應收盤日（例如剛發布的盤後新聞，須等次一交易日收盤）
+            conn.execute(
+                """
+                UPDATE event_reactions
+                SET t0_date = NULL, car_1d = NULL, car_3d = NULL, car_5d = NULL, status = 'PENDING', updated_at_utc = ?
+                WHERE event_id = ? AND ticker = ?
+                """,
+                (now_iso, ev_id, tk),
+            )
             continue
 
         t0_dt = td_idx[pos]
@@ -454,7 +514,7 @@ def rolling_zscore_exclude_current(
     """
     嚴格防偷看滾動 Z-score（排除當日）：
     - 使用 shift(1) 避免將當日極端值納入基準
-    - 加上 min_std 下限與 [-clip_limit, +clip_limit] 截斷，避免初期稀疏期出現 +46σ 暴衝
+    - 加上 min_std 下限與 [-clip_limit, +clip_limit] 截斷
     """
     s = pd.to_numeric(series, errors="coerce")
     shifted = s.shift(1)
@@ -472,12 +532,7 @@ def compute_calibrated_intensity_zscore(
     lookback: int = 252,
     min_periods: int = 15,
 ) -> pd.Series:
-    """
-    校正版新聞強度 Z-score (PZ / NZ)：
-    1. 先做 log1p 壓縮長尾，緩解媒體新聞量暴增與利空偏誤放大效應
-    2. 僅在有新聞累積的有效視窗 (roll_sum > 0) 上計算滾動統計，避免早期 0 事件日把標準差壓成極小值
-    3. 設定 min_std=0.08 與 clip(-3.5, 3.5)，確保 PZ / NZ 恆在合理常態區間內
-    """
+    """校正版新聞強度 Z-score (PZ / NZ)：log1p 壓縮長尾 + 僅在有效累積日上算滾動標準差 + ±3.5σ 封頂"""
     roll_sum = daily_weight.rolling(roll_window, min_periods=1).sum()
     active_log = np.where(roll_sum > 0, np.log1p(roll_sum), np.nan)
     s_active = pd.Series(active_log, index=daily_weight.index, dtype=float)
@@ -496,7 +551,13 @@ def compute_daily_metrics_range(
     prices: Dict[str, pd.Series],
     start_date_str: str,
 ) -> List[Dict[str, Any]]:
-    """逐日計算 start_date_str 至今之校正版 NRS+ / NRS- / PZ / NZ / 轉折分數並寫入 daily_metrics"""
+    """
+    v1.3.0-causal 每日指標計算核心：
+    1. 方向主導度 D = (P - N) / (P + N)，門檻 |D| >= 0.4（主導側佔比 >= 70%）；混雜日保留強度但不污染方向反應
+    2. Bottom / Top Score 改為 100% 純價格結構分數（不再重複計入 NRS 與 PZ/NZ，消除循環論證）
+    3. 獨立 2 日價格確認（BOTTOM_CONFIRMED / TOP_CONFIRMED），嚴格於確認當日輸出、絕不回寫候選日
+    4. 完整互斥狀態機：明確區分 WARMUP / LOW_CONFIDENCE / MIXED_NEWS / 背離 / 高敏感 / NORMAL / NO_SIGNAL
+    """
     w_s = int(cfg["nrs_params"]["windows"]["short"])
     w_m = int(cfg["nrs_params"]["windows"]["medium"])
     w_l = int(cfg["nrs_params"]["windows"]["long"])
@@ -506,6 +567,7 @@ def compute_daily_metrics_range(
     lookback = int(cfg["nrs_params"].get("zscore_lookback_days", 252))
     min_z_days = int(cfg["nrs_params"].get("min_valid_days_for_z", 15))
     min_ev_q = int(cfg["nrs_params"].get("min_events_per_day_quality", 3))
+    dom_th = float(cfg["nrs_params"].get("dominance_threshold", 0.40))
     formal_allowed = bool(cfg["system"].get("formal_signal_allowed", False))
 
     start_ts = pd.to_datetime(start_date_str).normalize()
@@ -516,6 +578,7 @@ def compute_daily_metrics_range(
             continue
         s_px = prices[ticker]
         td_index = s_px.index
+        td_keys = td_index.strftime("%Y-%m-%d")
 
         q = """
         SELECT r.t0_date, e.direction, e.weight, r.car_1d
@@ -526,20 +589,39 @@ def compute_daily_metrics_range(
         ev_df = pd.read_sql_query(q, conn, params=(ticker,))
 
         df_calc = pd.DataFrame(index=td_index)
+        # 純價格結構指標（獨立於新聞情緒，避免循環論證）
+        ret_5d = s_px.pct_change(5)
+        ret_20d = s_px.pct_change(20)
+        ma20 = s_px.rolling(20).mean()
+        decel_down = (ret_5d - (ret_20d / 4.0)).clip(-0.05, 0.05) / 0.05
+        decel_up = ((ret_20d / 4.0) - ret_5d).clip(-0.05, 0.05) / 0.05
+
+        def clip_0_100(arr):
+            return np.clip(arr, 0.0, 100.0)
+
+        s_down_slow = clip_0_100((decel_down + 1.0) * 50.0)
+        s_struct_up = np.where(s_px > ma20, 100.0, np.where(ret_5d > 0, 60.0, 10.0))
+        df_calc["bottom_score"] = 0.50 * s_down_slow + 0.50 * s_struct_up
+
+        s_up_slow = clip_0_100((decel_up + 1.0) * 50.0)
+        s_struct_dn = np.where(s_px < ma20, 100.0, np.where(ret_5d < 0, 60.0, 10.0))
+        df_calc["top_score"] = 0.50 * s_up_slow + 0.50 * s_struct_dn
+
         if ev_df.empty:
             df_calc["pos_count"] = 0
             df_calc["neg_count"] = 0
             df_calc["pos_w"] = 0.0
             df_calc["neg_w"] = 0.0
+            df_calc["dominance_d"] = np.nan
+            df_calc["dominant_side"] = "NONE"
             for col in (
                 f"r_pos_{w_s}d", f"r_pos_{w_m}d", f"r_pos_{w_l}d",
                 f"r_neg_{w_s}d", f"r_neg_{w_m}d", f"r_neg_{w_l}d",
-                "nrs_pos", "nrs_neg", "pz", "nz", "bottom_score", "top_score"
+                "nrs_pos", "nrs_neg", "pz", "nz"
             ):
                 df_calc[col] = np.nan
         else:
             ev_df["t0_key"] = pd.to_datetime(ev_df["t0_date"]).dt.strftime("%Y-%m-%d")
-            td_keys = td_index.strftime("%Y-%m-%d")
 
             pos_all = ev_df[ev_df["direction"] > 0].copy()
             neg_all = ev_df[ev_df["direction"] < 0].copy()
@@ -561,25 +643,17 @@ def compute_daily_metrics_range(
                 index=td_index,
             )
 
-            pos_car = pos_all[pos_all["car_1d"].notna()].copy()
-            neg_car = neg_all[neg_all["car_1d"].notna()].copy()
-            pos_car["w_car"] = pos_car["weight"] * pos_car["car_1d"]
-            neg_car["w_ncar"] = neg_car["weight"] * (-neg_car["car_1d"])
-
-            daily_pos_w_car = pd.Series(
-                pos_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+            total_w = daily_pos_w + daily_neg_w
+            dom_d = pd.Series(
+                np.where(total_w > 0, (daily_pos_w - daily_neg_w) / total_w, np.nan),
                 index=td_index,
             )
-            daily_pos_wc = pd.Series(
-                pos_car.groupby("t0_key")["w_car"].sum().reindex(td_keys, fill_value=0.0).values,
-                index=td_index,
-            )
-            daily_neg_w_car = pd.Series(
-                neg_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
-                index=td_index,
-            )
-            daily_neg_wc = pd.Series(
-                neg_car.groupby("t0_key")["w_ncar"].sum().reindex(td_keys, fill_value=0.0).values,
+            dom_side = pd.Series(
+                np.where(
+                    total_w <= 0,
+                    "NONE",
+                    np.where(dom_d >= dom_th, "POS", np.where(dom_d <= -dom_th, "NEG", "MIXED")),
+                ),
                 index=td_index,
             )
 
@@ -587,6 +661,36 @@ def compute_daily_metrics_range(
             df_calc["neg_count"] = daily_neg_cnt
             df_calc["pos_w"] = daily_pos_w
             df_calc["neg_w"] = daily_neg_w
+            df_calc["dominance_d"] = dom_d
+            df_calc["dominant_side"] = dom_side
+
+            # 嚴格單向歸因：只有主導明確日才新增對應方向之反應樣本，杜絕同日多空共用同一筆漲跌
+            pos_car = pos_all[pos_all["car_1d"].notna()].copy()
+            neg_car = neg_all[neg_all["car_1d"].notna()].copy()
+            pos_car["w_car"] = pos_car["weight"] * pos_car["car_1d"]
+            neg_car["w_ncar"] = neg_car["weight"] * (-neg_car["car_1d"])
+
+            raw_pos_w_car = pd.Series(
+                pos_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            raw_pos_wc = pd.Series(
+                pos_car.groupby("t0_key")["w_car"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            raw_neg_w_car = pd.Series(
+                neg_car.groupby("t0_key")["weight"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+            raw_neg_wc = pd.Series(
+                neg_car.groupby("t0_key")["w_ncar"].sum().reindex(td_keys, fill_value=0.0).values,
+                index=td_index,
+            )
+
+            daily_pos_w_car = raw_pos_w_car.where(dom_side == "POS", 0.0)
+            daily_pos_wc = raw_pos_wc.where(dom_side == "POS", 0.0)
+            daily_neg_w_car = raw_neg_w_car.where(dom_side == "NEG", 0.0)
+            daily_neg_wc = raw_neg_wc.where(dom_side == "NEG", 0.0)
 
             for w in (w_s, w_m, w_l):
                 sum_pw = daily_pos_w_car.rolling(w, min_periods=1).sum()
@@ -615,39 +719,18 @@ def compute_daily_metrics_range(
                 + wt_l * df_calc[f"zr_neg_{w_l}d"]
             ).clip(-3.5, 3.5)
 
-            # 使用校正版 log1p + 有效日 PZ / NZ，徹底避免 +46σ 暴衝
+            # 混雜日仍保留於 PZ / NZ 強度計算中，完整反映近期新聞總密度
             df_calc["pz"] = compute_calibrated_intensity_zscore(daily_pos_w, w_m, lookback, min_z_days)
             df_calc["nz"] = compute_calibrated_intensity_zscore(daily_neg_w, w_m, lookback, min_z_days)
 
-            ret_5d = s_px.pct_change(5)
-            ret_20d = s_px.pct_change(20)
-            ma20 = s_px.rolling(20).mean()
-            decel_down = (ret_5d - (ret_20d / 4.0)).clip(-0.05, 0.05) / 0.05
-            decel_up = ((ret_20d / 4.0) - ret_5d).clip(-0.05, 0.05) / 0.05
-
-            def clip_0_100(arr):
-                return np.clip(arr, 0.0, 100.0)
-
-            s_nz = clip_0_100((df_calc["nz"] / 2.5) * 100.0)
-            s_nrs_neg_dull = clip_0_100((-df_calc["nrs_neg"] / 2.5) * 100.0)
-            s_down_slow = clip_0_100((decel_down + 1.0) * 50.0)
-            s_struct_up = np.where(s_px > ma20, 100.0, np.where(ret_5d > 0, 60.0, 10.0))
-            df_calc["bottom_score"] = 0.20 * s_nz + 0.40 * s_nrs_neg_dull + 0.20 * s_down_slow + 0.20 * s_struct_up
-
-            s_pz = clip_0_100((df_calc["pz"] / 2.5) * 100.0)
-            s_nrs_pos_dull = clip_0_100((-df_calc["nrs_pos"] / 2.5) * 100.0)
-            s_up_slow = clip_0_100((decel_up + 1.0) * 50.0)
-            s_struct_dn = np.where(s_px < ma20, 100.0, np.where(ret_5d < 0, 60.0, 10.0))
-            df_calc["top_score"] = 0.20 * s_pz + 0.40 * s_nrs_pos_dull + 0.20 * s_up_slow + 0.20 * s_struct_dn
-
-        def _f(v):
-            return None if pd.isna(v) else round(float(v), 4)
-
-        sub_idx = df_calc.index[df_calc.index >= start_ts]
-        for dt_i in sub_idx:
+        # 逐日決定互斥主狀態，並於候選日之後第 2 個完整交易日獨立標記價格確認（不回寫候選日）
+        regimes: List[str] = []
+        qualities: List[str] = []
+        for dt_i in td_index:
             row = df_calc.loc[dt_i]
             total_ev_d = int(row["pos_count"] + row["neg_count"])
             has_valid_nrs = pd.notna(row["nrs_pos"]) and pd.notna(row["nrs_neg"])
+            d_side = str(row["dominant_side"])
 
             if not has_valid_nrs:
                 quality = "WARMUP_INSUFFICIENT_HISTORY"
@@ -655,19 +738,57 @@ def compute_daily_metrics_range(
             elif total_ev_d < min_ev_q:
                 quality = "LOW_EVENT_COVERAGE"
                 regime = "LOW_CONFIDENCE"
+            elif d_side == "MIXED":
+                quality = "PASS"
+                regime = "MIXED_NEWS"
             else:
                 quality = "PASS"
-                if pd.notna(row["nz"]) and row["nz"] >= 1.0 and row["nrs_neg"] <= -1.0 and row["bottom_score"] >= 60:
-                    regime = "POTENTIAL_BOTTOM_DIVERGENCE"
-                elif pd.notna(row["pz"]) and row["pz"] >= 1.0 and row["nrs_pos"] <= -1.0 and row["top_score"] >= 60:
-                    regime = "POTENTIAL_TOP_DIVERGENCE"
-                elif row["nrs_pos"] >= 1.0:
-                    regime = "BULL_NEWS_SENSITIVE"
-                elif row["nrs_neg"] >= 1.0:
-                    regime = "BEAR_NEWS_SENSITIVE"
-                else:
-                    regime = "NORMAL_REACTION"
+                nrs_p = float(row["nrs_pos"])
+                nrs_n = float(row["nrs_neg"])
+                pz_v = float(row["pz"]) if pd.notna(row["pz"]) else np.nan
+                nz_v = float(row["nz"]) if pd.notna(row["nz"]) else np.nan
+                bot_s = float(row["bottom_score"]) if pd.notna(row["bottom_score"]) else 0.0
+                top_s = float(row["top_score"]) if pd.notna(row["top_score"]) else 0.0
 
+                if d_side == "NEG" and pd.notna(nz_v) and nz_v >= 1.0 and nrs_n <= -1.0 and bot_s >= 60.0:
+                    regime = "POTENTIAL_BOTTOM_DIVERGENCE"
+                elif d_side == "POS" and pd.notna(pz_v) and pz_v >= 1.0 and nrs_p <= -1.0 and top_s >= 60.0:
+                    regime = "POTENTIAL_TOP_DIVERGENCE"
+                elif nrs_p >= 1.0 and nrs_n >= 1.0:
+                    regime = "BOTH_SENSITIVE"
+                elif nrs_p >= 1.0 and pd.notna(pz_v) and pz_v >= 0.8:
+                    regime = "BULL_NEWS_SENSITIVE"
+                elif nrs_n >= 1.0 and pd.notna(nz_v) and nz_v >= 0.8:
+                    regime = "BEAR_NEWS_SENSITIVE"
+                elif abs(nrs_p) < 1.0 and abs(nrs_n) < 1.0:
+                    regime = "NORMAL_REACTION"
+                else:
+                    regime = "NO_SIGNAL"
+
+            regimes.append(regime)
+            qualities.append(quality)
+
+        df_calc["regime_state"] = regimes
+        df_calc["data_quality"] = qualities
+
+        # 獨立 2 日價格確認：僅於確認當日標記，絕不回寫候選日
+        price_confirms: List[str] = ["NONE"] * len(td_index)
+        px_vals = s_px.values
+        for i in range(2, len(td_index)):
+            prev2_reg = regimes[i - 2]
+            c0, c1, c2 = float(px_vals[i - 2]), float(px_vals[i - 1]), float(px_vals[i])
+            if prev2_reg == "POTENTIAL_BOTTOM_DIVERGENCE" and c1 >= c0 and c2 > c0:
+                price_confirms[i] = "BOTTOM_CONFIRMED"
+            elif prev2_reg == "POTENTIAL_TOP_DIVERGENCE" and c1 <= c0 and c2 < c0:
+                price_confirms[i] = "TOP_CONFIRMED"
+        df_calc["price_confirm"] = price_confirms
+
+        def _f(v):
+            return None if pd.isna(v) else round(float(v), 4)
+
+        sub_idx = df_calc.index[df_calc.index >= start_ts]
+        for dt_i in sub_idx:
+            row = df_calc.loc[dt_i]
             rec = {
                 "as_of_date": dt_i.strftime("%Y-%m-%d"),
                 "ticker": ticker,
@@ -675,6 +796,8 @@ def compute_daily_metrics_range(
                 "neg_count": int(row["neg_count"]),
                 "pos_weight_sum": round(float(row["pos_w"]), 4),
                 "neg_weight_sum": round(float(row["neg_w"]), 4),
+                "dominance_d": _f(row["dominance_d"]),
+                "dominant_side": str(row["dominant_side"]),
                 "r_pos_5d": _f(row[f"r_pos_{w_s}d"]),
                 "r_pos_20d": _f(row[f"r_pos_{w_m}d"]),
                 "r_pos_60d": _f(row[f"r_pos_{w_l}d"]),
@@ -687,17 +810,25 @@ def compute_daily_metrics_range(
                 "nz": _f(row["nz"]),
                 "bottom_score": _f(row["bottom_score"]),
                 "top_score": _f(row["top_score"]),
-                "regime_state": regime,
-                "data_quality": quality,
+                "price_confirm": str(row["price_confirm"]),
+                "regime_state": str(row["regime_state"]),
+                "data_quality": str(row["data_quality"]),
                 "formal_signal_allowed": int(formal_allowed),
             }
             conn.execute(
                 """
-                INSERT OR REPLACE INTO daily_metrics VALUES (
+                INSERT OR REPLACE INTO daily_metrics (
+                    as_of_date, ticker, pos_count, neg_count, pos_weight_sum, neg_weight_sum,
+                    dominance_d, dominant_side,
+                    r_pos_5d, r_pos_20d, r_pos_60d, r_neg_5d, r_neg_20d, r_neg_60d,
+                    nrs_pos, nrs_neg, pz, nz, bottom_score, top_score,
+                    price_confirm, regime_state, data_quality, formal_signal_allowed
+                ) VALUES (
                     :as_of_date, :ticker, :pos_count, :neg_count, :pos_weight_sum, :neg_weight_sum,
+                    :dominance_d, :dominant_side,
                     :r_pos_5d, :r_pos_20d, :r_pos_60d, :r_neg_5d, :r_neg_20d, :r_neg_60d,
                     :nrs_pos, :nrs_neg, :pz, :nz, :bottom_score, :top_score,
-                    :regime_state, :data_quality, :formal_signal_allowed
+                    :price_confirm, :regime_state, :data_quality, :formal_signal_allowed
                 )
                 """,
                 rec,
@@ -738,7 +869,7 @@ def export_artifacts(conn: sqlite3.Connection, latest_summaries: List[Dict[str, 
 
     status_obj = {
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "version": "1.2.0-calibrated",
+        "version": "1.3.0-causal",
         "formal_signal_allowed": bool(cfg["system"].get("formal_signal_allowed", False)),
         "total_unique_events": total_events,
         "completed_5d_car_records": completed_5d,
@@ -746,7 +877,7 @@ def export_artifacts(conn: sqlite3.Connection, latest_summaries: List[Dict[str, 
     }
     with open(STATUS_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(status_obj, f, ensure_ascii=False, indent=2)
-    logger.info(f"已匯出最新 NRS 資料：{total_events} 筆事件、{completed_5d} 筆完成 5D CAR")
+    logger.info(f"已匯出最新 NRS v1.3.0 資料：{total_events} 筆事件、{completed_5d} 筆完成 5D CAR")
 
 
 def main():
@@ -759,9 +890,8 @@ def main():
     persist_new_events(conn, scored_events, cfg)
 
     prices = download_price_history(cfg, lookback_days=450)
-    update_pending_cars(conn, cfg, prices)
+    update_pending_cars(conn, cfg, prices, force_realign=True)
 
-    # 每次每日排程自動以校正版公式重算自回補起點至今的 daily_metrics，立即修正歷史異常值
     start_date_str = cfg["system"].get("backfill_start_date", "2026-09-01")
     latest_summaries = compute_daily_metrics_range(conn, cfg, prices, start_date_str)
     export_artifacts(conn, latest_summaries, cfg)
