@@ -2,12 +2,12 @@ name: NRS Daily AI Agent Pipeline
 
 on:
   schedule:
-    # 每日 UTC 21:30 執行 = 台北時間 05:30（週一至週五，涵蓋美股收盤後）
-    - cron: '30 21 * * 1-5'
+    # 每日 UTC 22:00 執行 = 台北時間週二至週六 06:00（涵蓋美股週一至週五完整收盤與資料結算）
+    - cron: '0 22 * * 1-5'
   workflow_dispatch:
     inputs:
       run_mode:
-        description: '執行模式：daily（每日增量）或 backfill（自 2026-09-01 回補歷史）'
+        description: '執行模式：daily（每日增量＋校正重算）或 backfill（自 2026-09-01 回補歷史）'
         required: true
         default: 'daily'
         type: choice
@@ -55,6 +55,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No new NRS data changes to commit."
           else
-            git commit -m "chore(nrs): update NRS data (${{ github.event.inputs.run_mode || 'daily' }}) [skip ci]"
+            git commit -m "chore(nrs): update NRS v1.3.0 data (${{ github.event.inputs.run_mode || 'daily' }}) [skip ci]"
             git push
           fi
