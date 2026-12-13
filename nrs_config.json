@@ -1,12 +1,12 @@
 {
   "system": {
-    "version": "1.1.0-backfill",
+    "version": "1.3.2-6m-backfill",
     "timezone": "Asia/Taipei",
     "formal_signal_allowed": false,
     "gemini_model": "gemini-2.5-flash",
     "max_articles_per_run": 80,
     "dedup_similarity_threshold": 0.78,
-    "backfill_start_date": "2026-09-01"
+    "backfill_start_date": "2026-06-01"
   },
   "targets": {
     "0050.TW": {
@@ -64,6 +64,7 @@
     },
     "zscore_lookback_days": 252,
     "min_valid_days_for_z": 15,
-    "min_events_per_day_quality": 3
+    "min_events_per_day_quality": 3,
+    "dominance_threshold": 0.4
   }
 }
