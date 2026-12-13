@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import datetime
 import urllib.request
 import urllib.error
@@ -836,6 +837,53 @@ def build_journal_portfolio_series(journal_tuple):
 
 
 
+GEMINI_FALLBACK_CHAINS = {
+    "gemini-2.5-pro":        ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    "gemini-2.5-flash":      ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+    "gemini-2.5-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
+}
+
+def call_gemini_with_retry(client, primary_model: str, contents, status_cb=None):
+    """
+    呼叫 Gemini API（內建 503/429 暫時性壅塞自動重試 ＋ 備援模型降級切換）。
+    回傳 (response, used_model_name)。
+    """
+    chain = GEMINI_FALLBACK_CHAINS.get(
+        primary_model,
+        [primary_model, "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    )
+    last_err = None
+    for idx_m, m_name in enumerate(chain):
+        attempts = 3 if idx_m == 0 else 2
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = client.models.generate_content(model=m_name, contents=contents)
+                return resp, m_name
+            except Exception as e:
+                last_err = e
+                err_low = str(e).lower()
+                is_transient = any(
+                    k in err_low
+                    for k in ("503", "unavailable", "high demand", "overloaded", "429", "resource_exhausted", "temporarily", "timeout", "deadline")
+                )
+                is_not_found = ("404" in err_low) or ("not_found" in err_low) or ("not found" in err_low)
+                if is_not_found:
+                    break
+                if not is_transient:
+                    raise
+                if attempt < attempts:
+                    wait_sec = 2 * attempt
+                    if status_cb:
+                        status_cb(f"⏳ `{m_name}` 暫時壅塞 (503/429)，{wait_sec} 秒後自動重試（第 {attempt}/{attempts - 1} 次）...")
+                    time.sleep(wait_sec)
+                elif idx_m < len(chain) - 1:
+                    next_m = chain[idx_m + 1]
+                    if status_cb:
+                        status_cb(f"🔄 `{m_name}` 持續高負載，自動切換備援模型 `{next_m}` 繼續分析...")
+                    time.sleep(1.0)
+    raise last_err
+
+
 def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_files, default_account: str, known_accounts: list):
     """使用 Gemini Multimodal 辨識券商成交回報／對帳單截圖，自動抓取 日期、動作、股票代號、張數、價格、帳戶"""
     if not HAS_GENAI or genai_types is None:
@@ -877,7 +925,7 @@ def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_file
             img_bytes = uf.getvalue()
             mime_type = uf.type or "image/png"
             part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-            resp = client.models.generate_content(model=model_name, contents=[prompt, part])
+            resp, _ = call_gemini_with_retry(client, model_name, [prompt, part])
             raw_txt = (resp.text or "").strip()
             cleaned = raw_txt
             if "```" in cleaned:
@@ -971,7 +1019,7 @@ def extract_holdings_from_screenshots(api_key: str, model_name: str, uploaded_fi
             img_bytes = uf.getvalue()
             mime_type = uf.type or "image/png"
             part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-            resp = client.models.generate_content(model=model_name, contents=[prompt, part])
+            resp, _ = call_gemini_with_retry(client, model_name, [prompt, part])
             raw_txt = (resp.text or "").strip()
             cleaned = raw_txt
             if "```" in cleaned:
@@ -1291,7 +1339,7 @@ with st.sidebar:
 
     with st.expander("🔑 Gemini AI & GitHub 金鑰", expanded=False):
         user_api_key = st.text_input("Gemini API Key（若已設 Secrets 可留空）", type="password", placeholder="AIza...")
-        ai_model_name = st.selectbox("AI 模型選擇", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+        ai_model_name = st.selectbox("AI 模型選擇", ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"], index=0, help="若主模型遇 503 高負載，系統會自動重試並切換備援模型")
         user_gh_token = st.text_input("GitHub Token（用於一鍵觸發 NRS 更新）", type="password", placeholder="ghp_... 或 github_pat_...")
 
     active_gh_token = user_gh_token.strip() if user_gh_token.strip() else secret_gh_token
@@ -3068,7 +3116,8 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 1. **睡眠品質與壓力源檢核**：在目前的真實持股、質押與逐筆貸款中，哪一塊正在消耗使用者的睡眠品質或隱藏毀滅風險？
 2. **減法與「不作為」的勇氣**：哪些部位、負債或頻繁操作其實可以用「減法」簡化，把時間與注意力還給生活與長期複利？
 3. **五年不看盤壓力測試**：如果接下來 5 年不能打開這個網站、也不能做任何短線調整，這份配置（含寬限期到期後的月付高峰與時間自由度）還能安心抱著嗎？需要做哪 1～3 個結構性簡化？"""
-                        planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
+                        resp_p, used_p_model = call_gemini_with_retry(client, ai_model_name, planner_prompt, status_cb=st.write)
+                        planner_text = resp_p.text
 
                         st.write("2️⃣ 風控審查員 Critic Agent 正在以「零焦慮反脆弱 ＋ 避免毀滅底線」終審...")
                         critic_prompt = f"""你是一位結合納瓦爾「避免毀滅」原則的極度嚴格風控審查員（Critic Agent）。
@@ -3102,7 +3151,8 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 - 使用繁體中文，語氣專業、俐落、不說空話。
 - 必須直接引用快照中的真實持股代號、貸款名稱、剩餘本金、利率與寬限期到期月份，不可自行編造數字。
 - 明確列出 3 點具體行動方案（包含逐筆債務優先處理順序、金額或標的調整）。"""
-                        planner_text = client.models.generate_content(model=ai_model_name, contents=planner_prompt).text
+                        resp_p, used_p_model = call_gemini_with_retry(client, ai_model_name, planner_prompt, status_cb=st.write)
+                        planner_text = resp_p.text
 
                         st.write("2️⃣ 風控審查員 Critic Agent 正在以「三重壓力測試 ＋ 10 年月付金高峰」審查草案...")
                         critic_prompt = f"""你是一位極度嚴格的金融風控審查員（Critic Agent），專責挑出過度樂觀的槓桿盲點，守住客戶不破產、不斷頭的底線。
@@ -3124,12 +3174,18 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 1. **風控審查判決**：明確標示「🟢 通過」、「🟡 有條件通過」或「🔴 駁回並修正」。
 2. **盲點與風險提示**：指出草案中忽略的寬限期懸崖、現金流、匯率、升息或報酬順序風險（最多 3 點）。
 3. **最終核定行動清單**：綜合規劃師與風控意見，給出使用者「這週就可以直接照做」的最終 3 步行動清單（須明確指出各筆貸款處理順序）。"""
-                    critic_text = client.models.generate_content(model=ai_model_name, contents=critic_prompt).text
+                    resp_c, used_c_model = call_gemini_with_retry(client, ai_model_name, critic_prompt, status_cb=st.write)
+                    critic_text = resp_c.text
 
-                    st.session_state["ai_last_result"] = {"mode": ai_mode, "planner": planner_text, "critic": critic_text}
-                    status.update(label="✅ 雙代理 AI 深度診斷完成！", state="complete", expanded=False)
+                    used_note = used_c_model if used_p_model == used_c_model else f"{used_p_model} / {used_c_model}"
+                    st.session_state["ai_last_result"] = {"mode": ai_mode, "planner": planner_text, "critic": critic_text, "model": used_note}
+                    status.update(label=f"✅ 雙代理 AI 深度診斷完成！（使用模型：{used_note}）", state="complete", expanded=False)
             except Exception as e:
-                st.error(f"呼叫 Gemini API 時發生錯誤：{e}")
+                err_s = str(e)
+                if "503" in err_s or "UNAVAILABLE" in err_s:
+                    st.error("🚦 Gemini 雲端伺服器目前處於高負載尖峰（503 UNAVAILABLE），系統已自動重試並嘗試備援模型仍暫時無法回應。請稍候 30～60 秒再按一次，或至左側「🔑 Gemini AI & GitHub 金鑰」切換成 `gemini-2.5-flash-lite`。")
+                else:
+                    st.error(f"呼叫 Gemini API 時發生錯誤：{e}")
 
     if st.session_state.get("ai_last_result"):
         res_ai = st.session_state["ai_last_result"]
@@ -4349,7 +4405,7 @@ elif nav_page == "📓 個人投資日誌":
   "detail_leverage": "資金來源、多帳戶配置與槓桿品質檢核（最多 3 句）"
 }}"""
                     with st.spinner("Gemini 正在提煉交易覆盤重點..."):
-                        resp_ai = client.models.generate_content(model=ai_model_name, contents=review_prompt)
+                        resp_ai, _ = call_gemini_with_retry(client, ai_model_name, review_prompt)
                         raw_txt = (resp_ai.text or "").strip()
                         cleaned_json = raw_txt
                         if "```" in cleaned_json:
