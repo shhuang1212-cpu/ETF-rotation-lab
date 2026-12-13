@@ -889,10 +889,10 @@ def main():
     scored_events = score_news_with_gemini(candidates, cfg)
     persist_new_events(conn, scored_events, cfg)
 
-    prices = download_price_history(cfg, lookback_days=450)
+    prices = download_price_history(cfg, lookback_days=500)
     update_pending_cars(conn, cfg, prices, force_realign=True)
 
-    start_date_str = cfg["system"].get("backfill_start_date", "2026-09-01")
+    start_date_str = cfg["system"].get("backfill_start_date", "2026-06-01")
     latest_summaries = compute_daily_metrics_range(conn, cfg, prices, start_date_str)
     export_artifacts(conn, latest_summaries, cfg)
     conn.close()
