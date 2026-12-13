@@ -353,14 +353,24 @@ def persist_new_events(conn: sqlite3.Connection, scored_events: List[Dict[str, A
     conn.commit()
 
 
-def download_price_history(cfg: Dict[str, Any], lookback_days: int = 450) -> Dict[str, pd.Series]:
+def download_price_history(cfg: Dict[str, Any], lookback_days: int = 950) -> Dict[str, pd.Series]:
     all_syms = set()
     for tk, meta in cfg.get("targets", {}).items():
         all_syms.add(tk)
         if meta.get("benchmark"):
             all_syms.add(meta["benchmark"])
 
-    start_str = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    now_utc = datetime.now(timezone.utc)
+    start_dt = now_utc - timedelta(days=lookback_days)
+    bf_str = cfg.get("system", {}).get("backfill_start_date", "2025-01-01")
+    try:
+        # 額外往前多抓 365 天股價，確保回補起點即具備完整 20D/60D/252D 技術結構
+        bf_dt = datetime.strptime(bf_str, "%Y-%m-%d").replace(tzinfo=timezone.utc) - timedelta(days=365)
+        if bf_dt < start_dt:
+            start_dt = bf_dt
+    except Exception:
+        pass
+    start_str = start_dt.strftime("%Y-%m-%d")
     end_str = (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d")
 
     prices: Dict[str, pd.Series] = {}
@@ -889,10 +899,10 @@ def main():
     scored_events = score_news_with_gemini(candidates, cfg)
     persist_new_events(conn, scored_events, cfg)
 
-    prices = download_price_history(cfg, lookback_days=500)
+    prices = download_price_history(cfg, lookback_days=950)
     update_pending_cars(conn, cfg, prices, force_realign=True)
 
-    start_date_str = cfg["system"].get("backfill_start_date", "2026-06-01")
+    start_date_str = cfg["system"].get("backfill_start_date", "2025-01-01")
     latest_summaries = compute_daily_metrics_range(conn, cfg, prices, start_date_str)
     export_artifacts(conn, latest_summaries, cfg)
     conn.close()
