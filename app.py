@@ -192,11 +192,11 @@ DEFAULT_FIN_CONFIG = {
         {"保單名稱": "儲蓄險保單A", "可貸總額度(萬)": 150.0, "目前已借(萬)": 0.0, "起貸日期": "2026-01-01", "年利率(%)": 3.50}
     ],
     "holdings": [
-        {"代號": "0050",   "持有張數": 10.0, "質押張數": 10.0, "槓桿倍數": "1x", "配息頻率": "半年配", "配息月份": "1,7", "年化配息率(%)": 1.9, "海外免健保": False},
-        {"代號": "00662",  "持有張數": 15.0, "質押張數": 15.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
-        {"代號": "00685L", "持有張數": 10.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": False},
-        {"代號": "00670L", "持有張數": 10.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
-        {"代號": "00865B", "持有張數": 20.0, "質押張數": 20.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
+        {"代號": "0050",   "持有張數": 10.0, "平均成本": 0.0, "質押張數": 10.0, "槓桿倍數": "1x", "配息頻率": "半年配", "配息月份": "1,7", "年化配息率(%)": 1.9, "海外免健保": False},
+        {"代號": "00662",  "持有張數": 15.0, "平均成本": 0.0, "質押張數": 15.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
+        {"代號": "00685L", "持有張數": 10.0, "平均成本": 0.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": False},
+        {"代號": "00670L", "持有張數": 10.0, "平均成本": 0.0, "質押張數": 0.0,  "槓桿倍數": "2x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
+        {"代號": "00865B", "持有張數": 20.0, "平均成本": 0.0, "質押張數": 20.0, "槓桿倍數": "1x", "配息頻率": "不配息", "配息月份": "",    "年化配息率(%)": 0.0, "海外免健保": True},
     ],
     "investment_accounts": ["元大", "永豐金", "中國信託", "富邦金"],
     "investment_journal": [
@@ -319,6 +319,14 @@ def sanitize_config(raw_cfg):
             if not sym:
                 continue
             lots = max(0.0, float(item.get("持有張數", 0.0) or 0.0))
+            raw_avg = item.get("平均成本", 0.0)
+            if raw_avg is None or (isinstance(raw_avg, float) and np.isnan(raw_avg)) or raw_avg == "":
+                avg_c = 0.0
+            else:
+                try:
+                    avg_c = max(0.0, round(float(str(raw_avg).replace(",", "").strip()), 2))
+                except Exception:
+                    avg_c = 0.0
             if "質押張數" in item and item.get("質押張數") is not None and not (isinstance(item.get("質押張數"), float) and np.isnan(item.get("質押張數"))):
                 pledged_lots = min(lots, max(0.0, float(item.get("質押張數", 0.0) or 0.0)))
             else:
@@ -326,6 +334,7 @@ def sanitize_config(raw_cfg):
             h_list.append({
                 "代號": sym,
                 "持有張數": lots,
+                "平均成本": avg_c,
                 "質押張數": pledged_lots,
                 "槓桿倍數": str(item.get("槓桿倍數") or ("2x" if sym.endswith("L") else "1x")),
                 "配息頻率": str(item.get("配息頻率") or "不配息"),
@@ -435,6 +444,7 @@ if "cfg" not in st.session_state:
     st.session_state["ai_last_result"] = None
     st.session_state["journal_ai_review"] = None
     st.session_state["ocr_extracted_trades"] = None
+    st.session_state["ocr_extracted_holdings"] = None
 
 def load_nrs_read_only_data():
     """唯讀載入 data/nrs_status.json、data/nrs_daily_metrics.csv 與 data/nrs_events.csv"""
@@ -917,6 +927,89 @@ def extract_trades_from_screenshots(api_key: str, model_name: str, uploaded_file
                         "價格": max(0.0, float(row.get("價格", 0.0) or 0.0)),
                         "損益": pnl_ocr,
                         "報酬率": roi_ocr,
+                        "來源截圖": uf.name,
+                    })
+        except Exception as e:
+            errors.append(f"{uf.name}: {e}")
+
+    err_msg = "；".join(errors) if errors else None
+    return all_extracted, err_msg
+
+def extract_holdings_from_screenshots(api_key: str, model_name: str, uploaded_files):
+    """使用 Gemini Multimodal 辨識券商庫存／持股明細截圖，自動抓取 股票代號、持有張數、平均成本、質押張數"""
+    if not HAS_GENAI or genai_types is None:
+        return [], "尚未安裝 `google-genai` 套件！"
+    if not api_key:
+        return [], "尚未設定 Gemini API Key（請於左側邊欄「🔑 Gemini AI & GitHub 金鑰」輸入或設定 Secrets）。"
+    if not uploaded_files:
+        return [], "請先上傳至少一張庫存／持股截圖。"
+
+    client = genai.Client(api_key=api_key)
+    prompt = """你是精準的台灣與美股券商「庫存／持股明細／集保資產」OCR 辨識專家。
+請仔細閱讀這張持股截圖，抓出畫面中「所有股票或 ETF 庫存部位」，並嚴格回傳合法 JSON Array（不要包含任何說明文字）。
+
+【欄位轉換規則】
+1. `代號`: 純股票／ETF 代號字串（如 `"0050"`、`"00662"`、`"00685L"`、`"00865B"`、`"2330"`、`"QQQ"`），去掉 `.TW`/`.TWO` 與中文名稱；若圖中只有中文名稱（如「元大台灣50」、「富邦NASDAQ」、「國泰費城半導體」），請自動對應正確代號（`"0050"`、`"00662"`、`"00830"`）。
+2. `持有張數`: 統一換算成「張」（1 張 = 1,000 股，浮點數）。例如顯示 `10,000股` 填 `10.0`、`1,500股` 填 `1.5`、`320股` 填 `0.32`、`5張` 填 `5.0`。若為美股直接以股數表示且非台股，請保留實際股數並註明；台股務必換算成張。
+3. `平均成本`: 該檔持股的「成本均價／成交均價／均價／平均成本」（浮點數，去掉逗號與貨幣符號）；若截圖只顯示總成本且有張數，請以 `總成本 / (張數 * 1000)` 推算；若完全沒顯示成本則填 `0.0`。
+4. `質押張數`: 若截圖明確標示該檔為「設質／質押／借貸擔保品」並有張數或股數，請換算成「張」填入；若截圖為一般庫存未標示質押，請填 `0.0`。
+
+【注意事項】
+- 忽略畫面中的「合計／總市值／總損益／現金餘額」等彙總列，只輸出個別股票／ETF 持股列。
+- 若截圖中沒有任何股票／ETF 持股明細，請回傳空陣列 `[]`。
+
+【回傳格式範例】
+[
+  {"代號": "0050", "持有張數": 10.0, "平均成本": 62.5, "質押張數": 0.0},
+  {"代號": "00662", "持有張數": 15.5, "平均成本": 88.2, "質押張數": 15.0}
+]"""
+
+    all_extracted = []
+    errors = []
+    for uf in uploaded_files:
+        try:
+            img_bytes = uf.getvalue()
+            mime_type = uf.type or "image/png"
+            part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+            resp = client.models.generate_content(model=model_name, contents=[prompt, part])
+            raw_txt = (resp.text or "").strip()
+            cleaned = raw_txt
+            if "```" in cleaned:
+                for seg in cleaned.split("```"):
+                    s = seg.strip()
+                    if s.startswith("json"):
+                        s = s[4:].strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        cleaned = s
+                        break
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            if isinstance(parsed, list):
+                for row in parsed:
+                    if not isinstance(row, dict):
+                        continue
+                    sym = str(row.get("代號") or row.get("股票代號") or "").strip().upper().replace(".TW", "").replace(".TWO", "")
+                    if not sym:
+                        continue
+                    def _to_pos_float(v):
+                        if v is None or v == "":
+                            return 0.0
+                        try:
+                            fv = float(str(v).replace(",", "").replace("$", "").replace("NT", "").strip())
+                            return 0.0 if (np.isnan(fv) or fv < 0) else fv
+                        except Exception:
+                            return 0.0
+                    lots = round(_to_pos_float(row.get("持有張數") if "持有張數" in row else row.get("張數")), 3)
+                    avg_cost = round(_to_pos_float(row.get("平均成本")), 2)
+                    pledged = round(min(lots, _to_pos_float(row.get("質押張數"))), 3)
+                    if lots <= 0:
+                        continue
+                    all_extracted.append({
+                        "代號": sym,
+                        "持有張數": lots,
+                        "平均成本": avg_cost,
+                        "質押張數": pledged,
                         "來源截圖": uf.name,
                     })
         except Exception as e:
@@ -1660,9 +1753,13 @@ div_calendar_by_sym = {}
 for h in cfg["holdings"]:
     sym = h["代號"]
     lots = h["持有張數"]
+    avg_c_h = max(0.0, float(h.get("平均成本", 0.0) or 0.0))
     pledged_lots = min(lots, max(0.0, h.get("質押張數", 0.0)))
     px = market_info.get(sym, {}).get("price", 0.0)
     val_wan = (lots * 1000.0 * px) / 1e4
+    cost_wan_h = (lots * 1000.0 * avg_c_h) / 1e4 if avg_c_h > 0 else 0.0
+    unreal_pnl_wan = round(val_wan - cost_wan_h, 2) if (avg_c_h > 0 and px > 0) else None
+    unreal_roi_pct = round(((px - avg_c_h) / avg_c_h) * 100.0, 2) if (avg_c_h > 0 and px > 0) else None
     pledged_val_wan = (pledged_lots * 1000.0 * px) / 1e4
     lev_mult = 2.0 if h["槓桿倍數"] == "2x" else 1.0
     is_bond_like = sym.endswith("B")
@@ -1697,8 +1794,10 @@ for h in cfg["holdings"]:
     real_net_div_yr += net_yr
     real_nhi_fee_yr += nhi_yr
     holding_details.append({
-        "代號": sym, "持有張數": lots, "質押張數": pledged_lots, "最新市價": round(px, 2),
-        "即時市值(萬)": round(val_wan, 1), "質押市值(萬)": round(pledged_val_wan, 1),
+        "代號": sym, "持有張數": lots, "平均成本": round(avg_c_h, 2), "質押張數": pledged_lots,
+        "最新市價": round(px, 2), "即時市值(萬)": round(val_wan, 1),
+        "未實現損益(萬)": unreal_pnl_wan, "未實現報酬率(%)": unreal_roi_pct,
+        "質押市值(萬)": round(pledged_val_wan, 1),
         "槓桿倍數": h["槓桿倍數"], "配息頻率": h["配息頻率"],
         "配息月份": ",".join(str(x) for x in payout_months) if payout_months else "無",
         "年化配息率(%)": h["年化配息率(%)"], "年實領股息(萬)": round(net_yr, 2), "二代健保(萬)": round(nhi_yr, 2),
@@ -3047,7 +3146,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 # ==========================================
 elif nav_page == "🏦 金流、負債與置換":
     st.title("🏦 個人金流、負債與資金活用")
-    sub_flow, sub_swap, sub_edit = st.tabs(["💸 金流與10年月付金", "🔄 債務置換試算", "⚙️ 編輯持股與負債 (v3.5.2)"])
+    sub_flow, sub_swap, sub_edit = st.tabs(["💸 金流與10年月付金", "🔄 債務置換試算", "⚙️ 編輯持股與負債 (v3.6)"])
 
     with sub_flow:
         mode_choice = st.radio("📊 資產與配息計算來源：", ["真實持股明細（即時股價）", "十年回測期末資產"], index=0 if cfg["use_real_holdings"] else 1, horizontal=True, key="flow_asset_source_radio")
@@ -3227,8 +3326,126 @@ elif nav_page == "🏦 金流、負債與置換":
                 st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
     with sub_edit:
-        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.5.2）")
-        st.caption("新增股票/ETF代號與張數後，點底部「🔄 依代號自動帶入最新配息率與月份」即可自動抓取真實配息！")
+        st.subheader("⚙️ 持股、多筆負債與個人財務參數（v3.6）")
+        st.caption("可直接上傳券商庫存截圖讓 AI 自動辨識「股票代號、張數、平均成本」，並自動補齊配息與槓桿屬性！")
+
+        with st.container(border=True):
+            st.markdown("##### 📸 懶人匯入：上傳券商庫存／持股明細截圖（AI 自動辨識代號、張數、平均成本）")
+            h_ocr_files = st.file_uploader(
+                "拖曳或選擇券商庫存／集保持股截圖（支援多張 PNG / JPG / WEBP，零股自動換算為張數）",
+                type=["png", "jpg", "jpeg", "webp"],
+                accept_multiple_files=True,
+                key="holdings_ocr_uploader",
+            )
+            if h_ocr_files:
+                if st.button("🤖 AI 自動辨識持股截圖並預覽", type="primary", use_container_width=True, key="btn_run_holdings_ocr"):
+                    with st.spinner(f"正在使用 {ai_model_name} 辨識 {len(h_ocr_files)} 張持股截圖..."):
+                        ext_h_rows, ext_h_err = extract_holdings_from_screenshots(active_api_key, ai_model_name, h_ocr_files)
+                    if ext_h_err:
+                        st.error(f"辨識過程中發生錯誤：{ext_h_err}")
+                    if ext_h_rows:
+                        st.session_state["ocr_extracted_holdings"] = ext_h_rows
+                        st.toast(f"✅ 成功辨識 {len(ext_h_rows)} 筆持股，請確認下方預覽後一鍵填入！", icon="📸")
+                    elif not ext_h_err:
+                        st.warning("截圖中未辨識到股票／ETF 持股明細，請確認圖片清晰且包含庫存數量。")
+
+            if st.session_state.get("ocr_extracted_holdings"):
+                st.markdown("**🔎 AI 持股辨識預覽（可直接微調或刪列，確認後選擇匯入方式）：**")
+                h_ocr_prev_df = pd.DataFrame(st.session_state["ocr_extracted_holdings"])
+                edited_h_ocr_df = st.data_editor(
+                    h_ocr_prev_df,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    column_config={
+                        "代號": st.column_config.TextColumn("股票/ETF代號", required=True),
+                        "持有張數": st.column_config.NumberColumn("持有張數", min_value=0.0, max_value=10000.0, step=0.1, format="%.3f"),
+                        "平均成本": st.column_config.NumberColumn("平均成本", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f"),
+                        "質押張數": st.column_config.NumberColumn("質押張數", min_value=0.0, max_value=10000.0, step=0.1, format="%.3f"),
+                        "來源截圖": st.column_config.TextColumn("來源截圖", disabled=True),
+                    },
+                    key="editor_holdings_ocr_preview",
+                )
+                h_import_mode = st.radio(
+                    "匯入方式：",
+                    ["➕ 合併加總至現有持股（同代號自動累加張數並加權重算均價）", "🔄 覆蓋取代整份持股明細表"],
+                    horizontal=not is_mobile,
+                    key="holdings_ocr_import_mode",
+                )
+                hb1, hb2 = st.columns([2.2, 0.8]) if not is_mobile else (st.container(), st.container())
+                with hb1:
+                    if st.button("✅ 確認填入持股明細表（並自動帶入配息與槓桿）", type="primary", use_container_width=True, key="btn_confirm_holdings_ocr"):
+                        ocr_recs = edited_h_ocr_df.dropna(how="all").to_dict("records")
+                        is_replace = h_import_mode.startswith("🔄")
+
+                        merged_map = {}
+                        if not is_replace:
+                            for ex in cfg.get("holdings", []):
+                                s_k = str(ex.get("代號") or "").strip().upper()
+                                if s_k:
+                                    merged_map[s_k] = dict(ex)
+
+                        new_syms_to_fetch = set()
+                        for r in ocr_recs:
+                            s_k = str(r.get("代號") or "").strip().upper()
+                            if not s_k:
+                                continue
+                            add_lots = max(0.0, float(r.get("持有張數") or 0.0))
+                            add_avg = max(0.0, float(r.get("平均成本") or 0.0))
+                            add_plg = min(add_lots, max(0.0, float(r.get("質押張數") or 0.0)))
+                            if add_lots <= 0:
+                                continue
+
+                            if s_k in merged_map:
+                                ex_item = merged_map[s_k]
+                                old_lots = max(0.0, float(ex_item.get("持有張數") or 0.0))
+                                old_avg = max(0.0, float(ex_item.get("平均成本") or 0.0))
+                                old_plg = max(0.0, float(ex_item.get("質押張數") or 0.0))
+                                tot_lots = old_lots + add_lots
+                                if old_avg > 0 and add_avg > 0 and tot_lots > 0:
+                                    w_avg = (old_lots * old_avg + add_lots * add_avg) / tot_lots
+                                elif add_avg > 0:
+                                    w_avg = add_avg
+                                else:
+                                    w_avg = old_avg
+                                ex_item["持有張數"] = round(tot_lots, 3)
+                                ex_item["平均成本"] = round(w_avg, 2)
+                                ex_item["質押張數"] = round(min(tot_lots, old_plg + add_plg), 3)
+                            else:
+                                new_syms_to_fetch.add(s_k)
+                                def_lev = KNOWN_ETF_ATTRS[s_k]["lev"] if s_k in KNOWN_ETF_ATTRS else ("2x" if s_k.endswith("L") else "1x")
+                                def_for = KNOWN_ETF_ATTRS[s_k]["foreign"] if s_k in KNOWN_ETF_ATTRS else s_k.endswith("B")
+                                merged_map[s_k] = {
+                                    "代號": s_k,
+                                    "持有張數": round(add_lots, 3),
+                                    "平均成本": round(add_avg, 2),
+                                    "質押張數": round(add_plg, 3),
+                                    "槓桿倍數": def_lev,
+                                    "配息頻率": "不配息",
+                                    "配息月份": "",
+                                    "年化配息率(%)": 0.0,
+                                    "海外免健保": def_for,
+                                }
+
+                        if new_syms_to_fetch:
+                            fetched_new = fetch_holding_market_info(tuple(sorted(new_syms_to_fetch)))
+                            for s_k in new_syms_to_fetch:
+                                if s_k in fetched_new and fetched_new[s_k]["price"] > 0:
+                                    merged_map[s_k]["配息頻率"] = fetched_new[s_k]["freq"]
+                                    merged_map[s_k]["配息月份"] = fetched_new[s_k]["months_str"]
+                                    merged_map[s_k]["年化配息率(%)"] = fetched_new[s_k]["yield_pct"]
+
+                        if merged_map:
+                            updated_cfg = dict(st.session_state["cfg"])
+                            updated_cfg["holdings"] = list(merged_map.values())
+                            st.session_state["cfg"] = sanitize_config(updated_cfg)
+                            save_finance_config(st.session_state["cfg"])
+                            st.session_state["ocr_extracted_holdings"] = None
+                            st.toast(f"🎉 已匯入並更新 {len(merged_map)} 檔持股明細與最新配息！", icon="✅")
+                            st.rerun()
+                with hb2:
+                    if st.button("🗑️ 清除預覽", use_container_width=True, key="btn_clear_holdings_ocr"):
+                        st.session_state["ocr_extracted_holdings"] = None
+                        st.rerun()
 
         with st.form("finance_editor_form"):
             with st.container(border=True):
@@ -3274,13 +3491,18 @@ elif nav_page == "🏦 金流、負債與置換":
                         f_inc2x = st.checkbox("回測模式底倉納入正二", value=bool(cfg["include_2x_base"]))
 
             with st.container(border=True):
-                st.markdown("##### 📈 2. 現有股票／ETF 持股明細表（含質押張數）")
-                h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(columns=["代號", "持有張數", "質押張數", "槓桿倍數", "配息頻率", "配息月份", "年化配息率(%)", "海外免健保"])
+                st.markdown("##### 📈 2. 現有股票／ETF 持股明細表（含平均成本與質押張數）")
+                h_cols_order = ["代號", "持有張數", "平均成本", "質押張數", "槓桿倍數", "配息頻率", "配息月份", "年化配息率(%)", "海外免健保"]
+                h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(columns=h_cols_order)
+                if "平均成本" not in h_df_in.columns:
+                    h_df_in["平均成本"] = 0.0
+                h_df_in = h_df_in[[c for c in h_cols_order if c in h_df_in.columns]]
                 edited_h_df = st.data_editor(
                     h_df_in, num_rows="dynamic", use_container_width=True,
                     column_config={
                         "代號": st.column_config.TextColumn("股票/ETF代號", default="", required=True),
                         "持有張數": st.column_config.NumberColumn("持有張數", min_value=0.0, max_value=10000.0, step=0.5, format="%.2f", default=1.0),
+                        "平均成本": st.column_config.NumberColumn("平均成本", min_value=0.0, max_value=100000.0, step=0.05, format="%.2f", default=0.0),
                         "質押張數": st.column_config.NumberColumn("質押張數", min_value=0.0, max_value=10000.0, step=0.5, format="%.2f", default=0.0),
                         "槓桿倍數": st.column_config.SelectboxColumn("槓桿倍數", options=["1x", "2x"], default="1x"),
                         "配息頻率": st.column_config.SelectboxColumn("配息頻率", options=["不配息", "年配", "半年配", "季配", "月配"], default="不配息"),
@@ -3384,7 +3606,9 @@ elif nav_page == "🏦 金流、負債與置換":
                     "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "safe_ltv": f_ltv,
                     "include_2x_base": f_inc2x, "use_real_holdings": f_use_real,
                     "rate_hike_pct": f_hike, "fx_drop_pct": f_fx,
-                    "holdings": h_records, "mortgages": m_records, "personal_loans": p_records, "policy_loans": pol_records
+                    "holdings": h_records, "mortgages": m_records, "personal_loans": p_records, "policy_loans": pol_records,
+                    "investment_accounts": cfg.get("investment_accounts", DEFAULT_FIN_CONFIG["investment_accounts"]),
+                    "investment_journal": cfg.get("investment_journal", DEFAULT_FIN_CONFIG["investment_journal"]),
                 }
                 st.session_state["cfg"] = sanitize_config(new_cfg)
                 save_finance_config(st.session_state["cfg"])
