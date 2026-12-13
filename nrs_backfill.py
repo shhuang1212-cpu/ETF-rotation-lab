@@ -172,37 +172,47 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
     tw_semi_q = "(台積電 OR 鴻海 OR 廣達 OR 聯發科 OR AI伺服器 OR CoWoS)"
     gdelt_q = "(NVIDIA OR TSMC OR semiconductor OR OpenAI) sourcelang:english"
 
-    per_window_cap = 24
-    skip_if_existing_ge = 14  # 智慧缺口補齊：既有事件 >= 14 筆的週次自動略過，把額度集中補齊空白月份（如 6~8 月）
+    per_window_cap = 22
+    skip_if_existing_ge = 10   # 已有 >= 10 筆有效事件的週次自動略過，把額度集中補齊空白歷史區間
+    max_backfill_items = 420   # 單次執行上限（約 17 批 Gemini 評分，確保 3~4 分鐘內安全跑完）
     all_selected: List[Dict[str, Any]] = []
 
-    for w_start, w_end in windows:
+    # 由新往舊倒序掃描，確保每次執行都從既有資料無縫往更早期延伸，不留中間空洞
+    windows_rev = list(reversed(windows))
+    remaining_gap_weeks = 0
+    quota_reached = False
+
+    for w_start, w_end in windows_rev:
         w_s_ts = pd.Timestamp(w_start)
         w_e_ts = pd.Timestamp(w_end)
         existing_in_win = sum(1 for d in existing_pub_dts if w_s_ts <= d < w_e_ts)
         if existing_in_win >= skip_if_existing_ge:
-            logger.info(f"視窗 [{w_start.date()} ~ {w_end.date()}] 已有 {existing_in_win} 筆事件，略過不重抓")
             continue
+
+        if quota_reached:
+            remaining_gap_weeks += 1
+            continue
+
         w_pool = []
         w_pool.extend(
             fetch_gnews_range_window(
                 us_semi_q, w_start, w_end, "GNews_US_Semi",
-                hl="en-US", gl="US", ceid="US:en", max_items=10,
+                hl="en-US", gl="US", ceid="US:en", max_items=9,
             )
         )
         w_pool.extend(
             fetch_gnews_range_window(
                 us_cloud_q, w_start, w_end, "GNews_US_Cloud",
-                hl="en-US", gl="US", ceid="US:en", max_items=8,
+                hl="en-US", gl="US", ceid="US:en", max_items=7,
             )
         )
         w_pool.extend(
             fetch_gnews_range_window(
                 tw_semi_q, w_start, w_end, "GNews_TW_AI",
-                hl="zh-TW", gl="TW", ceid="TW:zh-Hant", max_items=10,
+                hl="zh-TW", gl="TW", ceid="TW:zh-Hant", max_items=9,
             )
         )
-        # 若 Google News 該週偏少，以 GDELT 補充
+        # 若 Google News 早期週次偏少，以 GDELT 補充
         if len(w_pool) < 12:
             w_pool.extend(fetch_gdelt_window(gdelt_q, w_start, w_end, max_records=12))
 
@@ -220,16 +230,21 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
             if len(w_deduped) >= per_window_cap:
                 break
 
-        logger.info(f"視窗 [{w_start.date()} ~ {w_end.date()}] 取得 {len(w_deduped)} 篇不重複候選新聞")
+        logger.info(f"視窗 [{w_start.date()} ~ {w_end.date()}] 取得 {len(w_deduped)} 篇不重複候選新聞（既有 {existing_in_win} 筆）")
         all_selected.extend(w_deduped)
-        time.sleep(0.5)
+        time.sleep(0.45)
 
-    max_backfill_items = 360
-    if len(all_selected) > max_backfill_items:
-        indices = np.linspace(0, len(all_selected) - 1, max_backfill_items, dtype=int)
-        all_selected = [all_selected[i] for i in indices]
+        if len(all_selected) >= max_backfill_items:
+            all_selected = all_selected[:max_backfill_items]
+            quota_reached = True
 
-    logger.info(f"歷史回補 [{start_date_str} 至今] 去重後共 {len(all_selected)} 篇候選新聞（涵蓋 {len(windows)} 週）")
+    if remaining_gap_weeks > 0:
+        logger.info(
+            f"本次已達單次安全額度（{len(all_selected)} 篇），尚餘約 {remaining_gap_weeks} 個早期週次待補；"
+            f"下次再執行一次 backfill 即可自動接續往前補齊至 {start_date_str}！"
+        )
+    else:
+        logger.info(f"🎉 [{start_date_str} 至今] 所有歷史週次均已掃描完成，本次共取得 {len(all_selected)} 篇候選新聞")
     return all_selected
 
 
@@ -356,14 +371,14 @@ def main():
     with open(base_job.CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    start_date_str = cfg["system"].get("backfill_start_date", "2026-06-01")
+    start_date_str = cfg["system"].get("backfill_start_date", "2025-01-01")
     conn = base_job.init_db(base_job.DB_PATH)
 
     hist_candidates = collect_historical_news(cfg, conn, start_date_str)
     scored_events = score_historical_news_strict(hist_candidates, cfg)
     base_job.persist_new_events(conn, scored_events, cfg)
 
-    prices = base_job.download_price_history(cfg, lookback_days=500)
+    prices = base_job.download_price_history(cfg, lookback_days=950)
     base_job.update_pending_cars(conn, cfg, prices, force_realign=True)
     latest_summaries = compute_historical_daily_metrics(conn, cfg, prices, start_date_str)
     base_job.export_artifacts(conn, latest_summaries, cfg)
