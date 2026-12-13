@@ -2242,18 +2242,25 @@ elif nav_page == "📰 NRS 情緒觀測":
             avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist())
 
             nrs_range_choices = ["全部 (2025起)", "近 1 年", "近半年", "近 3 個月"]
+            nrs_freq_choices = ["日線", "週線"]
             if is_mobile:
                 sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
-                nrs_range_opt = st.selectbox("📅 顯示時間區間", nrs_range_choices, index=0, key="nrs_div_range")
+                mc_r, mc_f = st.columns([1.4, 1.0])
+                with mc_r:
+                    nrs_range_opt = st.selectbox("📅 顯示時間區間", nrs_range_choices, index=0, key="nrs_div_range")
+                with mc_f:
+                    nrs_freq_opt = st.radio("⏱️ K線週期：", nrs_freq_choices, horizontal=True, key="nrs_div_freq")
                 show_price_tags = st.checkbox("✨ 在股價圖上標示情緒點（恐慌／利多不漲／利空不跌）", value=True, key="nrs_show_price_tags")
                 use_price_gate = st.checkbox("🛡️ 啟用價格位階濾網（過濾高檔假底部／主升段雜訊）", value=True, key="nrs_use_price_gate")
             else:
-                ct1, ct2, ct3 = st.columns([0.95, 1.45, 1.50])
+                ct1, ct2, ct3, ct4 = st.columns([0.90, 1.35, 0.70, 1.45])
                 with ct1:
                     sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
                 with ct2:
                     nrs_range_opt = st.radio("顯示區間：", nrs_range_choices, horizontal=True, key="nrs_div_range")
                 with ct3:
+                    nrs_freq_opt = st.radio("圖表週期：", nrs_freq_choices, horizontal=True, key="nrs_div_freq")
+                with ct4:
                     show_price_tags = st.checkbox("✨ 股價圖標記關鍵情緒點", value=True, key="nrs_show_price_tags")
                     use_price_gate = st.checkbox("🛡️ 價格位階濾網（清高檔假底／主升段雜訊）", value=True, key="nrs_use_price_gate")
 
@@ -2275,7 +2282,39 @@ elif nav_page == "📰 NRS 情緒觀測":
             fetch_start_str = (min_vis_dt - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
             end_d_str = tk_df["as_of_date"].max().strftime("%Y-%m-%d")
             px_full = fetch_nrs_target_price_series(sel_div_tk, fetch_start_str, end_d_str)
-            px_series = px_full.loc[px_full.index >= min_vis_dt] if not px_full.empty else px_full
+            px_series_daily = px_full.loc[px_full.index >= min_vis_dt] if not px_full.empty else px_full
+
+            # 若選擇「週線」，將股價與 NRS 指標同步重取樣為週五收盤（W-FRI）
+            is_weekly_nrs = (nrs_freq_opt == "週線")
+            if is_weekly_nrs and not tk_df.empty:
+                px_series = px_series_daily.resample("W-FRI").last().dropna() if not px_series_daily.empty else px_series_daily
+
+                def _last_valid(ser):
+                    s_clean = pd.to_numeric(ser, errors="coerce").dropna()
+                    return float(s_clean.iloc[-1]) if not s_clean.empty else np.nan
+
+                def _last_str(ser):
+                    s_clean = ser.dropna()
+                    return str(s_clean.iloc[-1]) if not s_clean.empty else ""
+
+                tk_idx_df = tk_df.set_index("as_of_date")
+                agg_dict = {
+                    "nrs_pos": _last_valid,
+                    "nrs_neg": _last_valid,
+                }
+                if "pos_weight_sum" in tk_idx_df.columns:
+                    agg_dict["pos_weight_sum"] = "sum"
+                if "neg_weight_sum" in tk_idx_df.columns:
+                    agg_dict["neg_weight_sum"] = "sum"
+                if "regime_state" in tk_idx_df.columns:
+                    agg_dict["regime_state"] = _last_str
+
+                tk_df = tk_idx_df.resample("W-FRI").agg(agg_dict).reset_index()
+                if not px_series.empty:
+                    # 僅保留有對應週線收盤價的週次，避免尾部空週
+                    tk_df = tk_df[tk_df["as_of_date"] <= px_series.index.max()].reset_index(drop=True)
+            else:
+                px_series = px_series_daily
 
             # 計算兩道純價格位階濾網（低位修正 / 動能滯漲）並對齊 tk_df.index
             if not px_full.empty:
@@ -2284,7 +2323,9 @@ elif nav_page == "📰 NRS 情緒觀測":
                 ret5_full = px_full.pct_change(5)
                 high20_full = px_full.rolling(20, min_periods=10).max()
 
-                px_aligned = pd.Series(px_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+                # 週線模式下標記點直接貼齊週線收盤價，避免與白線產生垂直偏移
+                px_ref_for_plot = px_series if (is_weekly_nrs and not px_series.empty) else px_full
+                px_aligned = pd.Series(px_ref_for_plot.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
                 ma20_aligned = pd.Series(ma20_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
                 ret20_aligned = pd.Series(ret20_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
                 ret5_aligned = pd.Series(ret5_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
@@ -2338,16 +2379,17 @@ elif nav_page == "📰 NRS 情緒觀測":
                         used_events_fallback = True
 
             nonzero_bar_days = int(((pos_w_s > 0) | (neg_w_s > 0)).sum())
+            freq_zh = "每週" if is_weekly_nrs else "每日"
 
             if valid_nrs_pts >= 1:
-                bot_title = "市場對新聞的反應強度（紅線＝好消息推升力｜綠線＝壞消息殺傷力）"
+                bot_title = f"市場對新聞的反應強度（{nrs_freq_opt}｜紅線＝好消息推升力｜綠線＝壞消息殺傷力）"
             else:
-                bot_title = f"{sel_div_tk} — 暖機期每日利多／利空事件權重流（滿 15 有效日後自動切換）"
+                bot_title = f"{sel_div_tk} — 暖機期{freq_zh}利多／利空事件權重流（滿 15 有效日後自動切換）"
 
             fig_div_nrs = make_subplots(
                 rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.11,
                 row_heights=[0.54, 0.46],
-                subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — 每日收盤價", bot_title)
+                subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — {freq_zh}收盤價", bot_title)
             )
 
             filtered_pos_noise = 0
@@ -2504,7 +2546,8 @@ elif nav_page == "📰 NRS 情緒觀測":
                 if (use_price_gate and show_price_tags and valid_nrs_pts >= 1)
                 else ""
             )
-            st.caption(f"🔎 {sel_div_tk} 資料統計：有效事件日 **{nonzero_bar_days} 天**｜已產出反應點數 **{valid_nrs_pts} 點**{fb_note}{gate_note}。")
+            unit_zh = "週" if is_weekly_nrs else "天"
+            st.caption(f"🔎 {sel_div_tk} 資料統計（{nrs_freq_opt}）：有效事件 **{nonzero_bar_days} {unit_zh}**｜已產出反應點數 **{valid_nrs_pts} 點**{fb_note}{gate_note}。")
 
             # --- 3. 將 16 欄原始歷史表中文化並收進摺疊面板 ---
             st.divider()
