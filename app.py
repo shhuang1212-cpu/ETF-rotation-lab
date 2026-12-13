@@ -2238,16 +2238,17 @@ elif nav_page == "📰 NRS 情緒觀測":
             st.subheader("📈 股價走勢 vs 市場對新聞的真實反應")
             avail_tks = sorted(nrs_metrics_df["ticker"].dropna().unique().tolist())
 
+            nrs_range_choices = ["全部 (2025起)", "近 1 年", "近半年", "近 3 個月"]
             if is_mobile:
                 sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
-                nrs_range_opt = st.selectbox("📅 顯示時間區間", ["全部 (近半年)", "近 3 個月", "近 1 個月"], index=0, key="nrs_div_range")
+                nrs_range_opt = st.selectbox("📅 顯示時間區間", nrs_range_choices, index=0, key="nrs_div_range")
                 show_price_tags = st.checkbox("在股價圖上標示關鍵情緒點（利多不漲／恐慌殺盤／利空不跌）", value=True, key="nrs_show_price_tags")
             else:
-                ct1, ct2, ct3 = st.columns([1.05, 1.15, 1.4])
+                ct1, ct2, ct3 = st.columns([0.95, 1.45, 1.35])
                 with ct1:
                     sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
                 with ct2:
-                    nrs_range_opt = st.radio("顯示區間：", ["全部 (近半年)", "近 3 個月", "近 1 個月"], horizontal=True, key="nrs_div_range")
+                    nrs_range_opt = st.radio("顯示區間：", nrs_range_choices, horizontal=True, key="nrs_div_range")
                 with ct3:
                     show_price_tags = st.checkbox("✨ 在股價圖上標記「恐慌／利多不漲／利空不跌」", value=True, key="nrs_show_price_tags")
 
@@ -2257,10 +2258,12 @@ elif nav_page == "📰 NRS 情緒觀測":
 
             if not tk_df.empty:
                 max_nrs_dt = tk_df["as_of_date"].max()
-                if nrs_range_opt == "近 3 個月":
+                if nrs_range_opt == "近 1 年":
+                    tk_df = tk_df[tk_df["as_of_date"] >= (max_nrs_dt - pd.DateOffset(months=12))].reset_index(drop=True)
+                elif nrs_range_opt == "近半年":
+                    tk_df = tk_df[tk_df["as_of_date"] >= (max_nrs_dt - pd.DateOffset(months=6))].reset_index(drop=True)
+                elif nrs_range_opt == "近 3 個月":
                     tk_df = tk_df[tk_df["as_of_date"] >= (max_nrs_dt - pd.DateOffset(months=3))].reset_index(drop=True)
-                elif nrs_range_opt == "近 1 個月":
-                    tk_df = tk_df[tk_df["as_of_date"] >= (max_nrs_dt - pd.DateOffset(months=1))].reset_index(drop=True)
 
             start_d_str = tk_df["as_of_date"].min().strftime("%Y-%m-%d")
             end_d_str = tk_df["as_of_date"].max().strftime("%Y-%m-%d")
@@ -2492,7 +2495,7 @@ elif nav_page == "📰 NRS 情緒觀測":
                     "data_quality": "資料品質",
                 }
                 keep_cols = [c for c in zh_col_map.keys() if c in m_show.columns]
-                st.dataframe(m_show[keep_cols].rename(columns=zh_col_map).head(180), use_container_width=True, hide_index=True)
+                st.dataframe(m_show[keep_cols].rename(columns=zh_col_map).head(360), use_container_width=True, hide_index=True)
 
         if not nrs_events_df.empty:
             with st.expander(f"🗞️ 展開原始新聞事件明細（噪音區，預設收合｜共 {len(nrs_events_df)} 筆）", expanded=False):
