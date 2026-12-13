@@ -142,10 +142,18 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
     - 每個 7 天視窗同步抓取：美股半導體 (Google News US)、美股雲端AI (Google News US)、台股供應鏈 (Google News TW)、GDELT 備援
     - 每週固定配額抽樣（最多 24 篇／週，總上限 360 篇），確保 9 月～12 月每週都有均勻樣本，避免只集中在最近幾天
     """
-    cur = conn.execute("SELECT title, url FROM events")
+    cur = conn.execute("SELECT title, url, published_utc FROM events")
     rows = cur.fetchall()
     existing_urls = {r[1] for r in rows if r[1]}
     existing_norm_titles = [base_job.normalize_title(r[0]) for r in rows if r[0]]
+    existing_pub_dts = []
+    for r in rows:
+        if r[2]:
+            try:
+                dt_p = pd.to_datetime(r[2], utc=True)
+                existing_pub_dts.append(dt_p)
+            except Exception:
+                pass
     sim_th = float(cfg["system"].get("dedup_similarity_threshold", 0.78))
 
     start_dt = datetime.strptime(start_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -165,9 +173,16 @@ def collect_historical_news(cfg: Dict[str, Any], conn, start_date_str: str) -> L
     gdelt_q = "(NVIDIA OR TSMC OR semiconductor OR OpenAI) sourcelang:english"
 
     per_window_cap = 24
+    skip_if_existing_ge = 14  # 智慧缺口補齊：既有事件 >= 14 筆的週次自動略過，把額度集中補齊空白月份（如 6~8 月）
     all_selected: List[Dict[str, Any]] = []
 
     for w_start, w_end in windows:
+        w_s_ts = pd.Timestamp(w_start)
+        w_e_ts = pd.Timestamp(w_end)
+        existing_in_win = sum(1 for d in existing_pub_dts if w_s_ts <= d < w_e_ts)
+        if existing_in_win >= skip_if_existing_ge:
+            logger.info(f"視窗 [{w_start.date()} ~ {w_end.date()}] 已有 {existing_in_win} 筆事件，略過不重抓")
+            continue
         w_pool = []
         w_pool.extend(
             fetch_gnews_range_window(
@@ -341,14 +356,14 @@ def main():
     with open(base_job.CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    start_date_str = cfg["system"].get("backfill_start_date", "2026-09-01")
+    start_date_str = cfg["system"].get("backfill_start_date", "2026-06-01")
     conn = base_job.init_db(base_job.DB_PATH)
 
     hist_candidates = collect_historical_news(cfg, conn, start_date_str)
     scored_events = score_historical_news_strict(hist_candidates, cfg)
     base_job.persist_new_events(conn, scored_events, cfg)
 
-    prices = base_job.download_price_history(cfg, lookback_days=450)
+    prices = base_job.download_price_history(cfg, lookback_days=500)
     base_job.update_pending_cars(conn, cfg, prices, force_realign=True)
     latest_summaries = compute_historical_daily_metrics(conn, cfg, prices, start_date_str)
     base_job.export_artifacts(conn, latest_summaries, cfg)
@@ -366,6 +381,16 @@ def main():
         conn,
     )
     logger.info("回補後各標的覆蓋率摘要：\n" + m_check.to_string(index=False))
+    mo_check = pd.read_sql_query(
+        """
+        SELECT substr(published_utc, 1, 7) AS ym, COUNT(*) AS event_count
+        FROM events
+        GROUP BY ym
+        ORDER BY ym ASC
+        """,
+        conn,
+    )
+    logger.info("回補後各月份事件數分布：\n" + mo_check.to_string(index=False))
     conn.close()
 
 
