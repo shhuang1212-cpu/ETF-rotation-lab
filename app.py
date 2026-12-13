@@ -2124,21 +2124,24 @@ elif nav_page == "📰 NRS 情緒觀測":
             st.success("🧘 **極端情緒過濾器：無異常訊號** — 每日新聞多屬短線噪音，無需因新聞標題改變長期配置。")
 
         # --- 1. 三張「投資人白話體感卡」（一秒看懂目前情緒與操作心法） ---
-        def _interpret_nrs_plain(nrs_p, nrs_n, reg_raw):
-            """將 NRS+ / NRS- 數值翻譯成一般投資人 3 秒看懂的白話標籤、顏色等級與操作提醒"""
+        def _interpret_nrs_plain(nrs_p, nrs_n, reg_raw, is_pullback=True, is_stalling=True):
+            """將 NRS+ / NRS- 數值結合價格位階濾網，翻譯成一般投資人 3 秒看懂的白話標籤與操作提醒"""
             p_val = None if (nrs_p is None or (isinstance(nrs_p, float) and np.isnan(nrs_p))) else float(nrs_p)
             n_val = None if (nrs_n is None or (isinstance(nrs_n, float) and np.isnan(nrs_n))) else float(nrs_n)
 
-            if reg_raw == "POTENTIAL_BOTTOM_DIVERGENCE":
-                return "info", "🔵 利空不跌（潛在底部）", "壞消息頻傳但股價跌不下去，留意止跌築底與分批機會。"
-            if reg_raw == "POTENTIAL_TOP_DIVERGENCE":
-                return "error", "🔴 利多不漲（潛在高檔鈍化）", "好消息推不動股價，提防高檔震盪或拉回風險。"
+            if reg_raw == "POTENTIAL_BOTTOM_DIVERGENCE" and is_pullback:
+                return "info", "🔵 利空不跌（潛在底部）", "股價處於修正段且壞消息砸不下去，留意止跌築底與分批機會。"
+            if reg_raw == "POTENTIAL_TOP_DIVERGENCE" and is_stalling:
+                return "error", "🔴 利多不漲（潛在高檔鈍化）", "好消息推不動股價且動能轉弱，提防高檔震盪或拉回風險。"
             if n_val is not None and n_val >= 1.0:
                 return "warning", "😰 恐慌脆弱（利空殺傷力強）", "市場對壞消息極度敏感、容易急殺，短線別急著猜底接刀。"
-            if p_val is not None and p_val <= -1.0:
-                return "warning", "⚠️ 利多不漲（反彈動能偏弱）", "好消息無法有效推升股價，短線提防反彈遇壓回測。"
+            if p_val is not None and p_val <= -1.0 and is_stalling:
+                return "warning", "⚠️ 利多不漲（反彈動能偏弱）", "好消息無法有效推升股價且短線滯漲，提防反彈遇壓回測。"
             if n_val is not None and n_val <= -1.0:
-                return "info", "🧊 利空漸鈍化（跌勢趨緩）", "壞消息殺傷力減弱，可持續觀察是否不再破低。"
+                if is_pullback:
+                    return "info", "🧊 利空漸鈍化（跌勢趨緩）", "修正段中壞消息殺傷力減弱，可持續觀察是否不再破低。"
+                else:
+                    return "success", "🔥 多頭強勢（無視利空）", "股價站穩 20 日均線之上強勢消化壞消息，屬多頭格局非底部背離。"
             if p_val is not None and p_val >= 1.0:
                 return "success", "🚀 買盤強勢（利多帶動上攻）", "市場對好消息反應積極，順勢抱牢原有部位即可。"
             if p_val is None and n_val is None:
@@ -2242,15 +2245,17 @@ elif nav_page == "📰 NRS 情緒觀測":
             if is_mobile:
                 sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
                 nrs_range_opt = st.selectbox("📅 顯示時間區間", nrs_range_choices, index=0, key="nrs_div_range")
-                show_price_tags = st.checkbox("在股價圖上標示關鍵情緒點（利多不漲／恐慌殺盤／利空不跌）", value=True, key="nrs_show_price_tags")
+                show_price_tags = st.checkbox("✨ 在股價圖上標示情緒點（恐慌／利多不漲／利空不跌）", value=True, key="nrs_show_price_tags")
+                use_price_gate = st.checkbox("🛡️ 啟用價格位階濾網（過濾高檔假底部／主升段雜訊）", value=True, key="nrs_use_price_gate")
             else:
-                ct1, ct2, ct3 = st.columns([0.95, 1.45, 1.35])
+                ct1, ct2, ct3 = st.columns([0.95, 1.45, 1.50])
                 with ct1:
                     sel_div_tk = st.radio("選擇檢視標的：", avail_tks, horizontal=True, key="nrs_div_chart_ticker")
                 with ct2:
                     nrs_range_opt = st.radio("顯示區間：", nrs_range_choices, horizontal=True, key="nrs_div_range")
                 with ct3:
-                    show_price_tags = st.checkbox("✨ 在股價圖上標記「恐慌／利多不漲／利空不跌」", value=True, key="nrs_show_price_tags")
+                    show_price_tags = st.checkbox("✨ 股價圖標記關鍵情緒點", value=True, key="nrs_show_price_tags")
+                    use_price_gate = st.checkbox("🛡️ 價格位階濾網（清高檔假底／主升段雜訊）", value=True, key="nrs_use_price_gate")
 
             tk_df = nrs_metrics_df[nrs_metrics_df["ticker"] == sel_div_tk].copy()
             tk_df["as_of_date"] = pd.to_datetime(tk_df["as_of_date"])
@@ -2265,21 +2270,51 @@ elif nav_page == "📰 NRS 情緒觀測":
                 elif nrs_range_opt == "近 3 個月":
                     tk_df = tk_df[tk_df["as_of_date"] >= (max_nrs_dt - pd.DateOffset(months=3))].reset_index(drop=True)
 
-            start_d_str = tk_df["as_of_date"].min().strftime("%Y-%m-%d")
+            min_vis_dt = tk_df["as_of_date"].min()
+            # 往前多抓 45 天股價以計算無缺口之 20D 均線、20D 報酬、5D 報酬與 20D 新高
+            fetch_start_str = (min_vis_dt - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
             end_d_str = tk_df["as_of_date"].max().strftime("%Y-%m-%d")
-            px_series = fetch_nrs_target_price_series(sel_div_tk, start_d_str, end_d_str)
+            px_full = fetch_nrs_target_price_series(sel_div_tk, fetch_start_str, end_d_str)
+            px_series = px_full.loc[px_full.index >= min_vis_dt] if not px_full.empty else px_full
+
+            # 計算兩道純價格位階濾網（低位修正 / 動能滯漲）並對齊 tk_df.index
+            if not px_full.empty:
+                ma20_full = px_full.rolling(20, min_periods=10).mean()
+                ret20_full = px_full.pct_change(20)
+                ret5_full = px_full.pct_change(5)
+                high20_full = px_full.rolling(20, min_periods=10).max()
+
+                px_aligned = pd.Series(px_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+                ma20_aligned = pd.Series(ma20_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+                ret20_aligned = pd.Series(ret20_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+                ret5_aligned = pd.Series(ret5_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+                high20_aligned = pd.Series(high20_full.reindex(tk_df["as_of_date"], method="ffill").to_numpy(), index=tk_df.index)
+
+                # 濾網 1（潛在底部）：股價處於修正段（低於 20日均線 或 近20日報酬 < 0）
+                is_pullback_s = ((px_aligned < ma20_aligned) | (ret20_aligned < 0.0)).fillna(False)
+                # 濾網 2（利多不漲）：動能確實轉弱（近5日報酬 <= +1% 且 未處於20日新高附近）
+                is_stalling_s = ((ret5_aligned <= 0.01) & (px_aligned < high20_aligned * 0.995)).fillna(False)
+            else:
+                px_aligned = pd.Series(np.nan, index=tk_df.index)
+                is_pullback_s = pd.Series(True, index=tk_df.index)
+                is_stalling_s = pd.Series(True, index=tk_df.index)
 
             s_pos_nrs = pd.to_numeric(tk_df["nrs_pos"], errors="coerce")
             s_neg_nrs = pd.to_numeric(tk_df["nrs_neg"], errors="coerce")
             valid_nrs_pts = int(s_pos_nrs.notna().sum() + s_neg_nrs.notna().sum())
 
-            # 圖表正上方的「一句話白話即時判讀」
+            # 圖表正上方的「一句話白話即時判讀」（同步套用最新一日的價格位階濾網）
             vp_all = s_pos_nrs.dropna()
             vn_all = s_neg_nrs.dropna()
             latest_p_val = float(vp_all.iloc[-1]) if not vp_all.empty else None
             latest_n_val = float(vn_all.iloc[-1]) if not vn_all.empty else None
             latest_reg_tk = str(tk_df["regime_state"].iloc[-1]) if "regime_state" in tk_df.columns and not tk_df.empty else ""
-            b_lvl, b_badge, b_tip = _interpret_nrs_plain(latest_p_val, latest_n_val, latest_reg_tk)
+            latest_pullback = bool(is_pullback_s.iloc[-1]) if (use_price_gate and not is_pullback_s.empty) else True
+            latest_stalling = bool(is_stalling_s.iloc[-1]) if (use_price_gate and not is_stalling_s.empty) else True
+            b_lvl, b_badge, b_tip = _interpret_nrs_plain(
+                latest_p_val, latest_n_val, latest_reg_tk,
+                is_pullback=latest_pullback, is_stalling=latest_stalling,
+            )
             getattr(st, b_lvl)(f"**💡 {sel_div_tk} 一句話白話解讀：{b_badge}** — {b_tip}")
 
             pos_w_s = pd.to_numeric(tk_df["pos_weight_sum"], errors="coerce").fillna(0.0) if "pos_weight_sum" in tk_df.columns else pd.Series(0.0, index=tk_df.index)
@@ -2315,6 +2350,8 @@ elif nav_page == "📰 NRS 情緒觀測":
                 subplot_titles=(f"{TARGET_ZH.get(sel_div_tk, sel_div_tk)} — 每日收盤價", bot_title)
             )
 
+            filtered_pos_noise = 0
+            filtered_neg_noise = 0
             if not px_series.empty:
                 fig_div_nrs.add_trace(
                     go.Scatter(
@@ -2326,12 +2363,10 @@ elif nav_page == "📰 NRS 情緒觀測":
                     row=1, col=1
                 )
 
-                # 直接在股價圖上疊加「投資人一看就懂」的情緒關鍵點位
+                filtered_pos_noise = 0
+                filtered_neg_noise = 0
+                # 直接在股價圖上疊加「投資人一看就懂」的情緒關鍵點位（含價格位階濾網）
                 if valid_nrs_pts >= 1 and show_price_tags:
-                    px_aligned = pd.Series(
-                        px_series.reindex(tk_df["as_of_date"], method="ffill").to_numpy(),
-                        index=tk_df.index,
-                    )
                     valid_px = px_aligned.notna()
                     # 1. 恐慌殺盤（綠線 >= +1.0σ：壞消息殺傷力強）
                     m_panic = (s_neg_nrs >= 1.0).fillna(False) & valid_px
@@ -2347,31 +2382,35 @@ elif nav_page == "📰 NRS 情緒觀測":
                             ),
                             row=1, col=1
                         )
-                    # 2. 利多不漲（紅線 <= -1.0σ：好消息推不動）
-                    m_pos_dull = (s_pos_nrs <= -1.0).fillna(False) & valid_px
+                    # 2. 利多不漲（紅線 <= -1.0σ，啟用濾網時須同時符合動能滯漲）
+                    raw_pos_dull = (s_pos_nrs <= -1.0).fillna(False) & valid_px
+                    m_pos_dull = (raw_pos_dull & is_stalling_s) if use_price_gate else raw_pos_dull
+                    filtered_pos_noise = int(raw_pos_dull.sum() - m_pos_dull.sum())
                     if m_pos_dull.any():
                         fig_div_nrs.add_trace(
                             go.Scatter(
                                 x=tk_df.loc[m_pos_dull, "as_of_date"],
                                 y=px_aligned.loc[m_pos_dull],
                                 mode="markers",
-                                name="⚠️ 利多不漲（反彈偏弱）",
+                                name="⚠️ 利多不漲（滯漲警訊）",
                                 marker=dict(symbol="triangle-down", size=9, color="#fb7185", line=dict(color="#ffffff", width=0.5)),
-                                hovertemplate="⚠️ 利多不漲（好消息推不動）<br>收盤價: %{y:.2f}<extra></extra>",
+                                hovertemplate="⚠️ 利多不漲（好消息推不動且短線滯漲）<br>收盤價: %{y:.2f}<extra></extra>",
                             ),
                             row=1, col=1
                         )
-                    # 3. 利空不跌（綠線 <= -1.0σ：壞消息砸不下去）
-                    m_neg_dull = (s_neg_nrs <= -1.0).fillna(False) & valid_px
+                    # 3. 利空不跌（綠線 <= -1.0σ，啟用濾網時須同時處於低位修正段）
+                    raw_neg_dull = (s_neg_nrs <= -1.0).fillna(False) & valid_px
+                    m_neg_dull = (raw_neg_dull & is_pullback_s) if use_price_gate else raw_neg_dull
+                    filtered_neg_noise = int(raw_neg_dull.sum() - m_neg_dull.sum())
                     if m_neg_dull.any():
                         fig_div_nrs.add_trace(
                             go.Scatter(
                                 x=tk_df.loc[m_neg_dull, "as_of_date"],
                                 y=px_aligned.loc[m_neg_dull],
                                 mode="markers",
-                                name="🔵 利空不跌（潛在底部）",
+                                name="🔵 利空不跌（低檔潛在底部）",
                                 marker=dict(symbol="triangle-up", size=10, color="#38bdf8", line=dict(color="#ffffff", width=0.6)),
-                                hovertemplate="🔵 利空不跌（壞消息鈍化）<br>收盤價: %{y:.2f}<extra></extra>",
+                                hovertemplate="🔵 利空不跌（修正段壞消息鈍化）<br>收盤價: %{y:.2f}<extra></extra>",
                             ),
                             row=1, col=1
                         )
@@ -2460,7 +2499,12 @@ elif nav_page == "📰 NRS 情緒觀測":
                 g3.info("**🔵 綠線掉進藍區（利空不跌）**\n\n壞消息滿天飛卻砸不下去，留意潛在底部背離。")
 
             fb_note = "（已自動由 `nrs_events.csv` 補齊顯示）" if used_events_fallback else ""
-            st.caption(f"🔎 {sel_div_tk} 資料統計：有效事件日 **{nonzero_bar_days} 天**｜已產出反應點數 **{valid_nrs_pts} 點**{fb_note}（線條中斷代表該 5 日內無單向主導新聞，系統刻意留白防污染）。")
+            gate_note = (
+                f" ｜ 🛡️ 位階濾網已清掉 **{filtered_neg_noise} 個**高檔假底部、**{filtered_pos_noise} 個**主升段雜訊點"
+                if (use_price_gate and show_price_tags and valid_nrs_pts >= 1)
+                else ""
+            )
+            st.caption(f"🔎 {sel_div_tk} 資料統計：有效事件日 **{nonzero_bar_days} 天**｜已產出反應點數 **{valid_nrs_pts} 點**{fb_note}{gate_note}。")
 
             # --- 3. 將 16 欄原始歷史表中文化並收進摺疊面板 ---
             st.divider()
