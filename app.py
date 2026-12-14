@@ -1880,13 +1880,28 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
-                      view_mode="周_ETF轉換策略", dca_wan=2.0, buffer_label="00865B"):
+                      view_mode="周_ETF轉換策略", dca_wan=2.0, buffer_label="00865B",
+                      journal_bars_df=None,
+                      journal_bar_title="買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
     top_title = f"{title_symbol} — Weekly Price & {view_mode}"
     bot_title = f"{title_symbol} — 每週四 S 值走勢"
+    show_bar_row = journal_bars_df is not None
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.66, 0.34], subplot_titles=(top_title, bot_title))
+    if show_bar_row:
+        fig = make_subplots(
+            rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.075,
+            row_heights=[0.48, 0.24, 0.28],
+            subplot_titles=(top_title, bot_title, journal_bar_title)
+        )
+    else:
+        fig = make_subplots(
+            rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
+            row_heights=[0.66, 0.34],
+            subplot_titles=(top_title, bot_title)
+        )
+
     regimes = np.where(df_price[s_col] >= params["relev"], "bull", np.where(df_price[s_col] <= params["rescue1"], "deep_bear", "neutral"))
     color_map = {"bull": "rgba(16, 185, 129, 0.07)", "neutral": "rgba(100, 116, 139, 0.08)", "deep_bear": "rgba(59, 130, 246, 0.16)"}
     dates, start_idx = df_price.index, 0
@@ -1924,7 +1939,107 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             fig.add_hline(y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.2, row=2, col=1)
 
     fig.add_trace(go.Scatter(x=dates, y=df_price[s_col], name="綜合積分 S", line=dict(color="#60a5fa", width=1.6)), row=2, col=1)
-    fig.update_layout(height=620, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)), margin=dict(l=50, r=25, t=95, b=35))
+
+    if show_bar_row:
+        min_x = dates.min() - pd.Timedelta(days=3)
+        max_x = dates.max() + pd.Timedelta(days=3)
+        tb = pd.DataFrame()
+        if not journal_bars_df.empty and "買/賣" in journal_bars_df.columns and "日期" in journal_bars_df.columns:
+            j_dt_s = pd.to_datetime(journal_bars_df["日期"])
+            tb = journal_bars_df[
+                journal_bars_df["買/賣"].isin(["買", "賣"])
+                & (j_dt_s >= min_x)
+                & (j_dt_s <= max_x)
+            ].copy()
+
+        if not tb.empty:
+            tb["日期"] = pd.to_datetime(tb["日期"])
+            merged_rows = []
+            for (g_dt, g_sym, g_side), grp in tb.groupby(["日期", "股票代號", "買/賣"], sort=True):
+                tot_lots = float(grp["張數"].sum())
+                tot_amt_wan = float(grp["金額(萬)"].sum())
+                tot_signed_wan = float(grp["有號金額(萬)"].sum())
+                avg_px = float((grp["張數"] * grp["價格"]).sum() / tot_lots) if tot_lots > 0 else float(grp["價格"].mean())
+                avg_roi = float((grp["金額(萬)"] * grp["報酬率(%)"]).sum() / tot_amt_wan) if tot_amt_wan > 0 else float(grp["報酬率(%)"].mean())
+                moods_uniq = []
+                for m_v in grp["心情指數"].dropna().astype(str):
+                    if m_v and m_v not in moods_uniq:
+                        moods_uniq.append(m_v)
+                mood_txt = " / ".join(moods_uniq) if moods_uniq else "😐 普通"
+                merged_rows.append({
+                    "日期": g_dt, "股票代號": g_sym, "買/賣": g_side,
+                    "張數": round(tot_lots, 3), "價格": round(avg_px, 2),
+                    "金額(萬)": round(tot_amt_wan, 2), "有號金額(萬)": round(tot_signed_wan, 2),
+                    "報酬率(%)": round(avg_roi, 2), "心情指數": mood_txt,
+                })
+            m_df = pd.DataFrame(merged_rows)
+            max_abs_roi = max(15.0, float(m_df["報酬率(%)"].abs().max()))
+            span_days = max(7, int((dates.max() - dates.min()).days))
+            bar_width_ms = int(min(12.0, max(2.0, span_days * 0.012)) * 24 * 3600 * 1000)
+
+            custom_colorscale = [
+                [0.0, "#059669"],
+                [0.35, "#6ee7b7"],
+                [0.5, "#cbd5e1"],
+                [0.65, "#fca5a5"],
+                [1.0, "#dc2626"],
+            ]
+            for idx_b, (_, b_row) in enumerate(m_df.iterrows()):
+                show_cb = (idx_b == 0)
+                hover_txt = (
+                    f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
+                    f"張數：{b_row['張數']:g} 張｜價格：{b_row['價格']:g}<br>"
+                    f"金額：{b_row['金額(萬)']:,.2f} 萬｜報酬率：{b_row['報酬率(%)']:+.2f}%<br>"
+                    f"心情：{b_row['心情指數']}"
+                )
+                fig.add_trace(
+                    go.Bar(
+                        x=[b_row["日期"]],
+                        y=[b_row["有號金額(萬)"]],
+                        width=bar_width_ms,
+                        name=f"{b_row['股票代號']} ({b_row['買/賣']})",
+                        showlegend=False,
+                        marker=dict(
+                            color=[b_row["報酬率(%)"]],
+                            colorscale=custom_colorscale,
+                            cmin=-max_abs_roi,
+                            cmax=max_abs_roi,
+                            line=dict(color="#0f172a", width=1.0),
+                            showscale=show_cb,
+                            colorbar=dict(
+                                title="報酬率(%)",
+                                len=0.25,
+                                y=0.125,
+                                thickness=13,
+                                ticksuffix="%"
+                            ) if show_cb else None,
+                        ),
+                        hovertemplate=hover_txt + "<extra></extra>",
+                    ),
+                    row=3, col=1
+                )
+        else:
+            fig.add_trace(
+                go.Scatter(x=[dates[0], dates[-1]], y=[0.0, 0.0], mode="lines", line=dict(color="rgba(0,0,0,0)", width=0), showlegend=False, hoverinfo="skip"),
+                row=3, col=1
+            )
+            fig.add_annotation(
+                x=dates[len(dates) // 2], y=0,
+                text="此顯示區間無對應日誌買賣紀錄（可於「📓 個人投資日誌」新增或調整時間區間）",
+                showarrow=False, font=dict(size=11, color="#94a3b8"),
+                row=3, col=1
+            )
+        fig.add_hline(y=0, line_color="#e2e8f0", line_width=1.2, row=3, col=1)
+        fig.update_yaxes(title_text="買(+)/賣(-) 萬", gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
+
+    fig.update_layout(
+        height=840 if show_bar_row else 620,
+        barmode="relative",
+        template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.035 if show_bar_row else 1.045, xanchor="center", x=0.5, font=dict(size=11)),
+        margin=dict(l=55, r=65 if show_bar_row else 25, t=95, b=35)
+    )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
     return fig
@@ -4992,27 +5107,61 @@ elif nav_page == "📊 策略回測與圖表":
                 show_chart(fig_ann, mobile_height=310)
                 st.caption("ℹ️ 報酬率皆以所選區間之「總投入本金」為分母計算，屬保守口徑。")
 
+    bt_journal_list = cfg.get("investment_journal", [])
+    bt_j_tuple = tuple(tuple(sorted(item.items())) for item in bt_journal_list)
+    _, bt_journal_bars_all, _ = build_journal_portfolio_series(bt_j_tuple) if bt_j_tuple else (pd.DataFrame(), pd.DataFrame(), {})
+
     with t_tw:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        tw_c1, tw_c2 = st.columns([1.2, 1.2]) if not is_mobile else (st.container(), st.container())
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖同步串聯「📓 個人投資日誌」買賣紀錄（往上買、往下賣，色階＝報酬率 %）")
+        tw_c1, tw_c2, tw_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
         with tw_c1:
             tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         with tw_c2:
             tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
+        with tw_c3:
+            tw_bar_scope = st.radio("日誌柱狀篩選：", ["全部帳戶總合", "僅台股池 (0050/正二)"], horizontal=True, key="tw_bar_scope")
         tw_ev_df, tw_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if tw_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, buffer_label=tw_buf_lbl), mobile_height=500)
+        if tw_bar_scope == "僅台股池 (0050/正二)" and not bt_journal_bars_all.empty:
+            tw_bars_in = bt_journal_bars_all[bt_journal_bars_all["股票代號"].isin(["0050", "006208", "00685L", "00631L"])].copy()
+            tw_bar_title = "買進／賣出金額柱狀圖（僅台股池 0050／正二｜往上買、往下賣｜色階＝報酬率 %）"
+        else:
+            tw_bars_in = bt_journal_bars_all
+            tw_bar_title = "買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"
+        show_chart(
+            plot_signal_chart(
+                linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params,
+                view_mode=tw_view, dca_wan=tw_dca_disp, buffer_label=tw_buf_lbl,
+                journal_bars_df=tw_bars_in, journal_bar_title=tw_bar_title
+            ),
+            mobile_height=680
+        )
 
     with t_us:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        us_c1, us_c2 = st.columns([1.2, 1.2]) if not is_mobile else (st.container(), st.container())
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖同步串聯「📓 個人投資日誌」買賣紀錄（往上買、往下賣，色階＝報酬率 %）")
+        us_c1, us_c2, us_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
         with us_c1:
             us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         with us_c2:
             us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
+        with us_c3:
+            us_bar_scope = st.radio("日誌柱狀篩選：", ["全部帳戶總合", "僅美股池 (00662/正二/QQQ)"], horizontal=True, key="us_bar_scope")
         us_ev_df, us_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if us_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, buffer_label=us_buf_lbl), mobile_height=500)
+        if us_bar_scope == "僅美股池 (00662/正二/QQQ)" and not bt_journal_bars_all.empty:
+            us_bars_in = bt_journal_bars_all[bt_journal_bars_all["股票代號"].isin(["00662", "00670L", "QQQ", "QLD"])].copy()
+            us_bar_title = "買進／賣出金額柱狀圖（僅美股池 00662／正二／QQQ｜往上買、往下賣｜色階＝報酬率 %）"
+        else:
+            us_bars_in = bt_journal_bars_all
+            us_bar_title = "買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"
+        show_chart(
+            plot_signal_chart(
+                linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params,
+                view_mode=us_view, dca_wan=us_dca_disp, buffer_label=us_buf_lbl,
+                journal_bars_df=us_bars_in, journal_bar_title=us_bar_title
+            ),
+            mobile_height=680
+        )
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
