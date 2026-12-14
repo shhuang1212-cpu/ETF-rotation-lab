@@ -1720,30 +1720,73 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
         init_dollars = {k: total_init * w for k, w in weights.items()}
 
+    p_last = df.iloc[-1]
     shares = {k: init_dollars[k] / p0[price_col_map[k]] for k in asset_keys}
+    avg_cost = {k: float(p0[price_col_map[k]]) for k in asset_keys}
     total_invested = total_init
     trade_count = 0
     history = []
+    sim_trades = []
+    cur_date = df.index[0]
 
-    def buy_asset(asset, amount, price):
+    def _record_leg(pool_tag, asset_k, side_zh, amt_twd, price_exec, op_cat, reason_zh, sell_roi=None):
+        qty_sh = amt_twd / price_exec if price_exec > 0 else 0.0
+        if side_zh == "買":
+            end_px = float(p_last[price_col_map[asset_k]])
+            roi_val = ((end_px - price_exec) / price_exec * 100.0) if price_exec > 0 else 0.0
+            signed_w = amt_twd / 1e4
+        else:
+            roi_val = float(sell_roi) if sell_roi is not None else 0.0
+            signed_w = -(amt_twd / 1e4)
+        sim_trades.append({
+            "日期": cur_date,
+            "所屬池": pool_tag,
+            "資產鍵": asset_k,
+            "買/賣": side_zh,
+            "張數": round(qty_sh / 1000.0, 3),
+            "價格": round(float(price_exec), 2),
+            "金額(萬)": round(amt_twd / 1e4, 2),
+            "有號金額(萬)": round(signed_w, 2),
+            "報酬率(%)": round(roi_val, 2),
+            "操作類型": op_cat,
+            "動作說明": reason_zh,
+        })
+
+    def buy_asset(asset, amount, price, pool_tag="tw", op_cat="月存股", reason_zh="月底存股"):
         nonlocal trade_count
-        if amount <= 0:
+        if amount <= 0 or price <= 0:
             return
-        shares[asset] += (amount * (1 - fee_rate)) / price
+        added_sh = (amount * (1 - fee_rate)) / price
+        old_sh = shares[asset]
+        new_sh = old_sh + added_sh
+        if new_sh > 0:
+            avg_cost[asset] = ((old_sh * avg_cost[asset]) + (added_sh * price)) / new_sh
+        shares[asset] = new_sh
         trade_count += 1
+        _record_leg(pool_tag, asset, "買", amount, price, op_cat, reason_zh)
 
-    def swap_asset(src, dst, dollar_amount, p_src, p_dst):
+    def swap_asset(src, dst, dollar_amount, p_src, p_dst, pool_tag="tw", op_cat="週轉換", reason_zh="動態換倉"):
         nonlocal trade_count
         actual_sell = min(dollar_amount, shares[src] * p_src)
         if actual_sell < 1000:
             return False
-        shares[src] -= actual_sell / p_src
+        sell_cost = avg_cost[src] if avg_cost[src] > 0 else p_src
+        sell_roi_pct = ((p_src - sell_cost) / sell_cost * 100.0) if sell_cost > 0 else 0.0
+        shares[src] = max(0.0, shares[src] - actual_sell / p_src)
         proceeds = actual_sell * (1 - fee_rate - tax_rate)
-        shares[dst] += (proceeds * (1 - fee_rate)) / p_dst
+        added_dst = (proceeds * (1 - fee_rate)) / p_dst
+        old_dst = shares[dst]
+        new_dst = old_dst + added_dst
+        if new_dst > 0:
+            avg_cost[dst] = ((old_dst * avg_cost[dst]) + (added_dst * p_dst)) / new_dst
+        shares[dst] = new_dst
         trade_count += 2
+        _record_leg(pool_tag, src, "賣", actual_sell, p_src, op_cat, reason_zh, sell_roi=sell_roi_pct)
+        _record_leg(pool_tag, dst, "買", proceeds, p_dst, op_cat, reason_zh)
         return True
 
     for i, (date, row) in enumerate(df.iterrows()):
+        cur_date = date
         ev = {
             "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
             "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
@@ -1754,14 +1797,14 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
         if row["is_month_end"] and (dca_tw > 0 or dca_us > 0):
             if mode == "baseline_1x":
                 if dca_tw > 0:
-                    buy_asset("tw_1x", dca_tw, row["tw_1x"]); total_invested += dca_tw
+                    buy_asset("tw_1x", dca_tw, row["tw_1x"], pool_tag="tw", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_tw
                 if dca_us > 0:
-                    buy_asset("us_1x", dca_us, row["us_1x"]); total_invested += dca_us
+                    buy_asset("us_1x", dca_us, row["us_1x"], pool_tag="us", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_us
             elif mode == "baseline_2x":
                 if dca_tw > 0:
-                    buy_asset("tw_2x", dca_tw, row["tw_2x"]); total_invested += dca_tw
+                    buy_asset("tw_2x", dca_tw, row["tw_2x"], pool_tag="tw", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_tw
                 if dca_us > 0:
-                    buy_asset("us_2x", dca_us, row["us_2x"]); total_invested += dca_us
+                    buy_asset("us_2x", dca_us, row["us_2x"], pool_tag="us", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_us
             elif mode == "optimized":
                 for prefix, a1, a2, p_ref, dca_amt in [("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw), ("us", "us_1x", "us_2x", row["qqq"], dca_us)]:
                     if dca_amt <= 0:
@@ -1769,15 +1812,15 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     dca_boost_amt = dca_amt * 1.5
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
                     if s > params["dca_bond"]:
-                        buy_asset("bond", dca_amt, row[buf_price_col]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
+                        buy_asset("bond", dca_amt, row[buf_price_col], pool_tag=prefix, op_cat="月存股", reason_zh="高檔月存緩衝池"); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
-                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型"); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
-                        buy_asset(a2, dca_boost_amt, row[a2]); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
+                        buy_asset(a2, dca_boost_amt, row[a2], pool_tag=prefix, op_cat="月存股", reason_zh="★加碼1.5x月存正二"); total_invested += dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
-                        buy_asset(a2, dca_amt, row[a2]); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
+                        buy_asset(a2, dca_amt, row[a2], pool_tag=prefix, op_cat="月存股", reason_zh="低檔月存正二"); total_invested += dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
-                        buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
+                        buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型"); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
 
         if mode == "optimized":
             val = {k: shares[k] * row[price_col_map[k]] for k in shares}
@@ -1793,15 +1836,15 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         continue
                     s, mu, step = row[f"{prefix}_S"], row[f"{prefix}_ma20w"], total_eq * 0.05
                     if s >= params["delev"] and p_ref > mu:
-                        if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1]):
+                        if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1], pool_tag=prefix, op_cat="週轉換", reason_zh="調降正二(-5%)"):
                             ev[f"{prefix}_down"] = True
                     elif s <= params["relev"] and p_ref < mu:
                         bond_w_now = val["bond"] / total_eq
                         if bond_w_now > 0.20:
-                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row[buf_price_col], row[a2]):
+                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row[buf_price_col], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+5%由緩衝轉入)"):
                                 ev[f"{prefix}_up"] = True
                         else:
-                            if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2]):
+                            if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+5%)"):
                                 ev[f"{prefix}_up"] = True
 
                 if params.get("enable_pool_cap", True):
@@ -1809,9 +1852,9 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     total_eq = sum(val.values())
                     if total_eq > 0:
                         if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
-                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"])
+                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"], pool_tag="tw", op_cat="週轉換", reason_zh="區域上限45%再平衡")
                         elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
-                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"])
+                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"], pool_tag="us", op_cat="週轉換", reason_zh="區域上限45%再平衡")
 
             val = {k: shares[k] * row[price_col_map[k]] for k in shares}
             total_eq = sum(val.values())
@@ -1823,7 +1866,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         continue
                     if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
                         harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
-                        if swap_asset(a2, "bond", harvest, row[a2], row[buf_price_col]):
+                        if swap_asset(a2, "bond", harvest, row[a2], row[buf_price_col], pool_tag=prefix, op_cat="週轉換", reason_zh="高檔收割入緩衝池"):
                             ev[f"{prefix}_harvest"] = True
                         val = {k: shares[k] * row[price_col_map[k]] for k in shares}
                         bond_w = val["bond"] / sum(val.values())
@@ -1834,12 +1877,12 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                 if triggers_t2 and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
                     for p, a2 in triggers_t2:
-                        if swap_asset("bond", a2, deploy / len(triggers_t2), row[buf_price_col], row[a2]):
+                        if swap_asset("bond", a2, deploy / len(triggers_t2), row[buf_price_col], row[a2], pool_tag=p, op_cat="週轉換", reason_zh="極低檔二階抄底正二"):
                             ev[f"{p}_rescue"] = True
                 elif triggers_t1 and bond_w > 0.10:
                     deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
                     for p, a2 in triggers_t1:
-                        if swap_asset("bond", a2, deploy / len(triggers_t1), row[buf_price_col], row[a2]):
+                        if swap_asset("bond", a2, deploy / len(triggers_t1), row[buf_price_col], row[a2], pool_tag=p, op_cat="週轉換", reason_zh="低檔一階抄底正二"):
                             ev[f"{p}_rescue"] = True
 
         final_val = {k: shares[k] * row[price_col_map[k]] for k in shares}
@@ -1861,6 +1904,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     res_df = pd.DataFrame(history).set_index("Date")
     cummax_eq = res_df["Equity"].cummax()
     res_df["Drawdown"] = np.where(cummax_eq > 0, (res_df["Equity"] - cummax_eq) / cummax_eq, 0.0)
+    res_df.attrs["sim_trades"] = sim_trades
     return res_df, trade_count
 
 def calc_metrics(res_df, trade_count, name):
@@ -1961,21 +2005,24 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                 tot_signed_wan = float(grp["有號金額(萬)"].sum())
                 avg_px = float((grp["張數"] * grp["價格"]).sum() / tot_lots) if tot_lots > 0 else float(grp["價格"].mean())
                 avg_roi = float((grp["金額(萬)"] * grp["報酬率(%)"]).sum() / tot_amt_wan) if tot_amt_wan > 0 else float(grp["報酬率(%)"].mean())
-                moods_uniq = []
-                for m_v in grp["心情指數"].dropna().astype(str):
-                    if m_v and m_v not in moods_uniq:
-                        moods_uniq.append(m_v)
-                mood_txt = " / ".join(moods_uniq) if moods_uniq else "😐 普通"
+                note_col = "動作說明" if "動作說明" in grp.columns else ("心情指數" if "心情指數" in grp.columns else None)
+                note_lbl = "動作" if note_col == "動作說明" else "心情"
+                notes_uniq = []
+                if note_col:
+                    for m_v in grp[note_col].dropna().astype(str):
+                        if m_v and m_v not in notes_uniq:
+                            notes_uniq.append(m_v)
+                note_txt = " / ".join(notes_uniq) if notes_uniq else "—"
                 merged_rows.append({
                     "日期": g_dt, "股票代號": g_sym, "買/賣": g_side,
                     "張數": round(tot_lots, 3), "價格": round(avg_px, 2),
                     "金額(萬)": round(tot_amt_wan, 2), "有號金額(萬)": round(tot_signed_wan, 2),
-                    "報酬率(%)": round(avg_roi, 2), "心情指數": mood_txt,
+                    "報酬率(%)": round(avg_roi, 2), "備註標籤": note_lbl, "備註": note_txt,
                 })
             m_df = pd.DataFrame(merged_rows)
-            max_abs_roi = max(15.0, float(m_df["報酬率(%)"].abs().max()))
+            max_abs_roi = max(15.0, min(150.0, float(m_df["報酬率(%)"].abs().max())))
             span_days = max(7, int((dates.max() - dates.min()).days))
-            bar_width_ms = int(min(12.0, max(2.0, span_days * 0.012)) * 24 * 3600 * 1000)
+            bar_width_ms = int(min(10.0, max(2.0, span_days * 0.010)) * 24 * 3600 * 1000)
 
             custom_colorscale = [
                 [0.0, "#059669"],
@@ -1988,9 +2035,9 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                 show_cb = (idx_b == 0)
                 hover_txt = (
                     f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
-                    f"張數：{b_row['張數']:g} 張｜價格：{b_row['價格']:g}<br>"
-                    f"金額：{b_row['金額(萬)']:,.2f} 萬｜報酬率：{b_row['報酬率(%)']:+.2f}%<br>"
-                    f"心情：{b_row['心情指數']}"
+                    f"金額：{b_row['金額(萬)']:,.2f} 萬｜價格：{b_row['價格']:g}<br>"
+                    f"報酬率：{b_row['報酬率(%)']:+.2f}%<br>"
+                    f"{b_row['備註標籤']}：{b_row['備註']}"
                 )
                 fig.add_trace(
                     go.Bar(
@@ -2025,7 +2072,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             )
             fig.add_annotation(
                 x=dates[len(dates) // 2], y=0,
-                text="此顯示區間無對應日誌買賣紀錄（可於「📓 個人投資日誌」新增或調整時間區間）",
+                text="此顯示區間無對應模擬買賣紀錄",
                 showarrow=False, font=dict(size=11, color="#94a3b8"),
                 row=3, col=1
             )
@@ -5107,27 +5154,33 @@ elif nav_page == "📊 策略回測與圖表":
                 show_chart(fig_ann, mobile_height=310)
                 st.caption("ℹ️ 報酬率皆以所選區間之「總投入本金」為分母計算，屬保守口徑。")
 
-    bt_journal_list = cfg.get("investment_journal", [])
-    bt_j_tuple = tuple(tuple(sorted(item.items())) for item in bt_journal_list)
-    _, bt_journal_bars_all, _ = build_journal_portfolio_series(bt_j_tuple) if bt_j_tuple else (pd.DataFrame(), pd.DataFrame(), {})
+    def _build_sim_bars_df(res_bt_df, pool_key: str, buf_lbl: str, view_mode_str: str, bar_scope_str: str) -> pd.DataFrame:
+        raw_trades = res_bt_df.attrs.get("sim_trades", []) if res_bt_df is not None else []
+        if not raw_trades:
+            return pd.DataFrame()
+        tdf = pd.DataFrame(raw_trades)
+        sym_map = {"tw_1x": "0050", "tw_2x": "00685L", "us_1x": "00662", "us_2x": "00670L", "bond": buf_lbl}
+        tdf["股票代號"] = tdf["資產鍵"].map(lambda k: sym_map.get(k, k))
+        tdf = tdf[tdf["所屬池"] == pool_key].copy()
+        if bar_scope_str == "連動上方模式":
+            want_cat = "週轉換" if view_mode_str == "周_ETF轉換策略" else "月存股"
+            tdf = tdf[tdf["操作類型"] == want_cat].copy()
+        return tdf
 
     with t_tw:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖同步串聯「📓 個人投資日誌」買賣紀錄（往上買、往下賣，色階＝報酬率 %）")
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作** 之買進／賣出金額（往上買、往下賣｜色階＝該筆報酬率 %）")
         tw_c1, tw_c2, tw_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
         with tw_c1:
             tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         with tw_c2:
             tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
         with tw_c3:
-            tw_bar_scope = st.radio("日誌柱狀篩選：", ["全部帳戶總合", "僅台股池 (0050/正二)"], horizontal=True, key="tw_bar_scope")
+            tw_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="tw_bar_scope")
         tw_ev_df, tw_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if tw_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        if tw_bar_scope == "僅台股池 (0050/正二)" and not bt_journal_bars_all.empty:
-            tw_bars_in = bt_journal_bars_all[bt_journal_bars_all["股票代號"].isin(["0050", "006208", "00685L", "00631L"])].copy()
-            tw_bar_title = "買進／賣出金額柱狀圖（僅台股池 0050／正二｜往上買、往下賣｜色階＝報酬率 %）"
-        else:
-            tw_bars_in = bt_journal_bars_all
-            tw_bar_title = "買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"
+        tw_bars_in = _build_sim_bars_df(tw_ev_df, "tw", tw_buf_lbl, tw_view, tw_bar_scope)
+        tw_scope_lbl = tw_view if tw_bar_scope == "連動上方模式" else "週轉換＋月存股"
+        tw_bar_title = f"台股池模擬買賣金額柱狀圖（0050／00685L／{tw_buf_lbl}｜{tw_scope_lbl}｜往上買、往下賣｜色階＝報酬率 %）"
         show_chart(
             plot_signal_chart(
                 linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params,
@@ -5138,22 +5191,19 @@ elif nav_page == "📊 策略回測與圖表":
         )
 
     with t_us:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖同步串聯「📓 個人投資日誌」買賣紀錄（往上買、往下賣，色階＝報酬率 %）")
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作** 之買進／賣出金額（往上買、往下賣｜色階＝該筆報酬率 %）")
         us_c1, us_c2, us_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
         with us_c1:
             us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         with us_c2:
             us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
         with us_c3:
-            us_bar_scope = st.radio("日誌柱狀篩選：", ["全部帳戶總合", "僅美股池 (00662/正二/QQQ)"], horizontal=True, key="us_bar_scope")
+            us_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="us_bar_scope")
         us_ev_df, us_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if us_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        if us_bar_scope == "僅美股池 (00662/正二/QQQ)" and not bt_journal_bars_all.empty:
-            us_bars_in = bt_journal_bars_all[bt_journal_bars_all["股票代號"].isin(["00662", "00670L", "QQQ", "QLD"])].copy()
-            us_bar_title = "買進／賣出金額柱狀圖（僅美股池 00662／正二／QQQ｜往上買、往下賣｜色階＝報酬率 %）"
-        else:
-            us_bars_in = bt_journal_bars_all
-            us_bar_title = "買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"
+        us_bars_in = _build_sim_bars_df(us_ev_df, "us", us_buf_lbl, us_view, us_bar_scope)
+        us_scope_lbl = us_view if us_bar_scope == "連動上方模式" else "週轉換＋月存股"
+        us_bar_title = f"美股池模擬買賣金額柱狀圖（00662／00670L／{us_buf_lbl}｜{us_scope_lbl}｜往上買、往下賣｜色階＝報酬率 %）"
         show_chart(
             plot_signal_chart(
                 linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params,
