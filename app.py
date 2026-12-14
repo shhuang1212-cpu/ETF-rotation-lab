@@ -1728,16 +1728,21 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     history = []
     sim_trades = []
     cur_date = df.index[0]
+    cur_total_eq = float(total_init)
 
     def _record_leg(pool_tag, asset_k, side_zh, amt_twd, price_exec, op_cat, reason_zh, sell_roi=None):
         qty_sh = amt_twd / price_exec if price_exec > 0 else 0.0
+        eq_ref = cur_total_eq if cur_total_eq > 0 else max(amt_twd, 1.0)
+        pct_eq = (amt_twd / eq_ref) * 100.0
         if side_zh == "買":
             end_px = float(p_last[price_col_map[asset_k]])
             roi_val = ((end_px - price_exec) / price_exec * 100.0) if price_exec > 0 else 0.0
             signed_w = amt_twd / 1e4
+            signed_pct = pct_eq
         else:
             roi_val = float(sell_roi) if sell_roi is not None else 0.0
             signed_w = -(amt_twd / 1e4)
+            signed_pct = -pct_eq
         sim_trades.append({
             "日期": cur_date,
             "所屬池": pool_tag,
@@ -1747,6 +1752,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             "價格": round(float(price_exec), 2),
             "金額(萬)": round(amt_twd / 1e4, 2),
             "有號金額(萬)": round(signed_w, 2),
+            "佔總資產(%)": round(pct_eq, 2),
+            "有號佔比(%)": round(signed_pct, 2),
             "報酬率(%)": round(roi_val, 2),
             "操作類型": op_cat,
             "動作說明": reason_zh,
@@ -1787,6 +1794,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
 
     for i, (date, row) in enumerate(df.iterrows()):
         cur_date = date
+        cur_total_eq = float(sum(shares[k] * row[price_col_map[k]] for k in shares))
         ev = {
             "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
             "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
@@ -1926,7 +1934,8 @@ def calc_metrics(res_df, trade_count, name):
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
                       view_mode="周_ETF轉換策略", dca_wan=2.0, buffer_label="00865B",
                       journal_bars_df=None,
-                      journal_bar_title="買進／賣出金額柱狀圖（全部帳戶總合｜往上買、往下賣｜色階＝報酬率 %）"):
+                      journal_bar_title="買進／賣出柱狀圖（往上買、往下賣｜色階＝報酬率 %）",
+                      bar_unit_mode="pct"):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
     top_title = f"{title_symbol} — Weekly Price & {view_mode}"
@@ -1999,10 +2008,13 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         if not tb.empty:
             tb["日期"] = pd.to_datetime(tb["日期"])
             merged_rows = []
+            has_pct_cols = ("佔總資產(%)" in tb.columns) and ("有號佔比(%)" in tb.columns)
             for (g_dt, g_sym, g_side), grp in tb.groupby(["日期", "股票代號", "買/賣"], sort=True):
                 tot_lots = float(grp["張數"].sum())
                 tot_amt_wan = float(grp["金額(萬)"].sum())
                 tot_signed_wan = float(grp["有號金額(萬)"].sum())
+                tot_pct = float(grp["佔總資產(%)"].sum()) if has_pct_cols else tot_amt_wan
+                tot_signed_pct = float(grp["有號佔比(%)"].sum()) if has_pct_cols else tot_signed_wan
                 avg_px = float((grp["張數"] * grp["價格"]).sum() / tot_lots) if tot_lots > 0 else float(grp["價格"].mean())
                 avg_roi = float((grp["金額(萬)"] * grp["報酬率(%)"]).sum() / tot_amt_wan) if tot_amt_wan > 0 else float(grp["報酬率(%)"].mean())
                 note_col = "動作說明" if "動作說明" in grp.columns else ("心情指數" if "心情指數" in grp.columns else None)
@@ -2017,12 +2029,14 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                     "日期": g_dt, "股票代號": g_sym, "買/賣": g_side,
                     "張數": round(tot_lots, 3), "價格": round(avg_px, 2),
                     "金額(萬)": round(tot_amt_wan, 2), "有號金額(萬)": round(tot_signed_wan, 2),
+                    "佔總資產(%)": round(tot_pct, 2), "有號佔比(%)": round(tot_signed_pct, 2),
                     "報酬率(%)": round(avg_roi, 2), "備註標籤": note_lbl, "備註": note_txt,
                 })
             m_df = pd.DataFrame(merged_rows)
             max_abs_roi = max(15.0, min(150.0, float(m_df["報酬率(%)"].abs().max())))
             span_days = max(7, int((dates.max() - dates.min()).days))
-            bar_width_ms = int(min(10.0, max(2.0, span_days * 0.010)) * 24 * 3600 * 1000)
+            bar_width_ms = int(min(10.0, max(2.2, span_days * 0.011)) * 24 * 3600 * 1000)
+            use_pct_y = (bar_unit_mode == "pct") and has_pct_cols
 
             custom_colorscale = [
                 [0.0, "#059669"],
@@ -2033,16 +2047,18 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             ]
             for idx_b, (_, b_row) in enumerate(m_df.iterrows()):
                 show_cb = (idx_b == 0)
+                y_plot_val = b_row["有號佔比(%)"] if use_pct_y else b_row["有號金額(萬)"]
+                pct_line = f"佔總資產：{b_row['佔總資產(%)']:.2f}%｜" if has_pct_cols else ""
                 hover_txt = (
                     f"<b>{b_row['日期'].strftime('%Y-%m-%d')}｜{b_row['股票代號']} ({b_row['買/賣']})</b><br>"
-                    f"金額：{b_row['金額(萬)']:,.2f} 萬｜價格：{b_row['價格']:g}<br>"
+                    f"{pct_line}金額：{b_row['金額(萬)']:,.2f} 萬｜價格：{b_row['價格']:g}<br>"
                     f"報酬率：{b_row['報酬率(%)']:+.2f}%<br>"
                     f"{b_row['備註標籤']}：{b_row['備註']}"
                 )
                 fig.add_trace(
                     go.Bar(
                         x=[b_row["日期"]],
-                        y=[b_row["有號金額(萬)"]],
+                        y=[y_plot_val],
                         width=bar_width_ms,
                         name=f"{b_row['股票代號']} ({b_row['買/賣']})",
                         showlegend=False,
@@ -2051,7 +2067,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                             colorscale=custom_colorscale,
                             cmin=-max_abs_roi,
                             cmax=max_abs_roi,
-                            line=dict(color="#0f172a", width=1.0),
+                            line=dict(color="#0f172a", width=0.4),
                             showscale=show_cb,
                             colorbar=dict(
                                 title="報酬率(%)",
@@ -2077,7 +2093,8 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                 row=3, col=1
             )
         fig.add_hline(y=0, line_color="#e2e8f0", line_width=1.2, row=3, col=1)
-        fig.update_yaxes(title_text="買(+)/賣(-) 萬", gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
+        y3_title = "買(+)/賣(-) 佔總資產 %" if bar_unit_mode == "pct" else "買(+)/賣(-) 萬"
+        fig.update_yaxes(title_text=y3_title, gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
 
     fig.update_layout(
         height=840 if show_bar_row else 620,
@@ -5168,47 +5185,73 @@ elif nav_page == "📊 策略回測與圖表":
         return tdf
 
     with t_tw:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作** 之買進／賣出金額（往上買、往下賣｜色階＝該筆報酬率 %）")
-        tw_c1, tw_c2, tw_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
-        with tw_c1:
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作**（預設以 **佔總資產 %** 繪製，消除複利規模差距；游標同時顯示實際萬元）")
+        if is_mobile:
             tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
-        with tw_c2:
             tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
-        with tw_c3:
             tw_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="tw_bar_scope")
+            tw_bar_unit = st.radio("柱狀單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="tw_bar_unit")
+        else:
+            tw_r1c1, tw_r1c2 = st.columns([1.2, 1.2])
+            with tw_r1c1:
+                tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
+            with tw_r1c2:
+                tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
+            tw_r2c1, tw_r2c2 = st.columns([1.2, 1.2])
+            with tw_r2c1:
+                tw_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="tw_bar_scope")
+            with tw_r2c2:
+                tw_bar_unit = st.radio("柱狀 Y 軸單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="tw_bar_unit")
+
         tw_ev_df, tw_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if tw_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
         tw_bars_in = _build_sim_bars_df(tw_ev_df, "tw", tw_buf_lbl, tw_view, tw_bar_scope)
         tw_scope_lbl = tw_view if tw_bar_scope == "連動上方模式" else "週轉換＋月存股"
-        tw_bar_title = f"台股池模擬買賣金額柱狀圖（0050／00685L／{tw_buf_lbl}｜{tw_scope_lbl}｜往上買、往下賣｜色階＝報酬率 %）"
+        tw_unit_mode = "pct" if tw_bar_unit == "佔總資產 (%)" else "wan"
+        tw_unit_lbl = "佔總資產 %" if tw_unit_mode == "pct" else "金額 (萬)"
+        tw_bar_title = f"台股池模擬買賣柱狀圖（0050／00685L／{tw_buf_lbl}｜{tw_scope_lbl}｜{tw_unit_lbl}｜色階＝報酬率 %）"
         show_chart(
             plot_signal_chart(
                 linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params,
                 view_mode=tw_view, dca_wan=tw_dca_disp, buffer_label=tw_buf_lbl,
-                journal_bars_df=tw_bars_in, journal_bar_title=tw_bar_title
+                journal_bars_df=tw_bars_in, journal_bar_title=tw_bar_title,
+                bar_unit_mode=tw_unit_mode
             ),
             mobile_height=680
         )
 
     with t_us:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作** 之買進／賣出金額（往上買、往下賣｜色階＝該筆報酬率 %）")
-        us_c1, us_c2, us_c3 = st.columns([1.05, 1.15, 1.25]) if not is_mobile else (st.container(), st.container(), st.container())
-        with us_c1:
+        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作**（預設以 **佔總資產 %** 繪製，消除複利規模差距；游標同時顯示實際萬元）")
+        if is_mobile:
             us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
-        with us_c2:
             us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
-        with us_c3:
             us_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="us_bar_scope")
+            us_bar_unit = st.radio("柱狀單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="us_bar_unit")
+        else:
+            us_r1c1, us_r1c2 = st.columns([1.2, 1.2])
+            with us_r1c1:
+                us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
+            with us_r1c2:
+                us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
+            us_r2c1, us_r2c2 = st.columns([1.2, 1.2])
+            with us_r2c1:
+                us_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="us_bar_scope")
+            with us_r2c2:
+                us_bar_unit = st.radio("柱狀 Y 軸單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="us_bar_unit")
+
         us_ev_df, us_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if us_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
         us_bars_in = _build_sim_bars_df(us_ev_df, "us", us_buf_lbl, us_view, us_bar_scope)
         us_scope_lbl = us_view if us_bar_scope == "連動上方模式" else "週轉換＋月存股"
-        us_bar_title = f"美股池模擬買賣金額柱狀圖（00662／00670L／{us_buf_lbl}｜{us_scope_lbl}｜往上買、往下賣｜色階＝報酬率 %）"
+        us_unit_mode = "pct" if us_bar_unit == "佔總資產 (%)" else "wan"
+        us_unit_lbl = "佔總資產 %" if us_unit_mode == "pct" else "金額 (萬)"
+        us_bar_title = f"美股池模擬買賣柱狀圖（00662／00670L／{us_buf_lbl}｜{us_scope_lbl}｜{us_unit_lbl}｜色階＝報酬率 %）"
         show_chart(
             plot_signal_chart(
                 linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params,
                 view_mode=us_view, dca_wan=us_dca_disp, buffer_label=us_buf_lbl,
-                journal_bars_df=us_bars_in, journal_bar_title=us_bar_title
+                journal_bars_df=us_bars_in, journal_bar_title=us_bar_title,
+                bar_unit_mode=us_unit_mode
             ),
             mobile_height=680
         )
