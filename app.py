@@ -495,6 +495,40 @@ def fetch_nrs_target_price_series(ticker_sym: str, start_str: str, end_str: str)
         return pd.Series(dtype=float)
 
 
+@st.cache_data(ttl=1800)
+def fetch_nrs_target_ohlc(ticker_sym: str, start_str: str, end_str: str) -> pd.DataFrame:
+    """抓取 NRS 追蹤標的每日 OHLC（含分割異常同步修復），供 K 線圖與位階濾網使用"""
+    try:
+        dl_end = (pd.to_datetime(end_str) + pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+        df_p = yf.download(ticker_sym, start=start_str, end=dl_end, auto_adjust=True, progress=False)
+        if df_p.empty:
+            return pd.DataFrame(columns=["Open", "High", "Low", "Close"])
+        if isinstance(df_p.columns, pd.MultiIndex):
+            df_p = df_p.droplevel(1, axis=1)
+        need_cols = ["Open", "High", "Low", "Close"]
+        if not all(c in df_p.columns for c in need_cols):
+            return pd.DataFrame(columns=need_cols)
+        ohlc = df_p[need_cols].dropna().copy()
+        if ohlc.empty:
+            return ohlc
+        if ohlc.index.tz is not None:
+            ohlc.index = ohlc.index.tz_localize(None)
+        ohlc.index = pd.to_datetime(ohlc.index).normalize()
+        ohlc = ohlc[~ohlc.index.duplicated(keep="last")].sort_index()
+        # 同步修復四價分割異常（避免除權/分割造成巨幅假長黑 K）
+        if len(ohlc) >= 2:
+            rets = ohlc["Close"].pct_change()
+            for dt in rets[rets < -0.45].index:
+                loc = ohlc.index.get_loc(dt)
+                if loc > 0 and ohlc["Close"].iloc[loc] > 0:
+                    ratio = round(ohlc["Close"].iloc[loc - 1] / ohlc["Close"].iloc[loc])
+                    if ratio >= 2:
+                        ohlc.iloc[:loc] = ohlc.iloc[:loc] / ratio
+        return ohlc
+    except Exception:
+        return pd.DataFrame(columns=["Open", "High", "Low", "Close"])
+
+
 def trigger_github_nrs_workflow(gh_token: str, ref: str = "main", run_mode: str = "daily"):
     """透過 GitHub REST API 觸發 NRS Daily AI Agent Pipeline (workflow_dispatch)"""
     token = (gh_token or "").strip()
@@ -2820,10 +2854,20 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                 nrs_pos_w = pd.Series(np.nan, index=sub_px_w.index)
                 nrs_neg_w = pd.Series(np.nan, index=sub_px_w.index)
 
-            # 2) 計算價格位階濾網（以完整日線 20D 均線與報酬對齊至每週四）
+            # 2) 抓取日線 OHLC（供週 K 線圖與完整 20D 價格位階濾網共用）
             dl_start_av = (sub_px_w.index.min() - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
             dl_end_av = sub_px_w.index.max().strftime("%Y-%m-%d")
-            px_daily_av = fetch_nrs_target_price_series(av_tk, dl_start_av, dl_end_av)
+            ohlc_daily_av = fetch_nrs_target_ohlc(av_tk, dl_start_av, dl_end_av)
+            px_daily_av = ohlc_daily_av["Close"] if not ohlc_daily_av.empty else fetch_nrs_target_price_series(av_tk, dl_start_av, dl_end_av)
+            if not ohlc_daily_av.empty:
+                ohlc_w_av = (
+                    ohlc_daily_av.resample("W-THU")
+                    .agg({"Open": "first", "High": "max", "Low": "min", "Close": "last"})
+                    .dropna()
+                    .reindex(sub_px_w.index)
+                )
+            else:
+                ohlc_w_av = pd.DataFrame(index=sub_px_w.index, columns=["Open", "High", "Low", "Close"])
             if not px_daily_av.empty:
                 ma20_d = px_daily_av.rolling(20, min_periods=10).mean()
                 ret20_d = px_daily_av.pct_change(20)
@@ -2934,15 +2978,43 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                 for i in range(n_pts)
             ]
 
-            fig_av.add_trace(
-                go.Scatter(
-                    x=dates_av, y=sub_px_w[price_col_av],
-                    name="週四收盤", line=dict(color="#f8fafc", width=2.0),
-                    customdata=av_custom,
-                    hovertemplate="週四收盤: %{y:.2f}<br>市場氛圍: %{customdata}<extra></extra>",
-                ),
-                row=1, col=1
-            )
+            ohlc_valid = ohlc_w_av.dropna(subset=["Open", "High", "Low", "Close"])
+            if not ohlc_valid.empty:
+                fig_av.add_trace(
+                    go.Candlestick(
+                        x=ohlc_valid.index,
+                        open=ohlc_valid["Open"],
+                        high=ohlc_valid["High"],
+                        low=ohlc_valid["Low"],
+                        close=ohlc_valid["Close"],
+                        name="週 K 線（紅漲綠跌）",
+                        increasing=dict(line=dict(color="#ef4444", width=1.1), fillcolor="#ef4444"),
+                        decreasing=dict(line=dict(color="#10b981", width=1.1), fillcolor="#10b981"),
+                    ),
+                    row=1, col=1
+                )
+                # 透明輔助線：讓統一游標 (x unified) 同步顯示當週 NRS 市場氛圍
+                fig_av.add_trace(
+                    go.Scatter(
+                        x=dates_av, y=sub_px_w[price_col_av],
+                        name="市場氛圍", mode="lines",
+                        line=dict(color="rgba(0,0,0,0)", width=0),
+                        showlegend=False,
+                        customdata=av_custom,
+                        hovertemplate="市場氛圍: %{customdata}<extra></extra>",
+                    ),
+                    row=1, col=1
+                )
+            else:
+                fig_av.add_trace(
+                    go.Scatter(
+                        x=dates_av, y=sub_px_w[price_col_av],
+                        name="週四收盤", line=dict(color="#f8fafc", width=2.0),
+                        customdata=av_custom,
+                        hovertemplate="週四收盤: %{y:.2f}<br>市場氛圍: %{customdata}<extra></extra>",
+                    ),
+                    row=1, col=1
+                )
             fig_av.add_trace(
                 go.Scatter(
                     x=dates_av, y=sub_px_w[ma_col_av],
@@ -3014,9 +3086,11 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                 height=640, template="plotly_dark",
                 paper_bgcolor="#0f172a", plot_bgcolor="#111827",
                 hovermode="x unified",
+                xaxis_rangeslider_visible=False,
                 legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)),
                 margin=dict(l=55, r=25, t=95, b=35),
             )
+            fig_av.update_xaxes(rangeslider_visible=False, row=1, col=1)
             fig_av.update_yaxes(title_text=y_title_av, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
             fig_av.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
             show_chart(fig_av, mobile_height=520)
