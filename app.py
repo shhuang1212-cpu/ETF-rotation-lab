@@ -1727,6 +1727,10 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     bond_sh_us = 0.5 * shares["bond"]
     inv_tw = float(init_dollars["tw_1x"] + init_dollars["tw_2x"] + 0.5 * init_dollars["bond"])
     inv_us = float(init_dollars["us_1x"] + init_dollars["us_2x"] + 0.5 * init_dollars["bond"])
+    prev_eq_tw = inv_tw
+    prev_eq_us = inv_us
+    twr_tw = 1.0
+    twr_us = 1.0
     total_invested = total_init
     trade_count = 0
     history = []
@@ -1806,9 +1810,11 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     shortfall = sold_sh - bond_sh_tw
                     bond_sh_tw = 0.0
                     from_us = min(shortfall, bond_sh_us)
+                    eq_us_before = shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * p_src
                     bond_sh_us -= from_us
                     xfer_v = from_us * p_src
-                    inv_us = max(0.0, inv_us - xfer_v)
+                    cost_xfer = inv_us * min(1.0, xfer_v / eq_us_before) if eq_us_before > 0 else 0.0
+                    inv_us = max(0.0, inv_us - cost_xfer)
                     inv_tw += xfer_v
             else:
                 if bond_sh_us >= sold_sh:
@@ -1817,9 +1823,11 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     shortfall = sold_sh - bond_sh_us
                     bond_sh_us = 0.0
                     from_tw = min(shortfall, bond_sh_tw)
+                    eq_tw_before = shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * p_src
                     bond_sh_tw -= from_tw
                     xfer_v = from_tw * p_src
-                    inv_tw = max(0.0, inv_tw - xfer_v)
+                    cost_xfer = inv_tw * min(1.0, xfer_v / eq_tw_before) if eq_tw_before > 0 else 0.0
+                    inv_tw = max(0.0, inv_tw - cost_xfer)
                     inv_us += xfer_v
         if dst == "bond":
             if pool_tag == "tw":
@@ -1827,10 +1835,14 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             else:
                 bond_sh_us += added_dst
         if src.startswith("tw_") and dst.startswith("us_"):
-            inv_tw = max(0.0, inv_tw - actual_sell)
+            eq_tw_before = (shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * row[buf_price_col]) + actual_sell
+            cost_xfer = inv_tw * min(1.0, actual_sell / eq_tw_before) if eq_tw_before > 0 else 0.0
+            inv_tw = max(0.0, inv_tw - cost_xfer)
             inv_us += proceeds
         elif src.startswith("us_") and dst.startswith("tw_"):
-            inv_us = max(0.0, inv_us - actual_sell)
+            eq_us_before = (shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * row[buf_price_col]) + actual_sell
+            cost_xfer = inv_us * min(1.0, actual_sell / eq_us_before) if eq_us_before > 0 else 0.0
+            inv_us = max(0.0, inv_us - cost_xfer)
             inv_tw += proceeds
 
         trade_count += 2
@@ -1841,6 +1853,12 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     for i, (date, row) in enumerate(df.iterrows()):
         cur_date = date
         cur_total_eq = float(sum(shares[k] * row[price_col_map[k]] for k in shares))
+        pre_eq_tw = float(shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * row[buf_price_col])
+        pre_eq_us = float(shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * row[buf_price_col])
+        if prev_eq_tw > 0:
+            twr_tw *= max(0.01, pre_eq_tw / prev_eq_tw)
+        if prev_eq_us > 0:
+            twr_us *= max(0.01, pre_eq_us / prev_eq_us)
         ev = {
             "tw_up": False, "tw_down": False, "tw_harvest": False, "tw_rescue": False,
             "us_up": False, "us_down": False, "us_harvest": False, "us_rescue": False,
@@ -1948,10 +1966,12 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
         final_eq = sum(final_val.values())
         eq_tw_now = final_val["tw_1x"] + final_val["tw_2x"] + bond_sh_tw * row[buf_price_col]
         eq_us_now = final_val["us_1x"] + final_val["us_2x"] + bond_sh_us * row[buf_price_col]
+        prev_eq_tw = eq_tw_now
+        prev_eq_us = eq_us_now
         rec = {
             "Date": date, "Equity": final_eq, "Invested": total_invested,
-            "Equity_tw": eq_tw_now, "Invested_tw": inv_tw,
-            "Equity_us": eq_us_now, "Invested_us": inv_us,
+            "Equity_tw": eq_tw_now, "Invested_tw": inv_tw, "TWR_tw": twr_tw,
+            "Equity_us": eq_us_now, "Invested_us": inv_us, "TWR_us": twr_us,
             "w_tw_1x": final_val["tw_1x"] / final_eq if final_eq > 0 else 0.0,
             "w_tw_2x": final_val["tw_2x"] / final_eq if final_eq > 0 else 0.0,
             "w_us_1x": final_val["us_1x"] / final_eq if final_eq > 0 else 0.0,
@@ -2163,20 +2183,30 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         fig.update_yaxes(title_text=y3_title, gridcolor="rgba(148, 163, 184, 0.12)", row=3, col=1)
 
     if show_ret_rows:
+        twr_col = f"TWR_{prefix}"
         eq_col = f"Equity_{prefix}"
         inv_col = f"Invested_{prefix}"
         start_ts_p = dates[0]
         for s_lbl, s_df, col_hex, dash_t, is_primary in pool_return_series:
-            if s_df is None or s_df.empty or eq_col not in s_df.columns or inv_col not in s_df.columns:
+            if s_df is None or s_df.empty:
                 continue
-            sub_s = s_df.reindex(dates).ffill().dropna(subset=[eq_col, inv_col])
-            if sub_s.empty:
+            if twr_col in s_df.columns:
+                sub_s = s_df.reindex(dates).ffill().dropna(subset=[twr_col])
+                if sub_s.empty:
+                    continue
+                base_twr = float(sub_s[twr_col].iloc[0])
+                ratio = sub_s[twr_col].to_numpy() / base_twr if base_twr > 0 else np.ones(len(sub_s))
+            elif eq_col in s_df.columns and inv_col in s_df.columns:
+                sub_s = s_df.reindex(dates).ffill().dropna(subset=[eq_col, inv_col])
+                if sub_s.empty:
+                    continue
+                ratio = np.where(sub_s[inv_col] > 0, sub_s[eq_col] / sub_s[inv_col], 1.0)
+            else:
                 continue
-            ratio = np.where(sub_s[inv_col] > 0, sub_s[eq_col] / sub_s[inv_col], 1.0)
             cum_roi = (ratio - 1.0) * 100.0
             yrs = (sub_s.index - start_ts_p).days / 365.25
             safe_yrs = np.where(yrs >= 1.0, yrs, 1.0)
-            ann_roi = np.where((yrs >= 1.0) & (sub_s[inv_col] > 0), (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_yrs) - 1.0) * 100.0, np.nan)
+            ann_roi = np.where(yrs >= 1.0, (np.power(np.maximum(ratio, 1e-6), 1.0 / safe_yrs) - 1.0) * 100.0, np.nan)
             w_ln = 2.3 if is_primary else 1.5
             fig.add_trace(
                 go.Scatter(
