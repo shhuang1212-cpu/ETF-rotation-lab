@@ -1493,6 +1493,8 @@ def fetch_and_prepare_data(start_str, end_str):
             raw["vt"] = (vt_usd * 31.0).dropna()
 
     core_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "vt", "qqq"]
+    if "usdt" in raw and not raw["usdt"].empty:
+        core_keys.append("usdt")
     daily_df = pd.DataFrame({k: raw[k] for k in core_keys if k in raw}).ffill().dropna()
 
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
@@ -1559,6 +1561,140 @@ def fetch_and_prepare_data(start_str, end_str):
     weekly["is_month_end"] = (weekly.index + pd.Timedelta(days=7)).month != weekly.index.month
 
     return weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
+
+@st.cache_data(ttl=1800)
+def fetch_custom_buffer_weekly(symbol_raw: str, start_str: str, end_str: str):
+    """
+    動態抓取使用者自訂緩衝標的（支援台股如 00878/0056/00713 與美股如 VT/VOO/TLT），
+    統一換算為台幣含息還原週線價格 (W-THU)，並回傳 (weekly_series, meta_dict)。
+    """
+    sym = str(symbol_raw or "").strip().upper()
+    if not sym:
+        return pd.Series(dtype=float), {"error": "未輸入代號"}
+
+    # 判斷是否為台股純數字/ETF代號（例如 00878、0056、00679B、2330）
+    is_tw_code = ("." not in sym) and sym[0].isdigit()
+    if is_tw_code:
+        candidates = [f"{sym}.TW", f"{sym}.TWO"]
+        is_us = False
+    else:
+        candidates = [sym]
+        is_us = not (sym.endswith(".TW") or sym.endswith(".TWO"))
+
+    fetch_start = (pd.to_datetime(start_str) - pd.DateOffset(years=1)).strftime("%Y-%m-%d")
+    daily_s = pd.Series(dtype=float)
+    used_ticker = None
+
+    for tk in candidates:
+        try:
+            df_d = yf.download(tk, start=fetch_start, end=end_str, auto_adjust=True, progress=False)
+            if df_d.empty:
+                continue
+            if isinstance(df_d.columns, pd.MultiIndex):
+                df_d = df_d.droplevel(1, axis=1)
+            c_s = fix_split_anomaly(df_d["Close"].dropna())
+            if c_s.empty:
+                continue
+            if c_s.index.tz is not None:
+                c_s.index = c_s.index.tz_localize(None)
+            c_s.index = pd.to_datetime(c_s.index).normalize()
+            daily_s = c_s[~c_s.index.duplicated(keep="last")].sort_index()
+            used_ticker = tk
+            break
+        except Exception:
+            continue
+
+    if daily_s.empty:
+        return pd.Series(dtype=float), {"error": f"查無「{sym}」歷史報價，請確認代號是否正確（台股如 00878、美股如 VT）。"}
+
+    # 美股自動乘上美元兌台幣匯率，維持台幣總報酬口徑
+    if is_us:
+        try:
+            fx_df = yf.download("USDTWD=X", start=fetch_start, end=end_str, auto_adjust=True, progress=False)
+            if not fx_df.empty:
+                if isinstance(fx_df.columns, pd.MultiIndex):
+                    fx_df = fx_df.droplevel(1, axis=1)
+                fx_s = fx_df["Close"].dropna()
+                if fx_s.index.tz is not None:
+                    fx_s.index = fx_s.index.tz_localize(None)
+                fx_s.index = pd.to_datetime(fx_s.index).normalize()
+                fx_s = fx_s[~fx_s.index.duplicated(keep="last")].sort_index()
+                fx_aligned = fx_s.reindex(daily_s.index).ffill().bfill()
+                daily_s = (daily_s * fx_aligned).dropna()
+            else:
+                daily_s = (daily_s * 31.0).dropna()
+        except Exception:
+            daily_s = (daily_s * 31.0).dropna()
+
+    first_real_dt = daily_s.index[0]
+    weekly_s = daily_s.resample("W-THU").last().dropna()
+    return weekly_s, {
+        "symbol": sym.replace(".TW", "").replace(".TWO", ""),
+        "ticker": used_ticker,
+        "is_us": is_us,
+        "first_real_date": first_real_dt.strftime("%Y-%m-%d"),
+        "error": None,
+    }
+
+
+def prepare_custom_buffer_column(base_df: pd.DataFrame, symbol_raw: str, start_str: str, end_str: str):
+    """
+    將自訂緩衝標的對齊至 base_df.index（若上市日晚於回測起點，自動以對應代理標的無縫回補），
+    回傳 (df_with_custom_buf, display_sym, notice_text, err_text)。
+    """
+    sym_clean = str(symbol_raw or "").strip().upper().replace(".TW", "").replace(".TWO", "")
+    out_df = base_df.copy()
+
+    # 快捷路徑：若選的是 00865B 或 VT 且已在 data 中，直接復用免重複下載
+    if sym_clean == "00865B" and "bond" in out_df.columns:
+        out_df["custom_buf"] = out_df["bond"]
+        return out_df, "00865B", None, None
+    if sym_clean == "VT" and "vt" in out_df.columns:
+        out_df["custom_buf"] = out_df["vt"]
+        return out_df, "VT", "（美股 VT 已自動依美元匯率換算台幣含息報酬）", None
+
+    w_s, meta = fetch_custom_buffer_weekly(symbol_raw, start_str, end_str)
+    if meta.get("error") or w_s.empty:
+        out_df["custom_buf"] = out_df["bond"]
+        return out_df, sym_clean or "00865B", None, meta.get("error") or "資料讀取失敗"
+
+    first_real_ts = pd.to_datetime(meta["first_real_date"])
+    need_backfill = first_real_ts > (out_df.index[0] + pd.Timedelta(days=10))
+
+    notice_parts = []
+    if meta.get("is_us"):
+        notice_parts.append(f"美股 {meta['symbol']} 已依美元匯率換算台幣含息報酬")
+
+    if need_backfill:
+        # 依標的屬性選擇最貼近的代理報酬率回補上市前區間
+        if sym_clean.endswith("B") or sym_clean in ("TLT", "IEF", "SHY", "SGOV", "BND", "AGG"):
+            proxy_s = out_df["bond"]
+            proxy_lbl = "00865B 短債"
+        elif meta.get("is_us"):
+            proxy_s = out_df["vt"] if "vt" in out_df.columns else out_df["us_1x"]
+            proxy_lbl = "VT" if "vt" in out_df.columns else "00662"
+        else:
+            # 台股高股息或原型 ETF 優先以 0056.TW 回補，失敗再退回 0050
+            p0056_s, p0056_m = fetch_custom_buffer_weekly("0056", start_str, end_str)
+            if not p0056_s.empty and not p0056_m.get("error"):
+                proxy_s = p0056_s.reindex(out_df.index).ffill().bfill()
+                proxy_lbl = "0056"
+            else:
+                proxy_s = out_df["tw_1x"]
+                proxy_lbl = "0050"
+
+        merged_s = backfill_series(w_s, proxy_s)
+        aligned_s = merged_s.reindex(out_df.index).ffill().bfill()
+        notice_parts.append(
+            f"{meta['symbol']} 上市日為 {meta['first_real_date']}，上市前區間已以 {proxy_lbl} 報酬率無縫回補（若要看純真實歷史，可將時間區間切至上市日後）"
+        )
+    else:
+        aligned_s = w_s.reindex(out_df.index).ffill().bfill()
+
+    out_df["custom_buf"] = aligned_s
+    notice_txt = "；".join(notice_parts) if notice_parts else None
+    return out_df, meta["symbol"], notice_txt, None
+
 
 def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0, buffer_col="bond"):
     p0 = df.iloc[0]
@@ -4637,15 +4773,33 @@ elif nav_page == "📊 策略回測與圖表":
 
     linked_data = data
     linked_res_opt = res_opt
-    linked_res_opt_vt, _ = run_backtest(data, "optimized", opt_params, buffer_col="vt")
+    linked_res_opt_custom = res_opt
+    linked_custom_sym = "00878"
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
+
+    CUSTOM_BUF_PRESETS = {
+        "00878（國泰永續高股息）": "00878",
+        "0056（元大高股息）": "0056",
+        "VT（全球股市 ETF）": "VT",
+        "00713（元大高息低波）": "00713",
+        "00919（群益台灣精選高息）": "00919",
+        "006208（富邦台50）": "006208",
+        "TLT（美國20年公債）": "TLT",
+        "✏️ 自行輸入代號...": "__CUSTOM__",
+    }
+    CUSTOM_STRAT_KEY = "優化策略 (自訂緩衝池)"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", "優化策略 (VT版)"]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", CUSTOM_STRAT_KEY]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
+                buf_preset_lbl = st.selectbox("🎯 自訂緩衝池標的（取代原 00865B）", list(CUSTOM_BUF_PRESETS.keys()), index=0, key="perf_custom_buf_preset")
+                if CUSTOM_BUF_PRESETS[buf_preset_lbl] == "__CUSTOM__":
+                    custom_buf_input = st.text_input("輸入台／美股代號（如 00929、00830、VOO、SCHD）", value="00878", key="perf_custom_buf_text")
+                else:
+                    custom_buf_input = CUSTOM_BUF_PRESETS[buf_preset_lbl]
                 mc1, mc2 = st.columns(2)
                 with mc1:
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
@@ -4656,12 +4810,12 @@ elif nav_page == "📊 策略回測與圖表":
                     with ic1:
                         init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
                         init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00685L")
-                        init_00865B = st.number_input("00865B / VT (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (VT版)」配置為美股 VT（以美元匯率換算台幣計價）。")
+                        init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (自訂緩衝池)」配置為你選擇的緩衝標的。")
                     with ic2:
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
             else:
-                fc1, fc2, fc3, fc4 = st.columns([1.05, 1.45, 0.75, 0.75])
+                fc1, fc2, fc3, fc4 = st.columns([1.00, 1.55, 0.72, 0.72])
                 with fc1:
                     time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 with fc2:
@@ -4670,6 +4824,22 @@ elif nav_page == "📊 策略回測與圖表":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan", help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。")
                 with fc4:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
+
+                bc1, bc2 = st.columns([1.35, 1.65])
+                with bc1:
+                    buf_preset_lbl = st.selectbox(
+                        "🎯 自訂緩衝池標的（以優化策略為基底，取代原本 00865B 短債部位與條件）",
+                        list(CUSTOM_BUF_PRESETS.keys()),
+                        index=0,
+                        key="perf_custom_buf_preset",
+                    )
+                with bc2:
+                    if CUSTOM_BUF_PRESETS[buf_preset_lbl] == "__CUSTOM__":
+                        custom_buf_input = st.text_input("✏️ 請輸入任意台股／美股代號（如 00929、00830、VOO、SCHD）", value="00878", key="perf_custom_buf_text")
+                    else:
+                        custom_buf_input = CUSTOM_BUF_PRESETS[buf_preset_lbl]
+                        st.markdown("<div style='height: 30px;'></div>", unsafe_allow_html=True)
+                        st.caption(f"目前自訂緩衝池：**{custom_buf_input}**（保留原 00865B「優化策略」，同步對照）")
 
                 st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.8 定案版）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
@@ -4682,11 +4852,11 @@ elif nav_page == "📊 策略回測與圖表":
                 with ic4:
                     init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
                 with ic5:
-                    init_00865B = st.number_input("00865B / VT (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (VT版)」配置為美股 VT（以美元匯率換算台幣計價）。")
+                    init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (自訂緩衝池)」配置為你選擇的緩衝標的。")
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜「優化策略 (VT版)」將原本 00865B 部位與所有收割／抄底／月存切換條件完整替換為 **美股 VT（台幣計價）**")
+            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜原版 **「優化策略 (00865B)」** 完整保留，並新增 **「優化策略 ({custom_buf_input or '自訂'}版)」** 同步比較")
 
             min_dt, max_dt = data.index[0].date(), data.index[-1].date()
             if time_preset == "全部 (十年)":
@@ -4717,41 +4887,51 @@ elif nav_page == "📊 策略回測與圖表":
                 st.warning("所選區間資料筆數不足，請拉長日期範圍。")
                 st.stop()
 
-            p_res_1x,     p_tc_1x     = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_2x,     p_tc_2x     = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_opt,    p_tc_opt    = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond")
-            p_res_opt_vt, p_tc_opt_vt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="vt")
+            sub_data_custom, custom_sym_disp, custom_buf_notice, custom_buf_err = prepare_custom_buffer_column(
+                sub_data, custom_buf_input, sel_start.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d")
+            )
+            if custom_buf_err:
+                st.warning(f"⚠️ 自訂緩衝標的讀取失敗：{custom_buf_err}（暫時以 00865B 代替）")
+            elif custom_buf_notice:
+                st.info(f"ℹ️ {custom_buf_notice}")
 
-            linked_data, linked_res_opt, linked_res_opt_vt = sub_data, p_res_opt, p_res_opt_vt
+            custom_strat_display = f"優化策略 ({custom_sym_disp}版)"
+
+            p_res_1x,         p_tc_1x         = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_2x,         p_tc_2x         = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_opt,        p_tc_opt        = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond")
+            p_res_opt_custom, p_tc_opt_custom = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf")
+
+            linked_data, linked_res_opt, linked_res_opt_custom, linked_custom_sym = sub_data, p_res_opt, p_res_opt_custom, custom_sym_disp
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":       (p_res_1x,     p_tc_1x,     "#94a3b8", "dash"),
-                    "00685L + 00670L":  (p_res_2x,     p_tc_2x,     "#f59e0b", "solid"),
-                    "優化策略":           (p_res_opt,    p_tc_opt,    "#10b981", "solid"),
-                    "優化策略 (VT版)":    (p_res_opt_vt, p_tc_opt_vt, "#ec4899", "solid"),
+                    "0050+00662":       (p_res_1x,         p_tc_1x,         "#94a3b8", "dash",  "0050+00662"),
+                    "00685L + 00670L":  (p_res_2x,         p_tc_2x,         "#f59e0b", "solid", "00685L + 00670L"),
+                    "優化策略":           (p_res_opt,        p_tc_opt,        "#10b981", "solid", "優化策略 (00865B)"),
+                    CUSTOM_STRAT_KEY:   (p_res_opt_custom, p_tc_opt_custom, "#ec4899", "solid", custom_strat_display),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
-                st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], strat_map[nm][4]) for nm in selected_strats]), use_container_width=True, hide_index=True)
 
                 has_opt_bond = "優化策略" in selected_strats
-                has_opt_vt = "優化策略 (VT版)" in selected_strats
-                show_alloc = has_opt_bond or has_opt_vt
+                has_opt_custom = CUSTOM_STRAT_KEY in selected_strats
+                show_alloc = has_opt_bond or has_opt_custom
 
-                if has_opt_bond and has_opt_vt:
-                    alloc_choice = st.radio("動態配置佔比圖顯示：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="perf_alloc_choice")
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = (p_res_opt_vt, "VT", "#f472b6") if alloc_choice == "優化策略 (VT版)" else (p_res_opt, "00865B", "#34d399")
+                if has_opt_bond and has_opt_custom:
+                    alloc_choice = st.radio("動態配置佔比圖顯示：", ["優化策略 (00865B)", custom_strat_display], horizontal=True, key="perf_alloc_choice")
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = (p_res_opt_custom, custom_sym_disp, "#f472b6") if alloc_choice == custom_strat_display else (p_res_opt, "00865B", "#34d399")
                     alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
-                elif has_opt_vt:
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_vt, "VT", "#f472b6"
-                    alloc_title = "優化策略 (VT版) 動態配置佔比 (%)"
+                elif has_opt_custom:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_custom, custom_sym_disp, "#f472b6"
+                    alloc_title = f"{custom_strat_display} 動態配置佔比 (%)"
                 else:
                     alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt, "00865B", "#34d399"
-                    alloc_title = "優化策略動態配置佔比 (%)"
+                    alloc_title = "優化策略 (00865B) 動態配置佔比 (%)"
 
                 if show_alloc:
                     fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title))
@@ -4759,10 +4939,10 @@ elif nav_page == "📊 策略回測與圖表":
                     fig_comb = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)"))
 
                 for nm in selected_strats:
-                    rdf, _, col_hex, dash_t = strat_map[nm]
-                    w_line = 2.4 if nm in ("優化策略", "優化策略 (VT版)") else 1.6
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm == "優化策略 (VT版)" else 1.5)), row=2, col=1)
+                    rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
+                    w_line = 2.4 if nm in ("優化策略", CUSTOM_STRAT_KEY) else 1.6
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=disp_lbl, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm == CUSTOM_STRAT_KEY else 1.5)), row=2, col=1)
 
                 if show_alloc:
                     for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", alloc_buf_lbl, alloc_buf_col)]:
@@ -4790,10 +4970,10 @@ elif nav_page == "📊 策略回測與圖表":
 
                 fig_cum = go.Figure()
                 for nm in selected_strats:
-                    rdf, _, col_hex, dash_t = strat_map[nm]
+                    rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    is_opt_line = nm in ("優化策略", "優化策略 (VT版)")
-                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
+                    is_opt_line = nm in ("優化策略", CUSTOM_STRAT_KEY)
+                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=disp_lbl, line=dict(color=col_hex, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
                 fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_cum.update_layout(title=f"累積報酬率趨勢圖（%｜{perf_freq}）", yaxis_title="累積報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -4801,11 +4981,11 @@ elif nav_page == "📊 策略回測與圖表":
 
                 fig_ann = go.Figure()
                 for nm in selected_strats:
-                    rdf, _, col_hex, dash_t = strat_map[nm]
+                    rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
                     ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-                    is_opt_line = nm in ("優化策略", "優化策略 (VT版)")
-                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
+                    is_opt_line = nm in ("優化策略", CUSTOM_STRAT_KEY)
+                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=disp_lbl, line=dict(color=ann_color, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
                 fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_ann.update_layout(title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）", yaxis_title="年化報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -4818,8 +4998,8 @@ elif nav_page == "📊 策略回測與圖表":
         with tw_c1:
             tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
         with tw_c2:
-            tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="tw_strat_ver")
-        tw_ev_df, tw_buf_lbl = (linked_res_opt_vt, "VT") if tw_strat_ver == "優化策略 (VT版)" else (linked_res_opt, "00865B")
+            tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
+        tw_ev_df, tw_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if tw_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
         show_chart(plot_signal_chart(linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, buffer_label=tw_buf_lbl), mobile_height=500)
 
@@ -4829,8 +5009,8 @@ elif nav_page == "📊 策略回測與圖表":
         with us_c1:
             us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
         with us_c2:
-            us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="us_strat_ver")
-        us_ev_df, us_buf_lbl = (linked_res_opt_vt, "VT") if us_strat_ver == "優化策略 (VT版)" else (linked_res_opt, "00865B")
+            us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
+        us_ev_df, us_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if us_strat_ver != "優化策略 (00865B)" else (linked_res_opt, "00865B")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
         show_chart(plot_signal_chart(linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, buffer_label=us_buf_lbl), mobile_height=500)
 
