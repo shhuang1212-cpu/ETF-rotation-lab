@@ -5468,10 +5468,24 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
-        bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
-        df_bar = resample_by_freq(linked_res_opt, bar_freq)
+        val_ver_options = [f"優化策略 ({linked_custom_sym}版)", "優化策略 (00865B)"] if linked_custom_sym != "00865B" else ["優化策略 (00865B)"]
+        if is_mobile:
+            val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
+            bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+        else:
+            vc1, vc2 = st.columns([1.2, 1.2])
+            with vc1:
+                val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
+            with vc2:
+                bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+
+        is_val_custom = (val_strat_ver != "優化策略 (00865B)")
+        val_ev_df, val_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if is_val_custom else (linked_res_opt, "00865B")
+        val_buf_color = "#f472b6" if is_val_custom else "#34d399"
+
+        df_bar = resample_by_freq(val_ev_df, bar_freq)
         if df_bar.empty:
-            df_bar = linked_res_opt.copy()
+            df_bar = val_ev_df.copy()
 
         df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
         df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
@@ -5492,31 +5506,39 @@ elif nav_page == "📊 策略回測與圖表":
         ])
 
         fig_vb = go.Figure()
-        for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", "00865B", "#34d399")]:
+        for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", val_buf_lbl, val_buf_color)]:
             fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
         fig_vb.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產線", line=dict(color="#f8fafc", width=2)))
-        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_vb, mobile_height=330)
 
         fig_pl = go.Figure()
-        b_items = [("base_tw_1x", "0050 底倉", "#38bdf8"), ("base_us_1x", "00662 底倉", "#a78bfa"), ("base_bond", "00865B 底倉", "#34d399")]
+        b_items = [("base_tw_1x", "0050 底倉", "#38bdf8"), ("base_us_1x", "00662 底倉", "#a78bfa"), ("base_bond", f"{val_buf_lbl} 底倉", val_buf_color)]
         if include_2x_base:
             b_items.extend([("base_tw_2x", "00685L 底倉", "#0284c7"), ("base_us_2x", "00670L 底倉", "#7c3aed")])
         for col, label, color in b_items:
             fig_pl.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="最高額度 (60%)", line=dict(color="#facc15", width=2, dash="dash")))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"安全額度 ({safe_ltv}%)", line=dict(color="#f43f5e", width=2.5)))
-        fig_pl.update_layout(title="不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_pl.update_layout(title=f"不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_pl, mobile_height=330)
 
-        with st.expander("🛡️ 展開：底倉質押維持率壓力測試表（含美元匯損）", expanded=not is_mobile):
+        is_bond_buf = val_buf_lbl.endswith("B") or val_buf_lbl in ("TLT", "IEF", "SHY", "SGOV", "BND", "AGG", "VGSH", "BIL")
+        stress_title = (
+            f"🛡️ 展開：底倉質押維持率壓力測試表（緩衝池：{val_buf_lbl} 短債｜含美元匯損）"
+            if is_bond_buf
+            else f"🛡️ 展開：底倉質押維持率壓力測試表（緩衝池：{val_buf_lbl} 股票型｜隨股市同步回檔）"
+        )
+        with st.expander(stress_title, expanded=not is_mobile):
             scenarios = [("目前 (0%)", 0.00, 0.00), ("中度修正 (-20%)", 0.20, fx_drop_pct / 200.0), ("熊市大跌 (-30%)", 0.30, fx_drop_pct / 100.0), ("極端股災 (-40%)", 0.40, fx_drop_pct / 100.0), ("金融海嘯 (-50%)", 0.50, fx_drop_pct / 100.0)]
             l_safe, l_max = last_bar["safe_loan"], last_bar["max_loan_60"]
             def badge(r):
                 return "🔴 追繳 (<130%)" if r < 130 else ("🟡 警戒 (130%~160%)" if r < 160 else "🟢 安全 (≥160%)")
             s_rows = []
+            buf_col_header = f"{val_buf_lbl}匯損" if is_bond_buf else f"{val_buf_lbl}股市回檔"
             for lbl, drp, fxd in scenarios:
-                col_v = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drp) + last_bar["base_bond"] * (1 - fxd) + ((last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drp) if include_2x_base else 0.0)
+                buf_haircut = fxd if is_bond_buf else drp
+                col_v = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drp) + last_bar["base_bond"] * (1 - buf_haircut) + ((last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drp) if include_2x_base else 0.0)
                 mrs, mrm = (col_v / l_safe * 100) if l_safe > 0 else 0, (col_v / l_max * 100) if l_max > 0 else 0
-                s_rows.append({"壓力情境": lbl, "短債匯損": f"-{fxd*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"安全{safe_ltv}%維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
+                s_rows.append({"壓力情境": lbl, buf_col_header: f"-{buf_haircut*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"安全{safe_ltv}%維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
             st.dataframe(pd.DataFrame(s_rows), use_container_width=True, hide_index=True)
