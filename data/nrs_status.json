@@ -1,8 +1,8 @@
 {
-  "updated_at_utc": "2026-12-14T11:26:58.493215+00:00",
+  "updated_at_utc": "2026-12-14T11:29:30.919173+00:00",
   "version": "1.3.0-causal",
   "formal_signal_allowed": false,
-  "total_unique_events": 1727,
+  "total_unique_events": 1745,
   "completed_5d_car_records": 2403,
   "latest_ticker_metrics": [
     {
