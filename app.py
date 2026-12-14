@@ -2788,8 +2788,9 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
             "0050.TW": {"prefix": "tw", "price_col": "tw_1x", "y_title": "Price (TWD)", "title_zh": "🇹🇼 台股核心池 (0050.TW)", "sig_txt": tw_sig_txt},
             "QQQ":     {"prefix": "us", "price_col": "qqq",   "y_title": "Price (USD)", "title_zh": "🇺🇸 美股核心池 (QQQ)",   "sig_txt": us_sig_txt},
         }
-        av_range_choices = ["全部 (2025起)", "近 1 年", "近半年"]
+        av_range_choices = ["全部 (2025起)", "近 1 年", "近半年", "近 3 個月"]
         av_view_choices = ["周_ETF轉換策略", "月_存股策略"]
+        av_freq_choices = ["週K線", "日K線"]
 
         with st.container(border=True):
             if is_mobile:
@@ -2799,18 +2800,23 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                     av_view = st.selectbox("策略模式", av_view_choices, key="av_sel_view")
                 with av_c2:
                     av_range = st.selectbox("顯示區間", av_range_choices, key="av_sel_range")
+                av_freq = st.radio("🕯️ K線週期：", av_freq_choices, horizontal=True, key="av_sel_freq")
                 av_use_gate = st.checkbox("🛡️ 價格位階濾網（清高檔假底／主升段雜訊）", value=True, key="av_use_gate")
                 av_show_bull = st.checkbox("🎨 顯示多頭順風淡綠底（預設關閉保持乾淨）", value=False, key="av_show_bull")
             else:
-                ac1, ac2, ac3, ac4 = st.columns([0.85, 1.15, 1.15, 1.45])
+                ac1, ac2, ac3 = st.columns([0.95, 1.25, 1.55])
                 with ac1:
                     av_tk = st.radio("選擇標的：", list(av_tk_map.keys()), horizontal=True, key="av_sel_tk")
                 with ac2:
                     av_view = st.radio("策略模式：", av_view_choices, horizontal=True, key="av_sel_view")
                 with ac3:
                     av_range = st.radio("顯示區間：", av_range_choices, horizontal=True, key="av_sel_range")
+                ac4, ac5, ac6 = st.columns([0.95, 1.40, 1.40])
                 with ac4:
+                    av_freq = st.radio("🕯️ K線週期：", av_freq_choices, horizontal=True, key="av_sel_freq")
+                with ac5:
                     av_use_gate = st.checkbox("🛡️ 價格位階濾網（清高檔假底／主升段雜訊）", value=True, key="av_use_gate")
+                with ac6:
                     av_show_bull = st.checkbox("🎨 顯示多頭順風淡綠底（預設關閉）", value=False, key="av_show_bull")
 
         meta_av = av_tk_map[av_tk]
@@ -2829,6 +2835,8 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
             vis_start_dt = max(nrs_min_dt, max_data_dt - pd.DateOffset(months=12))
         elif av_range == "近半年":
             vis_start_dt = max(nrs_min_dt, max_data_dt - pd.DateOffset(months=6))
+        elif av_range == "近 3 個月":
+            vis_start_dt = max(nrs_min_dt, max_data_dt - pd.DateOffset(months=3))
         else:
             vis_start_dt = max(pd.Timestamp("2025-01-01"), nrs_min_dt)
 
@@ -2941,66 +2949,128 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                 diag_lvl, diag_msg = "success", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`** — 無極端情緒背離，完全照 S 值系統紀律執行即可。"
             getattr(st, diag_lvl)(diag_msg)
 
-            # 5) 繪製雙層合體主圖（上：股價 + 策略訊號 + NRS底色；下：每週四 S 值）
+            # 5) 繪製雙層合體主圖（上：日/週 K 線 + 策略訊號 + NRS底色；下：每週四 S 值）
             s_col_av = f"{prefix_av}_S"
             ma_col_av = f"{prefix_av}_ma20w"
             harv_th_av = opt_params["harvest_tw"] if prefix_av == "tw" else opt_params["harvest_us"]
             dates_av = sub_px_w.index
+            is_daily_k_av = (av_freq == "日K線")
 
             fig_av = make_subplots(
                 rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
                 row_heights=[0.66, 0.34],
                 subplot_titles=(
-                    f"{meta_av['title_zh']} — {av_view} × NRS 市場氛圍底色",
+                    f"{meta_av['title_zh']} — {av_freq} × {av_view} × NRS 市場氛圍底色",
                     f"{av_tk} — 每週四 S 值走勢（游標同步顯示 NRS 氛圍）"
                 )
             )
 
+            ohlc_d_vis = (
+                ohlc_daily_av.loc[ohlc_daily_av.index >= vis_start_dt].dropna(subset=["Open", "High", "Low", "Close"])
+                if not ohlc_daily_av.empty
+                else pd.DataFrame(columns=["Open", "High", "Low", "Close"])
+            )
+
+            if is_daily_k_av and not ohlc_d_vis.empty:
+                # 日 K 線模式：直接以每日 NRS 情緒與日線位階濾網繪製精細日級背景色帶
+                d_idx = ohlc_d_vis.index
+                if not tk_nrs_raw.empty:
+                    nrs_d_dedup = tk_nrs_raw.drop_duplicates(subset=["as_of_date"], keep="last").set_index("as_of_date")
+                    nrs_pos_d = pd.to_numeric(nrs_d_dedup["nrs_pos"].reindex(d_idx), errors="coerce")
+                    nrs_neg_d = pd.to_numeric(nrs_d_dedup["nrs_neg"].reindex(d_idx), errors="coerce")
+                else:
+                    nrs_pos_d = pd.Series(np.nan, index=d_idx)
+                    nrs_neg_d = pd.Series(np.nan, index=d_idx)
+
+                if not px_daily_av.empty:
+                    is_pb_d = ((px_daily_av < ma20_d) | (ret20_d < 0.0)).reindex(d_idx).fillna(False)
+                    is_st_d = ((ret5_d <= 0.01) & (px_daily_av < high20_d * 0.995)).reindex(d_idx).fillna(False)
+                else:
+                    is_pb_d = pd.Series(True, index=d_idx)
+                    is_st_d = pd.Series(True, index=d_idx)
+
+                band_dates = d_idx
+                band_codes = []
+                band_labels = []
+                band_custom = []
+                for dt_d in d_idx:
+                    np_v = nrs_pos_d.loc[dt_d]
+                    nn_v = nrs_neg_d.loc[dt_d]
+                    pb_ok = bool(is_pb_d.loc[dt_d]) if av_use_gate else True
+                    st_ok = bool(is_st_d.loc[dt_d]) if av_use_gate else True
+                    if pd.notna(nn_v) and nn_v >= 1.0:
+                        c_d = "panic"
+                    elif pd.notna(nn_v) and nn_v <= -1.0 and pb_ok:
+                        c_d = "bottom_dull"
+                    elif pd.notna(np_v) and np_v <= -1.0 and st_ok:
+                        c_d = "top_dull"
+                    elif pd.notna(np_v) and np_v >= 1.0 and av_show_bull:
+                        c_d = "bull_wind"
+                    else:
+                        c_d = "neutral"
+                    band_codes.append(c_d)
+                    lbl_d = ATMO_META[c_d][0]
+                    band_labels.append(lbl_d)
+                    band_custom.append(
+                        f"{lbl_d} (NRS+: {'N/A' if pd.isna(np_v) else f'{np_v:+.2f}σ'} / NRS-: {'N/A' if pd.isna(nn_v) else f'{nn_v:+.2f}σ'})"
+                    )
+                band_half_pad = pd.Timedelta(hours=12)
+                ohlc_plot_df = ohlc_d_vis
+                hover_x = d_idx
+                hover_y = ohlc_d_vis["Close"]
+                k_trace_name = "日 K 線（紅漲綠跌）"
+            else:
+                band_dates = dates_av
+                band_codes = atmo_codes
+                band_labels = atmo_labels
+                band_custom = [
+                    f"{atmo_labels[i]} (NRS+: {'N/A' if pd.isna(nrs_pos_w.iloc[i]) else f'{nrs_pos_w.iloc[i]:+.2f}σ'} / NRS-: {'N/A' if pd.isna(nrs_neg_w.iloc[i]) else f'{nrs_neg_w.iloc[i]:+.2f}σ'})"
+                    for i in range(len(dates_av))
+                ]
+                band_half_pad = pd.Timedelta(days=3, hours=12)
+                ohlc_plot_df = ohlc_w_av.dropna(subset=["Open", "High", "Low", "Close"])
+                hover_x = dates_av
+                hover_y = sub_px_w[price_col_av]
+                k_trace_name = "週 K 線（紅漲綠跌）"
+
             # 合併相鄰相同氛圍區間繪製垂直底色塊（常態留全透明）
-            n_pts = len(dates_av)
+            n_band = len(band_dates)
             seg_start = 0
-            for idx_k in range(1, n_pts + 1):
-                if idx_k == n_pts or atmo_codes[idx_k] != atmo_codes[seg_start]:
-                    seg_code = atmo_codes[seg_start]
+            for idx_k in range(1, n_band + 1):
+                if idx_k == n_band or band_codes[idx_k] != band_codes[seg_start]:
+                    seg_code = band_codes[seg_start]
                     fill_rgba = ATMO_META[seg_code][1]
                     if fill_rgba is not None:
-                        x0_b = dates_av[seg_start] - pd.Timedelta(days=3, hours=12)
-                        x1_b = dates_av[idx_k - 1] + pd.Timedelta(days=3, hours=12)
+                        x0_b = band_dates[seg_start] - band_half_pad
+                        x1_b = band_dates[idx_k - 1] + band_half_pad
                         fig_av.add_vrect(
                             x0=x0_b, x1=x1_b, fillcolor=fill_rgba,
                             layer="below", line_width=0, row=1, col=1
                         )
                     seg_start = idx_k
 
-            # 準備統一 Hover 用的 NRS 氛圍資訊
-            av_custom = [
-                f"{atmo_labels[i]} (NRS+: {'N/A' if pd.isna(nrs_pos_w.iloc[i]) else f'{nrs_pos_w.iloc[i]:+.2f}σ'} / NRS-: {'N/A' if pd.isna(nrs_neg_w.iloc[i]) else f'{nrs_neg_w.iloc[i]:+.2f}σ'})"
-                for i in range(n_pts)
-            ]
-
-            ohlc_valid = ohlc_w_av.dropna(subset=["Open", "High", "Low", "Close"])
-            if not ohlc_valid.empty:
+            if not ohlc_plot_df.empty:
                 fig_av.add_trace(
                     go.Candlestick(
-                        x=ohlc_valid.index,
-                        open=ohlc_valid["Open"],
-                        high=ohlc_valid["High"],
-                        low=ohlc_valid["Low"],
-                        close=ohlc_valid["Close"],
-                        name="週 K 線（紅漲綠跌）",
-                        increasing=dict(line=dict(color="#ef4444", width=1.1), fillcolor="#ef4444"),
-                        decreasing=dict(line=dict(color="#10b981", width=1.1), fillcolor="#10b981"),
+                        x=ohlc_plot_df.index,
+                        open=ohlc_plot_df["Open"],
+                        high=ohlc_plot_df["High"],
+                        low=ohlc_plot_df["Low"],
+                        close=ohlc_plot_df["Close"],
+                        name=k_trace_name,
+                        increasing=dict(line=dict(color="#ef4444", width=1.0), fillcolor="#ef4444"),
+                        decreasing=dict(line=dict(color="#10b981", width=1.0), fillcolor="#10b981"),
                     ),
                     row=1, col=1
                 )
-                # 透明輔助線：讓統一游標 (x unified) 同步顯示當週 NRS 市場氛圍
+                # 透明輔助線：讓統一游標 (x unified) 同步顯示當日／當週 NRS 市場氛圍
                 fig_av.add_trace(
                     go.Scatter(
-                        x=dates_av, y=sub_px_w[price_col_av],
+                        x=hover_x, y=hover_y,
                         name="市場氛圍", mode="lines",
                         line=dict(color="rgba(0,0,0,0)", width=0),
                         showlegend=False,
-                        customdata=av_custom,
+                        customdata=band_custom,
                         hovertemplate="市場氛圍: %{customdata}<extra></extra>",
                     ),
                     row=1, col=1
@@ -3010,7 +3080,7 @@ elif nav_page == "🌡️ 市場氛圍 vs 訊號":
                     go.Scatter(
                         x=dates_av, y=sub_px_w[price_col_av],
                         name="週四收盤", line=dict(color="#f8fafc", width=2.0),
-                        customdata=av_custom,
+                        customdata=band_custom,
                         hovertemplate="週四收盤: %{y:.2f}<br>市場氛圍: %{customdata}<extra></extra>",
                     ),
                     row=1, col=1
