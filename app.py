@@ -1318,6 +1318,8 @@ TICKERS = {
     "us_1x":   "00662.TW",
     "us_2x":   "00670L.TW",
     "bond":    "00865B.TW",
+    "vt":      "VT",
+    "usdt":    "USDTWD=X",
     "qqq":     "QQQ",
     "p_tw_2x": "00631L.TW",
     "p_us_2x": "QLD",
@@ -1482,7 +1484,15 @@ def fetch_and_prepare_data(start_str, end_str):
         if tgt_k in raw and prx_k in raw:
             raw[tgt_k] = backfill_series(raw[tgt_k], raw[prx_k])
 
-    core_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq"]
+    if "vt" in raw:
+        vt_usd = raw["vt"].copy()
+        if "usdt" in raw and not raw["usdt"].empty:
+            fx_s = raw["usdt"].reindex(vt_usd.index).ffill().bfill()
+            raw["vt"] = (vt_usd * fx_s).dropna()
+        else:
+            raw["vt"] = (vt_usd * 31.0).dropna()
+
+    core_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "vt", "qqq"]
     daily_df = pd.DataFrame({k: raw[k] for k in core_keys if k in raw}).ffill().dropna()
 
     tw_daily_ret = daily_df["tw_1x"].pct_change().abs()
@@ -1550,9 +1560,11 @@ def fetch_and_prepare_data(start_str, end_str):
 
     return weekly.loc[start_str:].dropna(subset=["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq", "tw_S", "us_S"])
 
-def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0, buffer_col="bond"):
     p0 = df.iloc[0]
     asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
+    buf_price_col = buffer_col if buffer_col in df.columns else "bond"
+    price_col_map = {"tw_1x": "tw_1x", "tw_2x": "tw_2x", "us_1x": "us_1x", "us_2x": "us_2x", "bond": buf_price_col}
 
     if init_alloc is not None:
         total_init = sum(init_alloc.values())
@@ -1572,7 +1584,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
         init_dollars = {k: total_init * w for k, w in weights.items()}
 
-    shares = {k: init_dollars[k] / p0[k] for k in asset_keys}
+    shares = {k: init_dollars[k] / p0[price_col_map[k]] for k in asset_keys}
     total_invested = total_init
     trade_count = 0
     history = []
@@ -1621,7 +1633,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     dca_boost_amt = dca_amt * 1.5
                     s, mu = row[f"{prefix}_S"], row[f"{prefix}_ma20w"]
                     if s > params["dca_bond"]:
-                        buy_asset("bond", dca_amt, row["bond"]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
+                        buy_asset("bond", dca_amt, row[buf_price_col]); total_invested += dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
@@ -1632,14 +1644,14 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         buy_asset(a1, dca_amt, row[a1]); total_invested += dca_amt; ev[f"{prefix}_dca_1x"] = True
 
         if mode == "optimized":
-            val = {k: shares[k] * row[k] for k in shares}
+            val = {k: shares[k] * row[price_col_map[k]] for k in shares}
             total_eq = sum(val.values())
 
             if total_eq > 0 and i % 2 == 0:
                 for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
                     if prefix == "tw" and row["tw_lock"]:
                         continue
-                    val = {k: shares[k] * row[k] for k in shares}
+                    val = {k: shares[k] * row[price_col_map[k]] for k in shares}
                     total_eq = sum(val.values())
                     if total_eq <= 0:
                         continue
@@ -1650,14 +1662,14 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     elif s <= params["relev"] and p_ref < mu:
                         bond_w_now = val["bond"] / total_eq
                         if bond_w_now > 0.20:
-                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row["bond"], row[a2]):
+                            if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row[buf_price_col], row[a2]):
                                 ev[f"{prefix}_up"] = True
                         else:
                             if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2]):
                                 ev[f"{prefix}_up"] = True
 
                 if params.get("enable_pool_cap", True):
-                    val = {k: shares[k] * row[k] for k in shares}
+                    val = {k: shares[k] * row[price_col_map[k]] for k in shares}
                     total_eq = sum(val.values())
                     if total_eq > 0:
                         if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
@@ -1665,7 +1677,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
                             swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"])
 
-            val = {k: shares[k] * row[k] for k in shares}
+            val = {k: shares[k] * row[price_col_map[k]] for k in shares}
             total_eq = sum(val.values())
             if total_eq > 0:
                 bond_w = val["bond"] / total_eq
@@ -1675,9 +1687,9 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         continue
                     if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
                         harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
-                        if swap_asset(a2, "bond", harvest, row[a2], row["bond"]):
+                        if swap_asset(a2, "bond", harvest, row[a2], row[buf_price_col]):
                             ev[f"{prefix}_harvest"] = True
-                        val = {k: shares[k] * row[k] for k in shares}
+                        val = {k: shares[k] * row[price_col_map[k]] for k in shares}
                         bond_w = val["bond"] / sum(val.values())
 
                 triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
@@ -1686,15 +1698,15 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                 if triggers_t2 and bond_w > 0.05:
                     deploy = min(total_eq * 0.05, (bond_w - 0.05) * total_eq)
                     for p, a2 in triggers_t2:
-                        if swap_asset("bond", a2, deploy / len(triggers_t2), row["bond"], row[a2]):
+                        if swap_asset("bond", a2, deploy / len(triggers_t2), row[buf_price_col], row[a2]):
                             ev[f"{p}_rescue"] = True
                 elif triggers_t1 and bond_w > 0.10:
                     deploy = min(total_eq * 0.05, (bond_w - 0.10) * total_eq)
                     for p, a2 in triggers_t1:
-                        if swap_asset("bond", a2, deploy / len(triggers_t1), row["bond"], row[a2]):
+                        if swap_asset("bond", a2, deploy / len(triggers_t1), row[buf_price_col], row[a2]):
                             ev[f"{p}_rescue"] = True
 
-        final_val = {k: shares[k] * row[k] for k in shares}
+        final_val = {k: shares[k] * row[price_col_map[k]] for k in shares}
         final_eq = sum(final_val.values())
         rec = {
             "Date": date, "Equity": final_eq, "Invested": total_invested,
@@ -1732,7 +1744,7 @@ def calc_metrics(res_df, trade_count, name):
     }
 
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
-                      view_mode="周_ETF轉換策略", dca_wan=2.0):
+                      view_mode="周_ETF轉換策略", dca_wan=2.0, buffer_label="00865B"):
     s_col, ma_col = f"{prefix}_S", f"{prefix}_ma20w"
     harv_th = params["harvest_tw"] if prefix == "tw" else params["harvest_us"]
     top_title = f"{title_symbol} — Weekly Price & {view_mode}"
@@ -1754,8 +1766,8 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         for mask_k, label, sym, col_hex in [
             ("up", "提升正二 (+5%)", "triangle-up", "#4ade80"),
             ("down", "調降正二 (-5%)", "triangle-down", "#f87171"),
-            ("harvest", "00865B 收割 (+5%入債)", "diamond", "#60a5fa"),
-            ("rescue", "00865B 賣債買正二", "diamond", "#facc15"),
+            ("harvest", f"{buffer_label} 收割 (+5%入倉)", "diamond", "#60a5fa"),
+            ("rescue", f"賣 {buffer_label} 抄底正二", "diamond", "#facc15"),
         ]:
             m = df_events[f"{prefix}_{mask_k}"]
             fig.add_trace(go.Scatter(x=dates[m], y=df_price.loc[m, price_col], mode="markers", name=label, marker=dict(symbol=sym, size=9, color=col_hex, line=dict(color="#ffffff", width=0.6))), row=1, col=1)
@@ -1767,7 +1779,7 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         for mask_k, label, sym, sz, col_hex in [
             ("dca_1x", f"月存 {dca_lbl}原型", "circle-open", 8, "#cbd5e1"),
             ("dca_2x", f"月存 {dca_lbl}正二", "circle", 7, "#2dd4bf"),
-            ("dca_bond", f"月存 {dca_lbl}短債", "square", 7, "#93c5fd"),
+            ("dca_bond", f"月存 {dca_lbl}{buffer_label}", "square", 7, "#93c5fd"),
             ("dca_boost", f"★ 加碼存 {boost_lbl}正二", "star", 13, "#f97316"),
         ]:
             m = df_events[f"{prefix}_{mask_k}"]
@@ -4625,11 +4637,12 @@ elif nav_page == "📊 策略回測與圖表":
 
     linked_data = data
     linked_res_opt = res_opt
+    linked_res_opt_vt, _ = run_backtest(data, "optimized", opt_params, buffer_col="vt")
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略"]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", "優化策略 (VT版)"]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
@@ -4643,7 +4656,7 @@ elif nav_page == "📊 策略回測與圖表":
                     with ic1:
                         init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
                         init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00685L")
-                        init_00865B = st.number_input("00865B (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B")
+                        init_00865B = st.number_input("00865B / VT (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (VT版)」配置為美股 VT（以美元匯率換算台幣計價）。")
                     with ic2:
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
@@ -4669,11 +4682,11 @@ elif nav_page == "📊 策略回測與圖表":
                 with ic4:
                     init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
                 with ic5:
-                    init_00865B = st.number_input("00865B (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B")
+                    init_00865B = st.number_input("00865B / VT (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (VT版)」配置為美股 VT（以美元匯率換算台幣計價）。")
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）")
+            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜「優化策略 (VT版)」將原本 00865B 部位與所有收割／抄底／月存切換條件完整替換為 **美股 VT（台幣計價）**")
 
             min_dt, max_dt = data.index[0].date(), data.index[-1].date()
             if time_preset == "全部 (十年)":
@@ -4704,39 +4717,56 @@ elif nav_page == "📊 策略回測與圖表":
                 st.warning("所選區間資料筆數不足，請拉長日期範圍。")
                 st.stop()
 
-            p_res_1x,  p_tc_1x  = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_2x,  p_tc_2x  = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_opt, p_tc_opt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_1x,     p_tc_1x     = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_2x,     p_tc_2x     = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_opt,    p_tc_opt    = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond")
+            p_res_opt_vt, p_tc_opt_vt = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="vt")
 
-            linked_data, linked_res_opt = sub_data, p_res_opt
+            linked_data, linked_res_opt, linked_res_opt_vt = sub_data, p_res_opt, p_res_opt_vt
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":      (p_res_1x,  p_tc_1x,  "#94a3b8", "dash"),
-                    "00685L + 00670L": (p_res_2x,  p_tc_2x,  "#f59e0b", "solid"),
-                    "優化策略":          (p_res_opt, p_tc_opt, "#10b981", "solid"),
+                    "0050+00662":       (p_res_1x,     p_tc_1x,     "#94a3b8", "dash"),
+                    "00685L + 00670L":  (p_res_2x,     p_tc_2x,     "#f59e0b", "solid"),
+                    "優化策略":           (p_res_opt,    p_tc_opt,    "#10b981", "solid"),
+                    "優化策略 (VT版)":    (p_res_opt_vt, p_tc_opt_vt, "#ec4899", "solid"),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
                 st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], nm) for nm in selected_strats]), use_container_width=True, hide_index=True)
 
-                show_alloc = "優化策略" in selected_strats
+                has_opt_bond = "優化策略" in selected_strats
+                has_opt_vt = "優化策略 (VT版)" in selected_strats
+                show_alloc = has_opt_bond or has_opt_vt
+
+                if has_opt_bond and has_opt_vt:
+                    alloc_choice = st.radio("動態配置佔比圖顯示：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="perf_alloc_choice")
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = (p_res_opt_vt, "VT", "#f472b6") if alloc_choice == "優化策略 (VT版)" else (p_res_opt, "00865B", "#34d399")
+                    alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
+                elif has_opt_vt:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_vt, "VT", "#f472b6"
+                    alloc_title = "優化策略 (VT版) 動態配置佔比 (%)"
+                else:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt, "00865B", "#34d399"
+                    alloc_title = "優化策略動態配置佔比 (%)"
+
                 if show_alloc:
-                    fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", "優化策略動態配置佔比 (%)"))
+                    fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title))
                 else:
                     fig_comb = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)"))
 
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=2.3 if nm == "優化策略" else 1.6)), row=1, col=1)
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t)), row=2, col=1)
+                    w_line = 2.4 if nm in ("優化策略", "優化策略 (VT版)") else 1.6
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=nm, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{nm} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm == "優化策略 (VT版)" else 1.5)), row=2, col=1)
 
                 if show_alloc:
-                    for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", "00865B", "#34d399")]:
-                        fig_comb.add_trace(go.Scatter(x=p_res_opt.index, y=p_res_opt[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
+                    for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", alloc_buf_lbl, alloc_buf_col)]:
+                        fig_comb.add_trace(go.Scatter(x=alloc_df.index, y=alloc_df[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
                 fig_comb.update_layout(height=820 if show_alloc else 580, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=55, r=25, t=45, b=35))
                 fig_comb.update_yaxes(title_text="萬元", row=1, col=1)
@@ -4762,7 +4792,8 @@ elif nav_page == "📊 策略回測與圖表":
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
-                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
+                    is_opt_line = nm in ("優化策略", "優化策略 (VT版)")
+                    fig_cum.add_trace(go.Scatter(x=df_r.index, y=df_r["cum_roi"], name=nm, line=dict(color=col_hex, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None))
                 fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_cum.update_layout(title=f"累積報酬率趨勢圖（%｜{perf_freq}）", yaxis_title="累積報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -4773,7 +4804,8 @@ elif nav_page == "📊 策略回測與圖表":
                     rdf, _, col_hex, dash_t = strat_map[nm]
                     df_r = add_return_cols(resample_by_freq(rdf, perf_freq))
                     ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.5 if nm == "優化策略" else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
+                    is_opt_line = nm in ("優化策略", "優化策略 (VT版)")
+                    fig_ann.add_trace(go.Scatter(x=df_r.index, y=df_r["ann_roi"], name=nm, line=dict(color=ann_color, width=2.4 if is_opt_line else 1.6, dash=dash_t), fill="tozeroy" if nm == "優化策略" else None, fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None))
                 fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
                 fig_ann.update_layout(title=f"年化報酬率趨勢圖（%｜{perf_freq}｜滿 1 年起繪製）", yaxis_title="年化報酬率 (%)", height=380, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
                 fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
@@ -4782,15 +4814,25 @@ elif nav_page == "📊 策略回測與圖表":
 
     with t_tw:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
+        tw_c1, tw_c2 = st.columns([1.2, 1.2]) if not is_mobile else (st.container(), st.container())
+        with tw_c1:
+            tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
+        with tw_c2:
+            tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="tw_strat_ver")
+        tw_ev_df, tw_buf_lbl = (linked_res_opt_vt, "VT") if tw_strat_ver == "優化策略 (VT版)" else (linked_res_opt, "00865B")
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, linked_res_opt, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp), mobile_height=500)
+        show_chart(plot_signal_chart(linked_data, tw_ev_df, "tw", "0050.TW", "tw_1x", "Price (TWD)", opt_params, view_mode=tw_view, dca_wan=tw_dca_disp, buffer_label=tw_buf_lbl), mobile_height=500)
 
     with t_us:
         st.caption(f"🔎 連動顯示區間：{linked_range_str}")
-        us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
+        us_c1, us_c2 = st.columns([1.2, 1.2]) if not is_mobile else (st.container(), st.container())
+        with us_c1:
+            us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
+        with us_c2:
+            us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", "優化策略 (VT版)"], horizontal=True, key="us_strat_ver")
+        us_ev_df, us_buf_lbl = (linked_res_opt_vt, "VT") if us_strat_ver == "優化策略 (VT版)" else (linked_res_opt, "00865B")
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
-        show_chart(plot_signal_chart(linked_data, linked_res_opt, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp), mobile_height=500)
+        show_chart(plot_signal_chart(linked_data, us_ev_df, "us", "QQQ", "qqq", "Price (USD)", opt_params, view_mode=us_view, dca_wan=us_dca_disp, buffer_label=us_buf_lbl), mobile_height=500)
 
     with t_val:
         st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
