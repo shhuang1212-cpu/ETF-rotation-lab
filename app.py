@@ -177,7 +177,8 @@ DEFAULT_FIN_CONFIG = {
     "fire_multiple": 25,
     "rate_hike_pct": 1.0,
     "fx_drop_pct": 5.0,
-    "safe_ltv": 40,
+    "target_mr_pct": 300,
+    "safe_ltv": 33,
     "include_2x_base": False,
     "use_real_holdings": True,
     "pledge_used": 100.0,
@@ -206,7 +207,7 @@ DEFAULT_FIN_CONFIG = {
     ]
 }
 
-SCALAR_INT_FIELDS = {"fire_multiple", "safe_ltv"}
+SCALAR_INT_FIELDS = {"fire_multiple", "safe_ltv", "target_mr_pct"}
 SCALAR_BOOL_FIELDS = {"include_2x_base", "use_real_holdings"}
 SCALAR_FLOAT_FIELDS = {
     "salary_monthly", "rent_monthly", "div_0050_pct", "div_bond_pct",
@@ -238,6 +239,8 @@ def sanitize_config(raw_cfg):
             clean[k] = DEFAULT_FIN_CONFIG[k]
     for k in SCALAR_BOOL_FIELDS:
         clean[k] = bool(raw_cfg.get(k, DEFAULT_FIN_CONFIG[k]))
+    clean["target_mr_pct"] = int(min(600, max(167, clean.get("target_mr_pct", 300))))
+    clean["safe_ltv"] = int(round(10000.0 / clean["target_mr_pct"]))
 
     if "mortgages" in raw_cfg and isinstance(raw_cfg["mortgages"], list):
         clean["mortgages"] = [
@@ -2288,6 +2291,8 @@ latest_date = data.index[-1].strftime("%Y-%m-%d")
 last_opt = res_opt.iloc[-1]
 latest_bond_w = float(last_opt["w_bond"])
 fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
+target_mr_pct = float(cfg.get("target_mr_pct", 300))
+implied_ltv_pct = (100.0 / target_mr_pct) * 100.0
 safe_ltv = cfg["safe_ltv"]
 include_2x_base = cfg["include_2x_base"]
 
@@ -2430,7 +2435,8 @@ net_worth_wan = total_assets_wan - total_debt_wan
 real_leverage = (invest_exposure_wan + house_val_total) / net_worth_wan if net_worth_wan > 0 else 9.99
 
 avail_mort_refi = max(0.0, house_val_total * 0.70 - mort_bal_total)
-avail_pledge_safe = max(0.0, pledge_base_wan * (safe_ltv / 100.0) - cfg["pledge_used"])
+pledge_ceiling_mr_wan = pledge_base_wan / (target_mr_pct / 100.0) if target_mr_pct > 0 else 0.0
+avail_pledge_safe = max(0.0, pledge_ceiling_mr_wan - cfg["pledge_used"])
 avail_policy = max(0.0, policy_lim_total - policy_used_total)
 avail_pl = max(0.0, cfg["salary_monthly"] * 22.0 - pl_bal_total)
 
@@ -2476,7 +2482,7 @@ weighted_debt_rate = (
 has_bad_debt_to_swap = bool(pl_bal_total > 0 and (avg_pl_rate - min(avg_mort_rate, cfg["pledge_rate"]) >= 0.5))
 
 ll_line1_ok = real_leverage <= target_lev_range[1]
-ll_line2_ok = (cfg["pledge_used"] == 0) or (current_mr >= 200.0 and crash40_mr >= 150.0)
+ll_line2_ok = (cfg["pledge_used"] == 0) or (current_mr >= target_mr_pct and crash40_mr >= 150.0)
 ll_line2_warn = (cfg["pledge_used"] > 0) and (not ll_line2_ok) and (crash40_mr >= 130.0)
 ll_line3_ok = pledged_2x_val_wan <= 0.1
 ll_line4_ok = months_survived >= 12.0
@@ -2492,8 +2498,8 @@ leveraged_life_checks = [
         "pass": ll_line1_ok,
     },
     {
-        "防線": "② 質押維持率 200% 安全緩衝",
-        "核心心法": "平時維持率 ≥200%，股災 -40%+匯損後仍遠離 130% 追繳",
+        "防線": f"② 質押維持率 {target_mr_pct:g}% 安全緩衝",
+        "核心心法": f"平時維持率 ≥{target_mr_pct:g}%（反推上限 {pledge_ceiling_mr_wan:,.0f}萬），股災 -40%+匯損後仍遠離 130% 追繳",
         "目前現況": "無質押負債" if cfg["pledge_used"] == 0 else f"平時 {current_mr:.0f}% ／ 股災-40%後 {crash40_mr:.0f}%",
         "狀態": "🟢 緩衝充裕" if ll_line2_ok else ("🟡 緩衝偏緊（建議降質押）" if ll_line2_warn else "🔴 觸及追繳紅線"),
         "pass": ll_line2_ok,
@@ -2585,12 +2591,14 @@ financial_snapshot = {
         for p in pl_details
     ],
     "逐筆保單貸款與質押明細": {
-        "股票質押": f"已借 {cfg['pledge_used']}萬 / 利率 {cfg['pledge_rate']}% / 安全成數{safe_ltv}%下剩餘可用 {avail_pledge_safe:,.0f}萬",
+        "股票質押": f"已借 {cfg['pledge_used']}萬 / 利率 {cfg['pledge_rate']}% / 目標維持率{target_mr_pct:g}%(等效{implied_ltv_pct:.1f}%)反推可借上限 {pledge_ceiling_mr_wan:,.1f}萬，剩餘可用 {avail_pledge_safe:,.1f}萬",
         "保單明細": cfg["policy_loans"], "房貸總增貸空間(7成)": round(avail_mort_refi, 1),
     },
     "槓桿與三重壓力測試": {
         "整體真實槓桿倍數": round(real_leverage, 2), "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:,.0f}萬)",
         "本階段建議槓桿上限": target_lev_range[1], "升息幅度(%)": rate_hike_pct, "升息後DTI(%)": round(stressed_dti, 1),
+        "目標安全維持率(%)": round(target_mr_pct, 1),
+        "反推質押可借上限(萬)": round(pledge_ceiling_mr_wan, 1),
         "平時質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(current_mr, 1),
         "股災40%+匯損後質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(crash40_mr, 1),
         "三重壓力下預備金可撐月數": round(months_survived, 1),
@@ -3975,12 +3983,12 @@ elif nav_page == "🏦 金流、負債與置換":
 
         ladder_df = pd.DataFrame([
             {"工具": "房貸增貸空間 (7成)", "可用額度(萬)": avail_mort_refi, "利率(%)": avg_mort_rate, "顏色": "#06b6d4"},
-            {"工具": f"底倉股票質押 ({safe_ltv}%安全)", "可用額度(萬)": avail_pledge_safe, "利率(%)": cfg["pledge_rate"], "顏色": "#10b981"},
+            {"工具": f"底倉質押 ({target_mr_pct:g}%維持率)", "可用額度(萬)": avail_pledge_safe, "利率(%)": cfg["pledge_rate"], "顏色": "#10b981"},
             {"工具": "保單貸款總空間", "可用額度(萬)": avail_policy, "利率(%)": avg_policy_rate, "顏色": "#8b5cf6"},
             {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": avg_pl_rate, "顏色": "#ec4899"},
         ]).sort_values("利率(%)", ascending=False)
         fig_lad = go.Figure(go.Bar(y=ladder_df["工具"], x=ladder_df["可用額度(萬)"], orientation="h", marker_color=ladder_df["顏色"], text=[f"{v:,.0f}萬 ({r:.2f}%)" for v, r in zip(ladder_df["可用額度(萬)"], ladder_df["利率(%)"])], textposition="auto"))
-        fig_lad.update_layout(title="資金成本階梯與剩餘可動用額度", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
+        fig_lad.update_layout(title=f"資金成本階梯與剩餘可用額度（質押依 {target_mr_pct:g}% 維持率反推）", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
 
         if is_mobile:
             show_chart(fig_sankey, mobile_height=310)
@@ -3991,6 +3999,10 @@ elif nav_page == "🏦 金流、負債與置換":
                 show_chart(fig_sankey)
             with col_r:
                 show_chart(fig_lad)
+        st.caption(
+            f"🛡️ **目標維持率反推質押上限**：底倉擔保品 `{pledge_base_wan:,.1f} 萬` ÷ 目標維持率 `{target_mr_pct:g}%`"
+            f" ＝ 反推可借總上限 **`{pledge_ceiling_mr_wan:,.1f} 萬`**（等效 `{implied_ltv_pct:.1f}%` 成數；已借 `{cfg['pledge_used']:,.1f} 萬`，剩餘可動用 **`{avail_pledge_safe:,.1f} 萬`**）"
+        )
 
         st.divider()
         st.subheader("🗓️ 1～12 月預估實領股息日曆")
@@ -4057,11 +4069,28 @@ elif nav_page == "🏦 金流、負債與置換":
             target_pl = active_pls[sel_pl_idx]
             pl_bal, pl_rate, pl_months, target_pl_pmt = target_pl["rem_bal"], target_pl["年利率(%)"], max(1, target_pl["rem_months"]), target_pl["cur_pmt"]
 
-            swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (30年期估算)"], horizontal=True)
+            if is_mobile:
+                swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (30年期估算)"], horizontal=True)
+                swap_mr_in = st.number_input("目標安全維持率 (%｜建議 300%)", min_value=170, max_value=600, value=int(round(target_mr_pct)), step=10, key="swap_target_mr_input")
+            else:
+                st_c1, st_c2 = st.columns([1.6, 1.0])
+                with st_c1:
+                    swap_tool = st.radio("置換資金來源：", ["底倉股票質押 (僅繳息)", "房貸轉增貸 (30年期估算)"], horizontal=True)
+                with st_c2:
+                    swap_mr_in = st.number_input("目標安全維持率 (%｜建議 300%)", min_value=170, max_value=600, value=int(round(target_mr_pct)), step=10, key="swap_target_mr_input", help="輸入目標維持率（建議 300%），自動反推底倉可借上限並同步全站設定")
+
+            if int(swap_mr_in) != int(round(target_mr_pct)):
+                st.session_state["cfg"]["target_mr_pct"] = int(swap_mr_in)
+                st.session_state["cfg"]["safe_ltv"] = int(round(10000.0 / int(swap_mr_in)))
+                save_finance_config(st.session_state["cfg"])
+                st.rerun()
+
             is_pledge_swap = swap_tool.startswith("底倉股票質押")
             tool_avail = avail_pledge_safe if is_pledge_swap else avail_mort_refi
             tool_rate = cfg["pledge_rate"] if is_pledge_swap else avg_mort_rate
             max_swap_amt = min(pl_bal, tool_avail)
+            if is_pledge_swap:
+                st.caption(f"📌 依目標維持率 **{target_mr_pct:g}%**（等效 {implied_ltv_pct:.1f}% 成數）反推可借總上限 **{pledge_ceiling_mr_wan:,.1f} 萬**，扣除已借 {cfg['pledge_used']:,.1f} 萬後剩餘可用 **{avail_pledge_safe:,.1f} 萬**")
 
             if max_swap_amt < 1.0:
                 st.warning(f"「{swap_tool}」目前剩餘安全可用額度為 {tool_avail:,.1f} 萬，不足以進行試算。")
@@ -4253,7 +4282,7 @@ elif nav_page == "🏦 金流、負債與置換":
                         f_cash = st.number_input("現金預備金 (萬)", 0.0, 1000.0, float(cfg["cash_reserve"]), 10.0)
                         f_plg_r = st.number_input("質押年利率 (%)", 1.0, 10.0, float(cfg["pledge_rate"]), 0.05)
                         f_fx = st.number_input("短債匯損壓測 (-%)", 0.0, 15.0, float(cfg["fx_drop_pct"]), 1.0)
-                    f_ltv = st.slider("安全質押成數 (%)", 20, 60, int(cfg["safe_ltv"]), 5)
+                    f_target_mr = st.number_input("目標安全維持率 (%｜建議 300%)", 170, 600, int(round(target_mr_pct)), 10, help="建議值 300%（等效 33.3% 成數，股災腰斬 -50% 仍有 150% 維持率）。系統自動反推可借上限。")
                     f_use_real = st.checkbox("使用下方真實持股計算個人金流", value=bool(cfg["use_real_holdings"]))
                     f_inc2x = st.checkbox("回測模式底倉納入正二", value=bool(cfg["include_2x_base"]))
                 else:
@@ -4271,9 +4300,10 @@ elif nav_page == "🏦 金流、負債與置換":
                         f_cash = st.number_input("手頭現金預備金 (萬)", 0.0, 1000.0, float(cfg["cash_reserve"]), 10.0)
                         f_hike = st.number_input("壓力測試：升息幅度 (+%)", 0.0, 3.0, float(cfg["rate_hike_pct"]), 0.25)
 
-                    r2c1, r2c2, r2c3 = st.columns([1.2, 1.0, 1.0])
+                    r2c1, r2c2, r2c3 = st.columns([1.25, 0.95, 1.0])
                     with r2c1:
-                        f_ltv = st.slider("安全質押成數 (%)", 20, 60, int(cfg["safe_ltv"]), 5)
+                        f_target_mr = st.number_input("目標安全維持率 (%｜建議 300%)", 170, 600, int(round(target_mr_pct)), 10, help="建議值 300%（等效 33.3% 成數，股災腰斬 -50% 仍有 150% 維持率）。輸入後自動反推可借上限。")
+                        st.caption(f"↳ 等效成數 **{10000.0 / f_target_mr:.1f}%** ｜ 目前底倉反推可借上限 **{pledge_base_wan / (f_target_mr / 100.0):,.1f} 萬**")
                     with r2c2:
                         f_fx = st.number_input("壓力測試：短債匯損 (-%)", 0.0, 15.0, float(cfg["fx_drop_pct"]), 1.0)
                     with r2c3:
@@ -4393,7 +4423,7 @@ elif nav_page == "🏦 金流、負債與置換":
                 new_cfg = {
                     "salary_monthly": f_salary, "rent_monthly": f_rent, "living_expense": f_living, "cash_reserve": f_cash,
                     "div_0050_pct": cfg["div_0050_pct"], "div_bond_pct": cfg["div_bond_pct"], "fire_multiple": f_fire,
-                    "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "safe_ltv": f_ltv,
+                    "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "target_mr_pct": int(f_target_mr), "safe_ltv": int(round(10000.0 / f_target_mr)),
                     "include_2x_base": f_inc2x, "use_real_holdings": f_use_real,
                     "rate_hike_pct": f_hike, "fx_drop_pct": f_fx,
                     "holdings": h_records, "mortgages": m_records, "personal_loans": p_records, "policy_loans": pol_records,
@@ -5595,13 +5625,31 @@ elif nav_page == "📊 策略回測與圖表":
         val_ver_options = [f"優化策略 ({linked_custom_sym}版)", "優化策略 (00865B)"] if linked_custom_sym != "00865B" else ["優化策略 (00865B)"]
         if is_mobile:
             val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
-            bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+            mc_v1, mc_v2 = st.columns([1.15, 1.05])
+            with mc_v1:
+                bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+            with mc_v2:
+                val_mr_input = st.number_input("目標維持率 (%｜建議300%)", min_value=170, max_value=600, value=int(round(target_mr_pct)), step=10, key="val_target_mr_input")
         else:
-            vc1, vc2 = st.columns([1.2, 1.2])
+            vc1, vc2, vc3 = st.columns([1.15, 1.05, 0.95])
             with vc1:
                 val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
             with vc2:
                 bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
+            with vc3:
+                val_mr_input = st.number_input(
+                    "目標安全維持率 (%｜建議 300%)",
+                    min_value=170, max_value=600,
+                    value=int(round(target_mr_pct)), step=10,
+                    key="val_target_mr_input",
+                    help="建議值 300%（等效 33.3% 成數，股災腰斬 -50% 仍有 150% 維持率）。輸入後自動反推可借金額上限並同步全站設定。"
+                )
+
+        if int(val_mr_input) != int(round(target_mr_pct)):
+            st.session_state["cfg"]["target_mr_pct"] = int(val_mr_input)
+            st.session_state["cfg"]["safe_ltv"] = int(round(10000.0 / int(val_mr_input)))
+            save_finance_config(st.session_state["cfg"])
+            st.rerun()
 
         is_val_custom = (val_strat_ver != "優化策略 (00865B)")
         val_ev_df, val_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if is_val_custom else (linked_res_opt, "00865B")
@@ -5617,16 +5665,17 @@ elif nav_page == "📊 策略回測與圖表":
         df_bar["base_tw_2x"] = np.minimum(df_bar["v_tw_2x"], df_bar["Equity"] * 0.10)
         df_bar["base_us_2x"] = np.minimum(df_bar["v_us_2x"], df_bar["Equity"] * 0.10)
         df_bar["pledge_base_total"] = df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"] + (df_bar["base_tw_2x"] + df_bar["base_us_2x"] if include_2x_base else 0.0)
+        val_target_mr = float(val_mr_input)
+        val_implied_ltv = (100.0 / val_target_mr) * 100.0
         df_bar["max_loan_60"] = df_bar["pledge_base_total"] * 0.60
-        df_bar["safe_loan"] = df_bar["pledge_base_total"] * (safe_ltv / 100.0)
-        maint_ratio = (100.0 / safe_ltv) * 100.0
+        df_bar["safe_loan"] = df_bar["pledge_base_total"] / (val_target_mr / 100.0)
         last_bar = df_bar.iloc[-1]
 
         render_metrics([
             ("最新總資產淨值", f"{last_bar['Equity']/1e4:,.1f} 萬"),
             ("不動底倉市值", f"{last_bar['pledge_base_total']/1e4:,.1f} 萬"),
-            ("最高可貸 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬"),
-            (f"安全額度 ({safe_ltv}%成)", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"維持率 {maint_ratio:.0f}%"),
+            ("券商最高可貸 (6成)", f"{last_bar['max_loan_60']/1e4:,.1f} 萬", "法定上限 167% 維持率", "off"),
+            (f"目標 {val_target_mr:g}% 反推可借上限", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"等效 {val_implied_ltv:.1f}% 成數｜建議 300%"),
         ])
 
         fig_vb = go.Figure()
@@ -5642,16 +5691,16 @@ elif nav_page == "📊 策略回測與圖表":
             b_items.extend([("base_tw_2x", "00685L 底倉", "#0284c7"), ("base_us_2x", "00670L 底倉", "#7c3aed")])
         for col, label, color in b_items:
             fig_pl.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
-        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="最高額度 (60%)", line=dict(color="#facc15", width=2, dash="dash")))
-        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"安全額度 ({safe_ltv}%)", line=dict(color="#f43f5e", width=2.5)))
-        fig_pl.update_layout(title=f"不動底倉資金狀況與可股票質押金額趨勢（萬元 TWD｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="券商最高額度 (60% / 167%維持率)", line=dict(color="#facc15", width=2, dash="dash")))
+        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"目標 {val_target_mr:g}% 維持率可借上限 ({val_implied_ltv:.1f}%成)", line=dict(color="#f43f5e", width=2.5)))
+        fig_pl.update_layout(title=f"不動底倉資金狀況與 {val_target_mr:g}% 維持率反推可借上限趨勢（萬元 TWD｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_pl, mobile_height=330)
 
         is_bond_buf = val_buf_lbl.endswith("B") or val_buf_lbl in ("TLT", "IEF", "SHY", "SGOV", "BND", "AGG", "VGSH", "BIL")
         stress_title = (
-            f"🛡️ 展開：底倉質押維持率壓力測試表（緩衝池：{val_buf_lbl} 短債｜含美元匯損）"
+            f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（緩衝池：{val_buf_lbl} 短債｜含美元匯損）"
             if is_bond_buf
-            else f"🛡️ 展開：底倉質押維持率壓力測試表（緩衝池：{val_buf_lbl} 股票型｜隨股市同步回檔）"
+            else f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（緩衝池：{val_buf_lbl} 股票型｜隨股市同步回檔）"
         )
         with st.expander(stress_title, expanded=not is_mobile):
             scenarios = [("目前 (0%)", 0.00, 0.00), ("中度修正 (-20%)", 0.20, fx_drop_pct / 200.0), ("熊市大跌 (-30%)", 0.30, fx_drop_pct / 100.0), ("極端股災 (-40%)", 0.40, fx_drop_pct / 100.0), ("金融海嘯 (-50%)", 0.50, fx_drop_pct / 100.0)]
@@ -5664,5 +5713,5 @@ elif nav_page == "📊 策略回測與圖表":
                 buf_haircut = fxd if is_bond_buf else drp
                 col_v = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drp) + last_bar["base_bond"] * (1 - buf_haircut) + ((last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drp) if include_2x_base else 0.0)
                 mrs, mrm = (col_v / l_safe * 100) if l_safe > 0 else 0, (col_v / l_max * 100) if l_max > 0 else 0
-                s_rows.append({"壓力情境": lbl, buf_col_header: f"-{buf_haircut*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"安全{safe_ltv}%維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
+                s_rows.append({"壓力情境": lbl, buf_col_header: f"-{buf_haircut*100:.1f}%", "剩餘擔保品(萬)": round(col_v/1e4, 1), f"目標{val_target_mr:g}%基準維持率": round(mrs, 1), "安全狀態": badge(mrs), "借滿60%維持率": round(mrm, 1), "補繳缺口(萬)": round(max(0.0, l_safe * 1.30 - col_v)/1e4, 1)})
             st.dataframe(pd.DataFrame(s_rows), use_container_width=True, hide_index=True)
