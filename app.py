@@ -2456,6 +2456,72 @@ stressed_monthly_need = max(0.0, (cfg["living_expense"] + stressed_debt_pmt) - (
 liquid_buffer_wan = cfg["cash_reserve"] + val_bond_wan * (1 - fx_drop_pct / 100.0)
 months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
 
+# 《槓桿人生》Will 黃士豪：適度槓桿與複利人生五道生存防線量化檢核
+current_mr = (pledge_base_wan / cfg["pledge_used"] * 100.0) if cfg["pledge_used"] > 0 else 999.0
+pledged_2x_val_wan = (
+    sum(x["質押市值(萬)"] for x in holding_details if x["槓桿倍數"] == "2x")
+    if use_real
+    else ((bt_base_tw_2x + bt_base_us_2x) if include_2x_base else 0.0)
+)
+weighted_debt_rate = (
+    (
+        mort_bal_total * avg_mort_rate
+        + pl_bal_total * avg_pl_rate
+        + cfg["pledge_used"] * cfg["pledge_rate"]
+        + policy_used_total * avg_policy_rate
+    ) / total_debt_wan
+    if total_debt_wan > 0
+    else 0.0
+)
+has_bad_debt_to_swap = bool(pl_bal_total > 0 and (avg_pl_rate - min(avg_mort_rate, cfg["pledge_rate"]) >= 0.5))
+
+ll_line1_ok = real_leverage <= target_lev_range[1]
+ll_line2_ok = (cfg["pledge_used"] == 0) or (current_mr >= 200.0 and crash40_mr >= 150.0)
+ll_line2_warn = (cfg["pledge_used"] > 0) and (not ll_line2_ok) and (crash40_mr >= 130.0)
+ll_line3_ok = pledged_2x_val_wan <= 0.1
+ll_line4_ok = months_survived >= 12.0
+ll_line4_warn = (not ll_line4_ok) and (months_survived >= 6.0)
+ll_line5_ok = (not has_bad_debt_to_swap) and (weighted_debt_rate <= 3.5 or total_debt_wan == 0)
+
+leveraged_life_checks = [
+    {
+        "防線": "① 生命週期總槓桿（一票否決）",
+        "核心心法": "槓桿隨財富階梯遞減，超標即一票否決新增負債",
+        "目前現況": f"{real_leverage:.2f}x（階段上限 {target_lev_range[1]:.1f}x）",
+        "狀態": "🟢 通過" if ll_line1_ok else "🔴 超標（一票否決加槓桿）",
+        "pass": ll_line1_ok,
+    },
+    {
+        "防線": "② 質押維持率 200% 安全緩衝",
+        "核心心法": "平時維持率 ≥200%，股災 -40%+匯損後仍遠離 130% 追繳",
+        "目前現況": "無質押負債" if cfg["pledge_used"] == 0 else f"平時 {current_mr:.0f}% ／ 股災-40%後 {crash40_mr:.0f}%",
+        "狀態": "🟢 緩衝充裕" if ll_line2_ok else ("🟡 緩衝偏緊（建議降質押）" if ll_line2_warn else "🔴 觸及追繳紅線"),
+        "pass": ll_line2_ok,
+    },
+    {
+        "防線": "③ 借錢買原型（不設質正二）",
+        "核心心法": "借貸資金只買 1x 原型底倉；2x 正二僅用自有現金輪動",
+        "目前現況": "已設質正二 0.0 萬（純原型擔保）" if ll_line3_ok else f"偵測到設質正二 {pledged_2x_val_wan:,.1f} 萬",
+        "狀態": "🟢 紀律純淨" if ll_line3_ok else "🟡 建議解除正二設質",
+        "pass": ll_line3_ok,
+    },
+    {
+        "防線": "④ 6～12 個月生存預備金",
+        "核心心法": "場外現金＋短債須撐過升息與股災，絕不在低檔被迫砍倉",
+        "目前現況": "現金流可完全自給" if stressed_monthly_need == 0 else f"雙重壓力下可支撐 {months_survived:.1f} 個月",
+        "狀態": "🟢 充裕 (≥12月)" if ll_line4_ok else ("🟡 達標 (6~12月)" if ll_line4_warn else "🔴 不足 6 個月"),
+        "pass": ll_line4_ok or ll_line4_warn,
+    },
+    {
+        "防線": "⑤ 好債置換壞債（正利差紀律）",
+        "核心心法": "優先清償高息信貸，以低利房貸／質押鎖住長期正利差",
+        "目前現況": f"全體負債加權利率 {weighted_debt_rate:.2f}%" + ("（尚有高息信貸可置換）" if has_bad_debt_to_swap else "（無高息壞債）"),
+        "狀態": "🟢 結構健康" if ll_line5_ok else "🟡 有高息壞債可優化",
+        "pass": ll_line5_ok,
+    },
+]
+leveraged_life_pass_cnt = sum(1 for x in leveraged_life_checks if x["pass"])
+
 def get_signal_text(s, p_ref, mu, harv_th, bond_w_cur):
     if s >= harv_th:
         return f"🔴 極高檔 (S ≥ +{harv_th:.2f})：收割正二入短債 / 月存改買短債"
@@ -2525,9 +2591,13 @@ financial_snapshot = {
     "槓桿與三重壓力測試": {
         "整體真實槓桿倍數": round(real_leverage, 2), "FIRE階段與達成率": f"{fire_stage} ({fire_pct:.1f}% / 目標 {fire_target_wan:,.0f}萬)",
         "本階段建議槓桿上限": target_lev_range[1], "升息幅度(%)": rate_hike_pct, "升息後DTI(%)": round(stressed_dti, 1),
+        "平時質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(current_mr, 1),
         "股災40%+匯損後質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(crash40_mr, 1),
         "三重壓力下預備金可撐月數": round(months_survived, 1),
-    }
+    },
+    "槓桿人生五道生存防線_Will黃士豪核心原則": [
+        {"防線": x["防線"], "目前現況": x["目前現況"], "狀態": x["狀態"]} for x in leveraged_life_checks
+    ]
 }
 
 # ==========================================
@@ -2632,6 +2702,19 @@ if nav_page == "🏠 今日決策總覽":
         ("整體真實槓桿", f"{real_leverage:.2f}x", f"股票ETF {port_val_wan:,.0f} 萬", "off"),
         ("股災-40%維持率", mr_disp, "🟢 安全 (≥130%)" if crash40_mr >= 130 else "🔴 觸及追繳", "off"),
     ])
+
+    st.subheader("🛡️ 《槓桿人生》五道生存防線檢核（蓋牌安心指標）")
+    if leveraged_life_pass_cnt == len(leveraged_life_checks):
+        st.success(f"🟢 **五道生存防線全數通過（{leveraged_life_pass_cnt}/5）** — 符合《槓桿人生》「先求活下去，再求賺更多」適度槓桿標準，可安心蓋牌讓複利自己工作。")
+    else:
+        failed_names = [x["防線"] for x in leveraged_life_checks if not x["pass"]]
+        st.warning(f"⚠️ **目前通過 {leveraged_life_pass_cnt}/5 道防線** — 需優先微調：**{'、'.join(failed_names)}**（展開下方檢核表或至 AI 顧問執行「槓桿人生健檢」）。")
+    with st.expander("📋 展開：槓桿人生五道生存防線明細（Will 黃士豪「適度槓桿與複利人生」核心原則）", expanded=False):
+        st.dataframe(
+            pd.DataFrame(leveraged_life_checks)[["防線", "目前現況", "狀態", "核心心法"]],
+            use_container_width=True,
+            hide_index=True,
+        )
 
     st.subheader("⚡ 系統即時重點提示")
     if mort_post_grace_total > mort_pmt_total + 0.05:
@@ -3688,7 +3771,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
     st.title("🤖 AI 財務顧問中樞")
     st.caption("規劃師 × 風控審查員 Critic 雙代理協作，已串聯真實持股、領息日曆與逐筆負債。")
 
-    ai_modes = ["🩺 全方位財務與現金流健檢", "⚖️ 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬", "🧘 納瓦爾長期主義與減法檢核"]
+    ai_modes = ["⚖️ 槓桿人生｜適度槓桿與複利健檢", "🩺 全方位財務與現金流健檢", "💳 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬", "🧘 納瓦爾長期主義與減法檢核"]
     if is_mobile:
         ai_mode = st.selectbox("選擇 AI 顧問診斷主題", ai_modes)
         custom_q = st.text_input("補充你的個人問題（選填）", placeholder="例如：寬限期快結束了，該先還哪一筆？")
@@ -3714,7 +3797,48 @@ elif nav_page == "🤖 AI 財務顧問中樞":
                 user_extra = f"\n使用者額外提問：{custom_q}" if custom_q.strip() else ""
 
                 with st.status("雙代理 AI 顧問正在協作分析...", expanded=True) as status:
-                    if ai_mode == "🧘 納瓦爾長期主義與減法檢核":
+                    if ai_mode == "⚖️ 槓桿人生｜適度槓桿與複利健檢":
+                        st.write("1️⃣ 《槓桿人生》策略架構師 Agent 正在依 Will 黃士豪「適度槓桿與複利人生」核心原則剖析資產負債表...")
+                        planner_prompt = f"""你深諳台灣財經節目《槓桿人生》主持人 Will 黃士豪（NotebookLM 筆記本《適度槓桿與複利人生》）的核心投資哲學：
+1. **「先求活下去，再求賺更多」**：槓桿是加速複利的工具，絕非賭博；任何配置都必須先確保在系統性股災與升息循環中「不斷頭、不被迫低檔砍倉」。
+2. **「生命週期槓桿遞減（財富階梯）」**：累積期善用低利「好債」（房貸增貸、安全底倉質押）放大暴露；隨著淨資產接近財富自由目標，逐步降低槓桿倍數（2.0x → 1.5x → 1.1x），鎖住自由果實。
+3. **「好債 vs 壞債（資金成本階梯與正利差）」**：優先清償高息消費性信貸（壞債），用低利房貸／底倉質押（好債）置換高息負債，拉開「投資報酬率 － 資金成本」的正利差（Positive Carry），並將釋放的自由現金流再投入複利。
+4. **「借錢買原型、不動倉 vs 輪動倉分戶」**：借貸資金僅配置於 1x 原型市值型 ETF 作為質押底倉，不拿借來的錢重押 2x 正二；且「質押不動倉（只進不出）」與「動態輪動倉」嚴格分戶，避免換倉誤賣已設質擔保品。
+5. **「蓋牌安心長抱與資產保全傳承」**：透過一頁式紅綠燈確認安全邊際後，把注意力還給人生與本業複利，並兼顧長期的資產保全與傳承架構。
+
+請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD），為使用者進行深度健檢。{user_extra}
+
+【不可篡改的財務快照】
+{snapshot_str}
+
+【輸出結構（繁體中文、引用真實標的代號與貸款數字、條理分明）】
+1. **生命週期槓桿定位與「一票否決權」判定**：評估目前真實槓桿倍數是否契合所處 FIRE 階段，現階段該「穩健擴張、維持現狀、還是逐步去槓桿」。
+2. **好債／壞債資金成本階梯與置換路線**：點名具體貸款名稱、剩餘本金、利率與寬限期到期月份，指出哪一筆壞債最該優先處理、用哪一種低利工具置換最划算。
+3. **借錢買原型與分戶紀律檢核**：檢視現有真實持股與設質張數結構，給出具體的部位與賬戶隔離優化建議。"""
+                        resp_p, used_p_model = call_gemini_with_retry(client, ai_model_name, planner_prompt, status_cb=st.write)
+                        planner_text = resp_p.text
+
+                        st.write("2️⃣ 風控審查員 Critic Agent 正在以「維持率 200% 安全緩衝 ＋ 6~12 個月生存預備金」嚴格終審...")
+                        critic_prompt = f"""你是一位結合《槓桿人生》生存底線與極度嚴格風控標準的審查員（Critic Agent）。
+請拿著「真實財務快照」審核上方《槓桿人生》策略初稿，確保所有建議都守住不斷頭底線，並能讓使用者「看一眼就安心蓋牌」。
+
+【真實財務快照】
+{snapshot_str}
+
+【《槓桿人生》策略初稿】
+{planner_text}
+
+【強制風控紅線】
+1. **總槓桿一票否決**：整體真實槓桿若超過目前生命週期階段上限，必須一票否決任何新增借貸，優先要求降槓桿。
+2. **質押維持率 200% 安全緩衝**：平時質押維持率建議 ≥ 200%，且股災 -40% 併發匯損後維持率必須 ≥ 150%（最低底線 ≥ 135%，若無質押則通過）。
+3. **6～12 個月生存預備金**：升息與股災減息雙重壓力下，場外現金與短債預備金必須能支撐 ≥ 6 個月（理想 ≥ 12 個月）家庭支出與月付金。
+4. **寬限期懸崖防禦**：升息後 DTI 與未來 10 年寬限期結束後之高峰 DTI 必須 ≤ 45%。
+
+【輸出格式】
+1. **蓋牌安心度總判決**：明確標示「🟢 五道防線穩固，可安心蓋牌長抱」、「🟡 有條件通過，需先完成微調」或「🔴 觸發槓桿紅線，立即降壓」。
+2. **最關鍵的 2 個生存盲點提示**：直指具體數字（維持率缺口、寬限期到期懸崖、壞債利差或預備金月數）。
+3. **蓋牌前必做的 3 步行動清單**：給出這週就能執行的 3 個具體步驟（含金額、標的或貸款處理順序），做完即可安心關掉螢幕。"""
+                    elif ai_mode == "🧘 納瓦爾長期主義與減法檢核":
                         st.write("1️⃣ 納瓦爾視角顧問 Agent 正在檢視你的時間自由度、睡眠品質與槓桿結構...")
                         planner_prompt = f"""你深諳矽谷投資家納瓦爾（Naval Ravikant）的財富哲學：追求時間自由與內心平靜、善用程式碼與長期複利、極度重視「避免毀滅（Avoid Ruin）」、做減法而非盲目忙碌。
 請嚴格根據以下由 Python 系統計算出的真實財務快照（單位：萬元 TWD），直接回答三個納瓦爾式核心拷問。{user_extra}
