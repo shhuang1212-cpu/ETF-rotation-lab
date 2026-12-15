@@ -4452,6 +4452,127 @@ elif nav_page == "🏦 金流、負債與置換":
         )
 
         st.divider()
+        st.subheader("🧱 三層資金防火牆分布堆疊圖（第 0 層 × 第 1 層 × 第 2 層）")
+        st.caption("將全部「場外活存預備金 ＋ 股票ETF投資資產」依職責切分為三道防火牆，並與《槓桿人生》藍圖基準（12個月生存預備＋債務全額對沖＋40/40/20輪動）直觀對照。")
+
+        # 計算第 0 / 1 / 2 層實際金額切分（總和嚴格等於 tier0_cash_wan + port_val_wan，零重複計算）
+        act_t1_pl_wan = min(val_bond_wan, tier1_pl_12m_wan)
+        act_t1_plg_wan = min(max(0.0, val_bond_wan - act_t1_pl_wan), tier1_pledge_match_wan)
+        act_t1_covered_wan = act_t1_pl_wan + act_t1_plg_wan
+        act_t2_bond_wan = max(0.0, val_bond_wan - act_t1_covered_wan)
+        act_t2_total_wan = act_t2_bond_wan + eq_1x_wan + eq_2x_wan
+        total_pool_all_wan = tier0_cash_wan + port_val_wan
+
+        # 藍圖基準配置（12個月生活預備金 ＋ 第1層全額切帳 ＋ 第2層 40%原型 / 40%正二 / 20%策略短債扣除第1層後餘額）
+        bench_t2_bond_wan = max(0.0, port_val_wan * 0.20 - tier1_reserved_total_wan)
+        bench_t2_1x_wan = port_val_wan * 0.40
+        bench_t2_2x_wan = port_val_wan * 0.40
+
+        x_cats = ["實際現有分布", "藍圖建議基準"]
+        fw_traces = [
+            ("第0層｜生活緊急預備金 (活存隔離)", [tier0_cash_wan, tier0_req_12m_wan], "#06b6d4"),
+            ("第1層｜12個月信貸本息預留",      [act_t1_pl_wan, tier1_pl_12m_wan], "#f59e0b"),
+            ("第1層｜質押等額現金牆",          [act_t1_plg_wan, tier1_pledge_match_wan], "#f97316"),
+            ("第2層｜超額自由策略短債",        [act_t2_bond_wan, bench_t2_bond_wan], "#10b981"),
+            ("第2層｜1x 原型核心 (0050/00662)", [eq_1x_wan, bench_t2_1x_wan], "#38bdf8"),
+            ("第2層｜2x 正二輪動 (00685L/00670L)", [eq_2x_wan, bench_t2_2x_wan], "#8b5cf6"),
+        ]
+
+        fig_fw_stack = go.Figure()
+        for tr_name, tr_vals, tr_col in fw_traces:
+            fig_fw_stack.add_trace(
+                go.Bar(
+                    x=x_cats,
+                    y=[round(v, 1) for v in tr_vals],
+                    name=tr_name,
+                    marker_color=tr_col,
+                    text=[f"{v:,.1f}萬" if v >= max(5.0, total_pool_all_wan * 0.035) else "" for v in tr_vals],
+                    textposition="inside",
+                    insidetextanchor="middle",
+                    hovertemplate=f"<b>{tr_name}</b><br>%{{x}}：%{{y:,.1f}} 萬<extra></extra>",
+                )
+            )
+        fig_fw_stack.update_layout(
+            title="細部資金職責堆疊對照（萬元 TWD）",
+            barmode="stack",
+            yaxis_title="萬元 TWD",
+            height=410,
+            hovermode="x unified",
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#111827",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=10.5)),
+            margin=dict(l=50, r=20, t=85, b=35),
+        )
+        fig_fw_stack.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
+
+        # 右側：三層總量「實際水位 vs 安全門檻」並排堆疊對照圖
+        layer_names = ["第 0 層<br>生活緊急預備金", "第 1 層<br>債務對沖緩衝池", "第 2 層<br>雙週量化輪動池"]
+        fig_fw_layer_cmp = go.Figure()
+        fig_fw_layer_cmp.add_trace(
+            go.Bar(
+                x=layer_names,
+                y=[round(tier0_cash_wan, 1), round(act_t1_covered_wan, 1), round(act_t2_total_wan, 1)],
+                name="實際現有金額 (萬)",
+                marker_color=["#06b6d4", "#f59e0b", "#10b981"],
+                text=[f"{tier0_cash_wan:,.1f}萬", f"{act_t1_covered_wan:,.1f}萬", f"{act_t2_total_wan:,.1f}萬"],
+                textposition="outside",
+                hovertemplate="<b>%{x}</b><br>實際現有：%{y:,.1f} 萬<extra></extra>",
+            )
+        )
+        fig_fw_layer_cmp.add_trace(
+            go.Bar(
+                x=layer_names,
+                y=[round(tier0_req_12m_wan, 1), round(tier1_reserved_total_wan, 1), round(bench_t2_1x_wan + bench_t2_2x_wan + bench_t2_bond_wan, 1)],
+                name="藍圖安全／理想門檻 (萬)",
+                marker_color="rgba(148, 163, 184, 0.35)",
+                marker_line=dict(color="#cbd5e1", width=1.2),
+                text=[f"12月 {tier0_req_12m_wan:,.1f}萬", f"應切 {tier1_reserved_total_wan:,.1f}萬", f"基準 {bench_t2_1x_wan + bench_t2_2x_wan + bench_t2_bond_wan:,.1f}萬"],
+                textposition="outside",
+                hovertemplate="<b>%{x}</b><br>藍圖門檻：%{y:,.1f} 萬<extra></extra>",
+            )
+        )
+        max_layer_y = max(
+            tier0_cash_wan, tier0_req_12m_wan,
+            act_t1_covered_wan, tier1_reserved_total_wan,
+            act_t2_total_wan, bench_t2_1x_wan + bench_t2_2x_wan + bench_t2_bond_wan,
+            10.0
+        ) * 1.18
+        fig_fw_layer_cmp.update_layout(
+            title="各層級總金額 vs 安全門檻（萬元 TWD）",
+            barmode="group",
+            yaxis_title="萬元 TWD",
+            yaxis=dict(range=[0, max_layer_y], gridcolor="rgba(148, 163, 184, 0.12)"),
+            height=410,
+            hovermode="x unified",
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#111827",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=10.5)),
+            margin=dict(l=50, r=20, t=85, b=35),
+        )
+
+        if is_mobile:
+            show_chart(fig_fw_stack, mobile_height=360)
+            show_chart(fig_fw_layer_cmp, mobile_height=330)
+        else:
+            fw_c1, fw_c2 = st.columns([1.15, 1.0])
+            with fw_c1:
+                show_chart(fig_fw_stack)
+            with fw_c2:
+                show_chart(fig_fw_layer_cmp)
+
+        t0_share = (tier0_cash_wan / total_pool_all_wan * 100.0) if total_pool_all_wan > 0 else 0.0
+        t1_share = (act_t1_covered_wan / total_pool_all_wan * 100.0) if total_pool_all_wan > 0 else 0.0
+        t2_share = (act_t2_total_wan / total_pool_all_wan * 100.0) if total_pool_all_wan > 0 else 0.0
+        st.caption(
+            f"📊 **三層資金結構占比（總資金池 {total_pool_all_wan:,.1f} 萬）**："
+            f"第 0 層生活預備金 **`{tier0_cash_wan:,.1f} 萬` ({t0_share:.1f}%)** ｜ "
+            f"第 1 層債務對沖緩衝 **`{act_t1_covered_wan:,.1f} 萬` ({t1_share:.1f}%)** ｜ "
+            f"第 2 層量化輪動核心 **`{act_t2_total_wan:,.1f} 萬` ({t2_share:.1f}%)**"
+        )
+
+        st.divider()
         st.subheader("🗓️ 1～12 月預估實領股息日曆")
         months_x = [f"{i}月" for i in range(1, 13)]
         if div_calendar_by_sym and sum(monthly_div_totals) > 0:
