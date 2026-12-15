@@ -4912,7 +4912,7 @@ elif nav_page == "🏦 金流、負債與置換":
                     },
                     key="editor_holdings"
                 )
-                st.caption(f"📊 總市值 **{real_port_val_wan:,.1f} 萬**｜已質押擔保品 **{real_pledge_base_wan:,.1f} 萬**｜年實領股息 **{real_net_div_yr:,.2f} 萬**")
+                st.caption(f"📊 總市值 **{real_port_val_wan:,.1f} 萬**｜已質押擔保品 **{real_wl_pledge_base_wan:,.1f} 萬**｜年實領股息 **{real_net_div_yr:,.2f} 萬**")
 
             with st.container(border=True):
                 st.markdown("##### 🏠 3. 房貸明細表（支援多筆）")
