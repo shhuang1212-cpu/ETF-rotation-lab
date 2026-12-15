@@ -1436,6 +1436,22 @@ def fix_split_anomaly(series, drop_threshold=-0.45):
                 s.iloc[:loc] = s.iloc[:loc] / ratio
     return s
 
+def fix_split_anomaly_ohlc(df_ohlc, drop_threshold=-0.45):
+    need_cols = ["Open", "High", "Low", "Close"]
+    if df_ohlc.empty or not all(c in df_ohlc.columns for c in need_cols):
+        return pd.DataFrame(columns=need_cols)
+    ohlc = df_ohlc[need_cols].dropna().copy()
+    if len(ohlc) < 2:
+        return ohlc
+    rets = ohlc["Close"].pct_change()
+    for dt in rets[rets < drop_threshold].index:
+        loc = ohlc.index.get_loc(dt)
+        if loc > 0 and ohlc["Close"].iloc[loc] > 0:
+            ratio = round(ohlc["Close"].iloc[loc - 1] / ohlc["Close"].iloc[loc])
+            if ratio >= 2:
+                ohlc.iloc[:loc] = ohlc.iloc[:loc] / ratio
+    return ohlc
+
 def backfill_series(target_s, proxy_s):
     target_clean = target_s.dropna()
     proxy_clean = proxy_s.dropna()
@@ -1475,6 +1491,7 @@ def calc_vix_daily_score(daily_s: pd.Series, window: int = 20) -> pd.Series:
 def fetch_and_prepare_data(start_str, end_str):
     fetch_start = (pd.to_datetime(start_str) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
     raw = {}
+    raw_ohlc = {}
     for k, ticker in TICKERS.items():
         df = yf.download(ticker, start=fetch_start, end=end_str, auto_adjust=True, progress=False)
         if df.empty:
@@ -1482,6 +1499,8 @@ def fetch_and_prepare_data(start_str, end_str):
         if isinstance(df.columns, pd.MultiIndex):
             df = df.droplevel(1, axis=1)
         raw[k] = fix_split_anomaly(df["Close"].dropna())
+        if k in ("tw_1x", "qqq"):
+            raw_ohlc[k] = fix_split_anomaly_ohlc(df)
 
     for tgt_k, prx_k in [("tw_2x", "p_tw_2x"), ("us_1x", "qqq"), ("us_2x", "p_us_2x"), ("bond", "p_bond")]:
         if tgt_k in raw and prx_k in raw:
@@ -1505,6 +1524,24 @@ def fetch_and_prepare_data(start_str, end_str):
 
     weekly = daily_df.resample("W-THU").last().dropna()
     weekly["tw_lock"] = tw_anomaly_lock.resample("W-THU").last().reindex(weekly.index).fillna(False)
+
+    for pfx_o, src_k in [("tw", "tw_1x"), ("us", "qqq")]:
+        o_df = raw_ohlc.get(src_k)
+        if o_df is not None and not o_df.empty:
+            w_o = (
+                o_df.resample("W-THU")
+                .agg({"Open": "first", "High": "max", "Low": "min", "Close": "last"})
+                .reindex(weekly.index)
+            )
+            weekly[f"{pfx_o}_open"] = w_o["Open"].fillna(weekly[src_k])
+            weekly[f"{pfx_o}_high"] = w_o["High"].fillna(weekly[src_k])
+            weekly[f"{pfx_o}_low"] = w_o["Low"].fillna(weekly[src_k])
+            weekly[f"{pfx_o}_close"] = w_o["Close"].fillna(weekly[src_k])
+        else:
+            weekly[f"{pfx_o}_open"] = weekly[src_k]
+            weekly[f"{pfx_o}_high"] = weekly[src_k]
+            weekly[f"{pfx_o}_low"] = weekly[src_k]
+            weekly[f"{pfx_o}_close"] = weekly[src_k]
 
     def calc_indicators(series_daily, series_weekly, prefix):
         ma20w = series_weekly.rolling(20).mean()
@@ -2052,8 +2089,56 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
             fig.add_vrect(x0=dates[start_idx], x1=dates[idx], fillcolor=color_map[regimes[start_idx]], layer="below", line_width=0, row=1, col=1)
             start_idx = idx
 
-    fig.add_trace(go.Scatter(x=dates, y=df_price[price_col], name="週四收盤", line=dict(color="#f8fafc", width=1.8)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=dates, y=df_price[ma_col], name="20W MA", line=dict(color="#94a3b8", width=1.2, dash="dash")), row=1, col=1)
+    ohlc_cols = [f"{prefix}_open", f"{prefix}_high", f"{prefix}_low", f"{prefix}_close"]
+    has_ohlc = all(c in df_price.columns for c in ohlc_cols) and df_price[ohlc_cols].notna().all().all()
+    if has_ohlc:
+        o_arr = df_price[f"{prefix}_open"].to_numpy(dtype=float)
+        h_arr = df_price[f"{prefix}_high"].to_numpy(dtype=float)
+        l_arr = df_price[f"{prefix}_low"].to_numpy(dtype=float)
+        c_arr = df_price[f"{prefix}_close"].to_numpy(dtype=float)
+        chg_arr = np.where(o_arr > 0, (c_arr - o_arr) / o_arr * 100.0, 0.0)
+        k_hover_txt = [
+            f"開 {o_arr[i]:.2f} / 高 {h_arr[i]:.2f} / 低 {l_arr[i]:.2f} / 收 {c_arr[i]:.2f} ({chg_arr[i]:+.2f}%)"
+            for i in range(len(dates))
+        ]
+        fig.add_trace(
+            go.Candlestick(
+                x=dates,
+                open=o_arr,
+                high=h_arr,
+                low=l_arr,
+                close=c_arr,
+                name="週 K 線（紅漲綠跌）",
+                increasing=dict(line=dict(color="#ef4444", width=1.0), fillcolor="#ef4444"),
+                decreasing=dict(line=dict(color="#10b981", width=1.0), fillcolor="#10b981"),
+                hoverinfo="skip",
+            ),
+            row=1, col=1
+        )
+        # 透明時間軸對齊錨點：讓同一時間軸游標 (x unified) 同步顯示週K開高低收與漲跌幅
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=c_arr,
+                name="週K線",
+                mode="lines",
+                line=dict(color="rgba(0,0,0,0)", width=0),
+                showlegend=False,
+                customdata=k_hover_txt,
+                hovertemplate="週K: %{customdata}<extra></extra>",
+            ),
+            row=1, col=1
+        )
+    else:
+        fig.add_trace(go.Scatter(x=dates, y=df_price[price_col], name="週四收盤", line=dict(color="#f8fafc", width=1.8)), row=1, col=1)
+    fig.add_trace(
+        go.Scatter(
+            x=dates, y=df_price[ma_col], name="20W MA",
+            line=dict(color="#94a3b8", width=1.2, dash="dash"),
+            hovertemplate="20W MA: %{y:.2f}<extra></extra>",
+        ),
+        row=1, col=1
+    )
 
     if view_mode == "周_ETF轉換策略":
         for mask_k, label, sym, col_hex in [
@@ -2170,6 +2255,21 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
                     ),
                     row=3, col=1
                 )
+            # 補齊無交易週次的透明時間軸錨點，確保同一時間軸游標在任意日期都能與上下圖表完全對齊
+            trade_dt_set = set(pd.to_datetime(m_df["日期"]).unique())
+            non_trade_dates = [d for d in dates if d not in trade_dt_set]
+            if non_trade_dates:
+                fig.add_trace(
+                    go.Scatter(
+                        x=non_trade_dates,
+                        y=[0.0] * len(non_trade_dates),
+                        mode="lines",
+                        line=dict(color="rgba(0,0,0,0)", width=0),
+                        showlegend=False,
+                        hovertemplate="當週操作: 無模擬買賣<extra></extra>",
+                    ),
+                    row=3, col=1
+                )
         else:
             fig.add_trace(
                 go.Scatter(x=[dates[0], dates[-1]], y=[0.0, 0.0], mode="lines", line=dict(color="rgba(0,0,0,0)", width=0), showlegend=False, hoverinfo="skip"),
@@ -2243,8 +2343,18 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
         barmode="relative",
         template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827",
         hovermode="x unified",
+        xaxis_rangeslider_visible=False,
         legend=dict(orientation="h", yanchor="bottom", y=1.022 if show_ret_rows else (1.035 if show_bar_row else 1.045), xanchor="center", x=0.5, font=dict(size=10.5)),
         margin=dict(l=55, r=65 if show_bar_row else 25, t=105 if show_ret_rows else 95, b=30)
+    )
+    fig.update_xaxes(
+        rangeslider_visible=False,
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikedash="solid",
+        spikecolor="rgba(248, 250, 252, 0.55)",
+        spikethickness=1,
     )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
