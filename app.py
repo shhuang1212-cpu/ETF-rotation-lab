@@ -2988,7 +2988,7 @@ if nav_page == "🏠 今日決策總覽":
     elif not (need_action_tw or need_action_us or need_action_dca):
         mr_note_top = "無質押負債" if cfg["pledge_used"] == 0 else f"維持率 {current_mr:.0f}%"
         st.success(
-            f"🟢 **【唯一行動指令：本週無須任何交易，請安心蓋牌】** 系統安全（{mr_note_top}｜真實槓桿 {global_etf_leverage:.2f}x / 上限 {stage_lev_cap:.1f}x），台美股皆處於緩衝觀望區且非月底存股週，讓複利與程式碼自己工作。"
+            f"🟢 **【唯一行動指令：本週無須任何交易，請安心蓋牌】** 系統安全（{mr_note_top}｜真實槓桿 {global_etf_leverage:.2f}x / 上限 {stage_lev_cap:.1f}x），台美股皆處於緩衝觀望區且非月底存股週。你不需要透過『頻繁操作』來證明自己在投資——請關掉螢幕，讓程式碼與複利為你工作。"
         )
     else:
         act_items = []
@@ -3153,6 +3153,13 @@ if nav_page == "🏠 今日決策總覽":
             file_name=f"family_leverage_sop_{latest_date}.txt",
             mime="text/plain",
             use_container_width=is_mobile,
+        )
+
+    with st.expander("🧭 展開：納瓦爾 3 分鐘蓋牌決策閉環（不盯盤操作指南）", expanded=False):
+        st.markdown(
+            "1. **平時每週四收盤後（30 秒）**：檢視本頁頂部唯一行動橫幅、質押維持率與真實槓桿 → 顯示綠燈就直接蓋牌過生活。\n"
+            "2. **觸發加減碼訊號時（2 分鐘）**：至 **「🌡️ 市場氛圍與訊號」** 確認未逆勢接刀 → 依指令下單後至 **「📓 個人投資日誌」** 上傳成交截圖自動記帳。\n"
+            "3. **每季或大跌前夕（5 分鐘）**：進入 **「🏦 個人金流與負債」** 檢視三層防火牆堆疊圖與 -40% 股災維持率，必要時啟動 **「🤖 AI 財務顧問中樞」** 終審。"
         )
 
     st.subheader("🌡️ 市場情緒與質押／融資風控燈號")
@@ -3779,7 +3786,7 @@ elif nav_page == "📰 NRS 情緒觀測":
 # ==========================================
 elif nav_page == "🌡️ 市場氛圍與訊號":
     st.title("🌡️ 市場氛圍與訊號（專屬合體視圖）")
-    st.caption("將 NRS 市場情緒化為垂直背景底色，疊加每週四 S 值輪動／存股訊號；底色看氛圍、點位看動作、常態留透明（完全不動既有回測與 NRS 看板）。")
+    st.caption("底色看氛圍、點位看動作、常態留透明——沒有極端情緒背離的日子，就是專心讓複利發酵的日子（將 NRS 情緒化為垂直背景底色，與每週四 S 值輪動訊號合體共振）。")
 
     nrs_status_av, _, nrs_metrics_av, nrs_metrics_av_err, _, _ = load_nrs_read_only_data()
     if nrs_metrics_av_err:
@@ -4224,7 +4231,7 @@ elif nav_page == "🌡️ 市場氛圍與訊號":
 # ==========================================
 elif nav_page == "🤖 AI 財務顧問中樞":
     st.title("🤖 AI 財務顧問中樞")
-    st.caption("規劃師 × 風控審查員 Critic 雙代理協作，已串聯真實持股、領息日曆與逐筆負債。")
+    st.caption("全天候理性的「第二大腦」：規劃師 × 風控審查員 Critic 雙代理對抗，用不可篡改的真實資產負債數據對抗恐慌與貪婪。")
 
     ai_modes = ["⚖️ 槓桿人生｜適度槓桿與複利健檢", "🩺 全方位財務與現金流健檢", "💳 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬", "🧘 納瓦爾長期主義與減法檢核"]
     if is_mobile:
@@ -4237,6 +4244,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
         with q_col:
             custom_q = st.text_input("補充你的個人問題（選填）", placeholder="例如：寬限期快結束了，我該優先還掉哪一筆信貸或用質押置換？")
 
+    st.info("🧘 **納瓦爾五年不看盤拷問**：如果接下來 5 年你不能打開這個網站、也不能做任何短線調整，這份配置（含寬限期到期後的月付高峰與維持率）還能讓你每晚安穩入睡嗎？")
     with st.expander("🔍 查看將送給 AI 的即時量化快照 (JSON)", expanded=False):
         st.json(financial_snapshot)
 
@@ -4391,6 +4399,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 # ==========================================
 elif nav_page == "🏦 個人金流與負債":
     st.title("🏦 個人金流、負債與資金活用")
+    st.caption("資本是無許可槓桿，前提是「先求活下去，再求賺更多」：先用第 0 層活存與第 1 層短債築起防洪堤，第 2 層才是可安心承受波動的自由子彈。")
     sub_flow, sub_swap, sub_edit = st.tabs(["💸 金流與10年月付金", "🔄 債務置換試算", "⚙️ 編輯持股與負債 (v3.6)"])
 
     with sub_flow:
@@ -4453,7 +4462,7 @@ elif nav_page == "🏦 個人金流與負債":
 
         st.divider()
         st.subheader("🧱 三層資金防火牆分布堆疊圖（第 0 層 × 第 1 層 × 第 2 層）")
-        st.caption("將全部「場外活存預備金 ＋ 股票ETF投資資產」依職責切分為三道防火牆，並與《槓桿人生》藍圖基準（12個月生存預備＋債務全額對沖＋40/40/20輪動）直觀對照。")
+        st.caption("先用第 0 層活存與第 1 層短債築起防洪堤，剩下的第 2 層才是你可以放心承受波動的自由子彈（對照《槓桿人生》12個月生存預備＋債務全額對沖＋40/40/20輪動基準）。")
 
         # 計算第 0 / 1 / 2 層實際金額切分（總和嚴格等於 tier0_cash_wan + port_val_wan，零重複計算）
         act_t1_pl_wan = min(val_bond_wan, tier1_pl_12m_wan)
@@ -5027,7 +5036,7 @@ elif nav_page == "🏦 個人金流與負債":
 # ==========================================
 elif nav_page == "📓 個人投資日誌":
     st.title("📓 個人投資日誌")
-    st.caption("支援多券商帳戶管理（總合與分帳戶即時聯動）、上傳截圖 AI 自動辨識記帳、含息淨值與時間加權 MDD%、情緒／紀律歸因與可收合 AI 覆盤。")
+    st.caption("把每一次交易摩擦轉化為可複利的決策演算法：不以事後漲跌論成敗，只問下單那一刻內心是否平靜且符合原則（支援『觀望』記錄忍住不追高的隱形避險報酬）。")
 
     acct_list = list(cfg.get("investment_accounts", DEFAULT_FIN_CONFIG["investment_accounts"]))
     journal_list = cfg.get("investment_journal", [])
@@ -5817,6 +5826,7 @@ elif nav_page == "📓 個人投資日誌":
 # ==========================================
 elif nav_page == "📊 策略與回測":
     st.title("📊 十年策略回測與訊號圖表")
+    st.caption("你不需要預測下一次股災何時發生；你只需要確認當它發生時，雙週 Z-score 再平衡規則會自動把恐慌變成便宜的籌碼。")
     t_perf, t_tw, t_us, t_val = st.tabs(["📈 績效總表與淨值圖", "🇹🇼 0050.TW 訊號圖", "🇺🇸 QQQ 訊號圖", "💰 實際金額與質押"])
 
     def resample_by_freq(df_in, freq_label):
