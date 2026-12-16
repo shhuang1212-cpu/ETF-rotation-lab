@@ -187,6 +187,9 @@ DEFAULT_FIN_CONFIG = {
     "cash_reserve": 120.0,
     "emergency_bank_note": "第0層生活預備金存放於高利活存主帳戶（完全隔離、絕不質押）",
     "emergency_contact": "配偶／家人緊急聯絡與券商營業員專線（請填寫備忘）",
+    "enable_bull_harvest_withdraw": True,
+    "harvest_withdraw_ratio": 50,
+    "withdraw_target_purpose": "撥入彰化停車場設備／三層老透天裝修或家庭生活周轉金",
     "mortgages": [
         {"名稱": "自住房貸", "房屋估值(萬)": 1800.0, "原始貸款(萬)": 900.0, "起貸日期": "2023-01-01", "年期(年)": 30, "寬限期(年)": 3, "年利率(%)": 2.25}
     ],
@@ -210,8 +213,8 @@ DEFAULT_FIN_CONFIG = {
     ]
 }
 
-SCALAR_INT_FIELDS = {"fire_multiple", "safe_ltv", "target_mr_pct"}
-SCALAR_BOOL_FIELDS = {"include_2x_base", "use_real_holdings", "include_mortgage_in_etf_lev"}
+SCALAR_INT_FIELDS = {"fire_multiple", "safe_ltv", "target_mr_pct", "harvest_withdraw_ratio"}
+SCALAR_BOOL_FIELDS = {"include_2x_base", "use_real_holdings", "include_mortgage_in_etf_lev", "enable_bull_harvest_withdraw"}
 SCALAR_FLOAT_FIELDS = {
     "salary_monthly", "rent_monthly", "div_0050_pct", "div_bond_pct",
     "living_expense", "rate_hike_pct", "fx_drop_pct", "pledge_used",
@@ -246,6 +249,8 @@ def sanitize_config(raw_cfg):
     clean["safe_ltv"] = int(round(10000.0 / clean["target_mr_pct"]))
     clean["emergency_bank_note"] = str(raw_cfg.get("emergency_bank_note") or DEFAULT_FIN_CONFIG["emergency_bank_note"]).strip()
     clean["emergency_contact"] = str(raw_cfg.get("emergency_contact") or DEFAULT_FIN_CONFIG["emergency_contact"]).strip()
+    clean["harvest_withdraw_ratio"] = int(min(100, max(0, clean.get("harvest_withdraw_ratio", 50))))
+    clean["withdraw_target_purpose"] = str(raw_cfg.get("withdraw_target_purpose") or DEFAULT_FIN_CONFIG["withdraw_target_purpose"]).strip()
 
     if "mortgages" in raw_cfg and isinstance(raw_cfg["mortgages"], list):
         clean["mortgages"] = [
@@ -1741,7 +1746,7 @@ def prepare_custom_buffer_column(base_df: pd.DataFrame, symbol_raw: str, start_s
     return out_df, meta["symbol"], notice_txt, None
 
 
-def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0, buffer_col="bond", risk_overlay=None):
+def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0, buffer_col="bond", risk_overlay=None, harvest_withdraw_ratio=0.0):
     p0 = df.iloc[0]
     asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
     buf_price_col = buffer_col if buffer_col in df.columns else "bond"
@@ -1777,6 +1782,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     twr_tw = 1.0
     twr_us = 1.0
     total_invested = total_init
+    cum_withdrawn = 0.0
+    last_withdraw_idx = -99
     trade_count = 0
     history = []
     sim_trades = []
@@ -2001,12 +2008,29 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                 for prefix, a2, harv_th in [("tw", "tw_2x", params["harvest_tw"]), ("us", "us_2x", params["harvest_us"])]:
                     if prefix == "tw" and row["tw_lock"]:
                         continue
-                    if row[f"{prefix}_S"] >= harv_th and bond_w < 0.20:
-                        harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
-                        if swap_asset(a2, "bond", harvest, row[a2], row[buf_price_col], pool_tag=prefix, op_cat="週轉換", reason_zh="高檔收割入緩衝池"):
-                            ev[f"{prefix}_harvest"] = True
-                        val = {k: shares[k] * row[price_col_map[k]] for k in shares}
-                        bond_w = val["bond"] / sum(val.values())
+                    if row[f"{prefix}_S"] >= harv_th:
+                        if bond_w < 0.20:
+                            harvest = min(total_eq * 0.05, val[a2] * 0.25, (0.20 - bond_w) * total_eq)
+                            if swap_asset(a2, "bond", harvest, row[a2], row[buf_price_col], pool_tag=prefix, op_cat="週轉換", reason_zh="高檔收割入緩衝池"):
+                                ev[f"{prefix}_harvest"] = True
+                            val = {k: shares[k] * row[price_col_map[k]] for k in shares}
+                            bond_w = val["bond"] / sum(val.values())
+                        elif harvest_withdraw_ratio > 0 and (i - last_withdraw_idx) >= 4:
+                            # 緩衝池已滿 20% 且通過 4 週冷卻期：將超額正二收割部分轉為免賣原型底倉的自製股息提領
+                            raw_surplus_harv = min(total_eq * 0.05, val[a2] * 0.20)
+                            withdraw_amt = raw_surplus_harv * float(harvest_withdraw_ratio)
+                            if withdraw_amt >= 1000 and shares[a2] * row[a2] >= withdraw_amt:
+                                sell_cost_a2 = avg_cost[a2] if avg_cost[a2] > 0 else row[a2]
+                                sell_roi_a2 = ((row[a2] - sell_cost_a2) / sell_cost_a2 * 100.0) if sell_cost_a2 > 0 else 0.0
+                                shares[a2] = max(0.0, shares[a2] - (withdraw_amt / row[a2]))
+                                net_cash_out = withdraw_amt * (1 - fee_rate - tax_rate)
+                                cum_withdrawn += net_cash_out
+                                last_withdraw_idx = i
+                                trade_count += 1
+                                ev[f"{prefix}_harvest"] = True
+                                _record_leg(prefix, a2, "賣", withdraw_amt, row[a2], "週轉換", f"★牛市超額收割提領({harvest_withdraw_ratio*100:.0f}%)", sell_roi=sell_roi_a2)
+                                val = {k: shares[k] * row[price_col_map[k]] for k in shares}
+                                bond_w = val["bond"] / sum(val.values()) if sum(val.values()) > 0 else 0.0
 
                 triggers_t1 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue1"]]
                 triggers_t2 = [(p, a2) for p, a2 in [("tw", "tw_2x"), ("us", "us_2x")] if row[f"{p}_S"] <= params["rescue2"]]
@@ -2049,7 +2073,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
         prev_eq_tw = eq_tw_now
         prev_eq_us = eq_us_now
         rec = {
-            "Date": date, "Equity": final_eq, "Invested": total_invested,
+            "Date": date, "Equity": final_eq, "Withdrawn": cum_withdrawn, "Total_Wealth": final_eq + cum_withdrawn, "Invested": total_invested,
             "Equity_tw": eq_tw_now, "Invested_tw": inv_tw, "TWR_tw": twr_tw,
             "Equity_us": eq_us_now, "Invested_us": inv_us, "TWR_us": twr_us,
             "w_tw_1x": final_val["tw_1x"] / final_eq if final_eq > 0 else 0.0,
@@ -2076,14 +2100,25 @@ def calc_metrics(res_df, trade_count, name):
     mdd = res_df["Drawdown"].min()
     inv_last = res_df["Invested"].iloc[-1]
     eq_last = res_df["Equity"].iloc[-1]
-    total_roi = (eq_last / inv_last) - 1 if inv_last > 0 else 0.0
+    wd_last = float(res_df["Withdrawn"].iloc[-1]) if "Withdrawn" in res_df.columns else 0.0
+    tot_wealth = eq_last + wd_last
+    total_roi = (tot_wealth / inv_last) - 1 if inv_last > 0 else 0.0
+    yrs_span = max(0.5, (res_df.index[-1] - res_df.index[0]).days / 365.25)
+    avg_eq = float(valid_eq.mean()) if not valid_eq.empty else eq_last
+    ann_synth_yield = ((wd_last / yrs_span) / avg_eq * 100.0) if (wd_last > 0 and avg_eq > 0) else 0.0
     ann_vol = ret_series.std() * np.sqrt(52) if len(ret_series) > 1 else 0.0
     sharpe = (ret_series.mean() * 52) / ann_vol if ann_vol > 0 else 0.0
     return {
-        "策略名稱": name, "總投入本金 (萬)": round(inv_last / 10000, 1),
-        "期末總資產 (萬)": round(eq_last / 10000, 1), "累積報酬率 (%)": round(total_roi * 100, 2),
-        "最大回撤 MDD (%)": round(mdd * 100, 2), "年化波動率 (%)": round(ann_vol * 100, 2),
-        "夏普值 (Sharpe)": round(sharpe, 2), "總交易次數": trade_count
+        "策略名稱": name,
+        "總投入本金 (萬)": round(inv_last / 10000, 1),
+        "期末帳面資產 (萬)": round(eq_last / 10000, 1),
+        "累計提領現金 (萬)": round(wd_last / 10000, 1),
+        "含提領總財富 (萬)": round(tot_wealth / 10000, 1),
+        "含提領總報酬 (%)": round(total_roi * 100, 2),
+        "年均自製股息率 (%)": round(ann_synth_yield, 2),
+        "最大回撤 MDD (%)": round(mdd * 100, 2),
+        "夏普值 (Sharpe)": round(sharpe, 2),
+        "總交易次數": trade_count,
     }
 
 def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_title, params,
@@ -2623,6 +2658,8 @@ tier1_ok = tier1_bond_cover_ok and pledge_under_20pct_ok
 # 第 2 層：雙週量化輪動核心（扣除第 1 層切帳後的超額自由策略子彈）
 tier2_free_bond_wan = max(0.0, val_bond_wan - tier1_reserved_total_wan)
 tier2_core_invest_wan = max(0.0, port_val_wan - tier1_reserved_total_wan)
+tier2_target_bond_wan = tier2_core_invest_wan * 0.20
+tier2_surplus_bond_wan = max(0.0, tier2_free_bond_wan - tier2_target_bond_wan)
 
 # ==========================================================
 # 【藍圖核心二】總槓桿一票否決權（Global Leverage Risk Override）與生命週期閘門
@@ -2749,6 +2786,28 @@ def get_signal_text(s, p_ref, mu, harv_th, bond_w_cur, sym_1x_lbl="0050", sym_2x
 
 tw_sig_txt = get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw, latest_bond_w, "0050", "00685L")
 us_sig_txt = get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us, latest_bond_w, "00662", "00670L")
+
+# ==========================================================
+# 【藍圖核心五】牛市超額收割自動提領現金流（Synthetic Dividend 三道安全閘門 ＋ 提領閥）
+# ==========================================================
+enable_bull_withdraw = bool(cfg.get("enable_bull_harvest_withdraw", True))
+withdraw_alpha_pct = float(cfg.get("harvest_withdraw_ratio", 50))
+withdraw_alpha = withdraw_alpha_pct / 100.0
+withdraw_purpose_note = str(cfg.get("withdraw_target_purpose") or DEFAULT_FIN_CONFIG["withdraw_target_purpose"]).strip()
+
+# 估算過去 10 年以目前部位規模按比例換算的「年均牛市自製股息（萬/月）」
+res_opt_synth_ref, _ = run_backtest(data, "optimized", opt_params, harvest_withdraw_ratio=withdraw_alpha)
+bt_synth_yrs = max(1.0, (res_opt_synth_ref.index[-1] - res_opt_synth_ref.index[0]).days / 365.25)
+bt_synth_end_tot = float(res_opt_synth_ref["Equity"].iloc[-1] + res_opt_synth_ref["Withdrawn"].iloc[-1])
+bt_synth_wd_rate_yr = (float(res_opt_synth_ref["Withdrawn"].iloc[-1]) / bt_synth_yrs / bt_synth_end_tot) if bt_synth_end_tot > 0 else 0.0
+est_synth_div_m_wan = round((port_val_wan * bt_synth_wd_rate_yr) / 12.0, 2) if enable_bull_withdraw else 0.0
+
+# 三道安全閘門即時檢核
+gate1_bull_signal = (latest["tw_S"] >= opt_harvest_tw) or (latest["us_S"] >= opt_harvest_us)
+gate2_firewall_full = tier1_ok
+gate3_buffer_surplus = (tier2_surplus_bond_wan > 0.5) and (not leverage_override_locked) and (cfg["pledge_used"] == 0 or current_mr >= 350.0)
+bull_withdraw_ready = enable_bull_withdraw and gate1_bull_signal and gate2_firewall_full and gate3_buffer_surplus
+bull_withdraw_now_wan = round(tier2_surplus_bond_wan * withdraw_alpha, 1) if bull_withdraw_ready else 0.0
 diff_tw = (latest["tw_1x"] / latest["tw_ma20w"] - 1) * 100
 diff_us = (latest["qqq"] / latest["us_ma20w"] - 1) * 100
 
@@ -2876,7 +2935,12 @@ financial_snapshot = {
         "第1層_應切帳短債總額": round(tier1_reserved_total_wan, 1),
         "第1層_質押佔投資資產比例(%)": round(pledge_to_port_pct, 1),
         "第2層_超額自由00865B子彈": round(tier2_free_bond_wan, 1),
+        "第2層_突破20%溢出短債": round(tier2_surplus_bond_wan, 1),
         "第2層_核心輪動池淨值": round(tier2_core_invest_wan, 1),
+        "牛市超額收割提領閥狀態": "🟢 三道閘門全開（可提領）" if bull_withdraw_ready else "🔒 關閉中（未同時滿足高檔S值與20%短債溢出）",
+        "本期建議自製股息提領(萬)": bull_withdraw_now_wan,
+        "歷史回測推算月均自製股息(萬)": est_synth_div_m_wan,
+        "提領資金預設用途": withdraw_purpose_note,
     },
     "市場位階與訊號": {
         "台股0050_S值": round(float(latest["tw_S"]), 2),
@@ -2989,6 +3053,11 @@ if nav_page == "🏠 今日決策總覽":
         mr_note_top = "無質押負債" if cfg["pledge_used"] == 0 else f"維持率 {current_mr:.0f}%"
         st.success(
             f"🟢 **【唯一行動指令：本週無須任何交易，請安心蓋牌】** 系統安全（{mr_note_top}｜真實槓桿 {global_etf_leverage:.2f}x / 上限 {stage_lev_cap:.1f}x），台美股皆處於緩衝觀望區且非月底存股週。你不需要透過『頻繁操作』來證明自己在投資——請關掉螢幕，讓程式碼與複利為你工作。"
+        )
+    elif bull_withdraw_ready and bull_withdraw_now_wan >= 0.5:
+        st.success(
+            f"💰 **【唯一行動指令：牛市超額收割＋自製股息提領】** 台美股已達極高檔且第 1 層防火牆 100% 滿額、自由短債溢出 `{tier2_surplus_bond_wan:,.1f} 萬`！"
+            f"依 `{withdraw_alpha_pct:g}%` 分流閥，可免賣原型底倉直接提領 **`{bull_withdraw_now_wan:,.1f} 萬元`**（用途：{withdraw_purpose_note}），其餘繼續留作熊市抄底子彈。"
         )
     else:
         act_items = []
@@ -4410,17 +4479,41 @@ elif nav_page == "🏦 個人金流與負債":
             save_finance_config(st.session_state["cfg"])
             st.rerun()
 
+        inc_synth_cf = st.checkbox(
+            f"💰 計入牛市超額收割自製股息（依 {withdraw_alpha_pct:g}% 提領閥估算：+{est_synth_div_m_wan:,.2f} 萬/月｜{withdraw_purpose_note}）",
+            value=False,
+            key="flow_include_synth_div",
+            help="開啟後將十年回測推算之月均牛市超額收割提領金額併入被動現金流與桑基圖（僅在高檔收割且防火牆滿額時單向開啟）。"
+        )
+        active_synth_m = est_synth_div_m_wan if inc_synth_cf else 0.0
+        disp_total_inc_m = total_income_m + active_synth_m
+        disp_free_cf_m = free_cf_m + active_synth_m
+        disp_dti_pct = (total_debt_pmt_m / disp_total_inc_m * 100.0) if disp_total_inc_m > 0 else 0.0
+        disp_passive_m = cfg["rent_monthly"] + div_m + active_synth_m
+        disp_passive_cov = (disp_passive_m / total_debt_pmt_m * 100.0) if total_debt_pmt_m > 0 else 100.0
+
         nhi_note = f"已扣健保 {nhi_fee_yr:.2f}萬/年" if nhi_fee_yr > 0 else "免扣健保"
         render_metrics([
-            ("每月自由現金流", f"{free_cf_m:,.2f} 萬", "足夠 4~6 萬存股" if free_cf_m >= 6.0 else ("足夠 4 萬存股" if free_cf_m >= 4.0 else "低於 4 萬基準")),
-            ("負債收支比 DTI", f"{dti_pct:.1f}%", "🟢 安全" if dti_pct < 40 else ("🟡 警戒" if dti_pct <= 50 else "🔴 過高"), "off"),
+            ("每月自由現金流", f"{disp_free_cf_m:,.2f} 萬", "足夠 4~6 萬存股" if disp_free_cf_m >= 6.0 else ("足夠 4 萬存股" if disp_free_cf_m >= 4.0 else "低於 4 萬基準")),
+            ("負債收支比 DTI", f"{disp_dti_pct:.1f}%", "🟢 安全" if disp_dti_pct < 40 else ("🟡 警戒" if disp_dti_pct <= 50 else "🔴 過高"), "off"),
             ("整體真實槓桿", f"{real_leverage:.2f}x", f"淨資產 {net_worth_wan:,.0f} 萬", "off"),
-            ("被動收入覆蓋率", f"{passive_cov_pct:.1f}%", f"實領 {cfg['rent_monthly'] + div_m:,.2f} 萬/月｜{nhi_note}"),
+            ("被動收入覆蓋率", f"{disp_passive_cov:.1f}%", f"實領 {disp_passive_m:,.2f} 萬/月｜{nhi_note}"),
         ])
-        st.caption(f"🔎 目前口徑：**{asset_source_label}**（股票ETF市值 {port_val_wan:,.1f} 萬、質押擔保品 {pledge_base_wan:,.1f} 萬、月均實領股息 {div_m:,.2f} 萬）")
+        st.caption(f"🔎 目前口徑：**{asset_source_label}**（股票ETF市值 {port_val_wan:,.1f} 萬、質押擔保品 {pledge_base_wan:,.1f} 萬、月均實領股息 {div_m:,.2f} 萬" + (f" ＋ 牛市自製股息 {active_synth_m:,.2f} 萬" if active_synth_m > 0 else "") + "）")
 
-        labels = ["薪資收入", "房屋租金", "實領 ETF 股息", "每月總收入", "固定生活費", "房貸總月繳", "信貸總月繳", "質押與保單息", "存股餘裕"]
-        n_colors = ["#06b6d4", "#10b981", "#22c55e", "#3b82f6", "#a855f7", "#ef4444", "#8b5cf6", "#f59e0b", "#eab308"]
+        with st.expander("💰 展開：牛市超額收割提領閥即時檢核（三道安全閘門）", expanded=bull_withdraw_ready):
+            g1_txt = f"🟢 已達極高檔（台股 S={latest['tw_S']:+.2f} / 美股 S={latest['us_S']:+.2f}）" if gate1_bull_signal else f"⚪ 未達極高檔（台股 S={latest['tw_S']:+.2f} / 美股 S={latest['us_S']:+.2f}，門檻 +2.20/+2.00）"
+            g2_txt = f"🟢 已 100% 滿額（短債折價後 {bond_after_fx_wan:,.1f} 萬 ≥ 應切帳 {tier1_reserved_total_wan:,.1f} 萬）" if gate2_firewall_full else f"🟡 尚有缺口（短債折價後 {bond_after_fx_wan:,.1f} 萬 < 應切帳 {tier1_reserved_total_wan:,.1f} 萬）"
+            g3_txt = f"🟢 自由短債溢出 {tier2_surplus_bond_wan:,.1f} 萬（維持率與槓桿安全）" if gate3_buffer_surplus else f"⚪ 尚無 20% 溢出短債（自由短債 {tier2_free_bond_wan:,.1f} 萬 / 20% 基準 {tier2_target_bond_wan:,.1f} 萬）"
+            st.markdown("\n".join([
+                f"- **閘門 ① 高檔收割訊號**：{g1_txt}",
+                f"- **閘門 ② 第 1 層防火牆滿額**：{g2_txt}",
+                f"- **閘門 ③ 第 2 層 20% 溢出與風控**：{g3_txt}",
+                f"- **本期可提領自製股息**：**`{bull_withdraw_now_wan:,.1f} 萬元`**（分流比例 `{withdraw_alpha_pct:g}%`｜用途：{withdraw_purpose_note}）",
+            ]))
+
+        labels = ["薪資收入", "房屋租金", "實領 ETF 股息", "每月總收入", "固定生活費", "房貸總月繳", "信貸總月繳", "質押與保單息", "存股／資產周轉餘裕", "牛市自製股息"]
+        n_colors = ["#06b6d4", "#10b981", "#22c55e", "#3b82f6", "#a855f7", "#ef4444", "#8b5cf6", "#f59e0b", "#eab308", "#f472b6"]
         src, tgt, vals, l_cols = [], [], [], []
         def add_l(s, t, v, c):
             if v > 0.01:
@@ -4428,11 +4521,12 @@ elif nav_page == "🏦 個人金流與負債":
         add_l(0, 3, cfg["salary_monthly"], "rgba(6,182,212,0.45)")
         add_l(1, 3, cfg["rent_monthly"], "rgba(16,185,129,0.45)")
         add_l(2, 3, div_m, "rgba(34,197,94,0.45)")
+        add_l(9, 3, active_synth_m, "rgba(244,114,182,0.50)")
         add_l(3, 4, cfg["living_expense"], "rgba(168,85,247,0.45)")
         add_l(3, 5, mort_pmt_total, "rgba(239,68,68,0.45)")
         add_l(3, 6, pl_pmt_total, "rgba(139,92,246,0.45)")
         add_l(3, 7, other_int_m, "rgba(245,158,11,0.45)")
-        add_l(3, 8, max(0.0, free_cf_m), "rgba(234,179,8,0.55)")
+        add_l(3, 8, max(0.0, disp_free_cf_m), "rgba(234,179,8,0.55)")
 
         fig_sankey = go.Figure(data=[go.Sankey(node=dict(pad=18, thickness=18, label=labels, color=n_colors), link=dict(source=src, target=tgt, value=vals, color=l_cols))])
         fig_sankey.update_layout(title="每月現金流向圖（萬元 TWD）", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", font=dict(size=12, color="#f8fafc"), margin=dict(l=15, r=15, t=45, b=15))
@@ -4867,6 +4961,9 @@ elif nav_page == "🏦 個人金流與負債":
                     f_mort_lev = st.checkbox("ETF淨槓桿分母扣除全數房貸", value=bool(cfg.get("include_mortgage_in_etf_lev", False)))
                     f_em_bank = st.text_input("第0層生活預備金存放位置", value=str(cfg.get("emergency_bank_note", DEFAULT_FIN_CONFIG["emergency_bank_note"])))
                     f_em_contact = st.text_input("緊急聯絡與券商備忘", value=str(cfg.get("emergency_contact", DEFAULT_FIN_CONFIG["emergency_contact"])))
+                    f_en_wd = st.checkbox("啟用牛市超額收割自動提領現金流", value=bool(cfg.get("enable_bull_harvest_withdraw", True)))
+                    f_wd_ratio = st.slider("高檔超額收割提領比例 (%)", 0, 100, int(cfg.get("harvest_withdraw_ratio", 50)), 5)
+                    f_wd_purpose = st.text_input("提領資金用途備忘", value=str(cfg.get("withdraw_target_purpose", DEFAULT_FIN_CONFIG["withdraw_target_purpose"])))
                 else:
                     r1c1, r1c2, r1c3, r1c4 = st.columns(4)
                     with r1c1:
@@ -4898,6 +4995,14 @@ elif nav_page == "🏦 個人金流與負債":
                         f_em_bank = st.text_input("第0層生活預備金存放位置（防單點失效卡）", value=str(cfg.get("emergency_bank_note", DEFAULT_FIN_CONFIG["emergency_bank_note"])))
                     with r3c2:
                         f_em_contact = st.text_input("緊急聯絡與券商營業員備忘（防單點失效卡）", value=str(cfg.get("emergency_contact", DEFAULT_FIN_CONFIG["emergency_contact"])))
+
+                    r4c1, r4c2, r4c3 = st.columns([1.05, 1.05, 1.30])
+                    with r4c1:
+                        f_en_wd = st.checkbox("啟用牛市超額收割自動提領現金流", value=bool(cfg.get("enable_bull_harvest_withdraw", True)), help="當 S 值達極高檔且短債緩衝池已滿 20% 時，自動提領部分收割獲利作為自製股息")
+                    with r4c2:
+                        f_wd_ratio = st.slider("高檔超額收割提領比例 (%)", 0, 100, int(cfg.get("harvest_withdraw_ratio", 50)), 5, help="建議 50%：一半留入短債當抄底子彈，一半轉出為現金流")
+                    with r4c3:
+                        f_wd_purpose = st.text_input("提領資金用途備忘", value=str(cfg.get("withdraw_target_purpose", DEFAULT_FIN_CONFIG["withdraw_target_purpose"])))
 
             with st.container(border=True):
                 st.markdown("##### 📈 2. 現有股票／ETF 持股明細表（含平均成本與質押張數）")
@@ -5015,6 +5120,7 @@ elif nav_page == "🏦 個人金流與負債":
                     "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "target_mr_pct": int(f_target_mr), "safe_ltv": int(round(10000.0 / f_target_mr)),
                     "include_2x_base": f_inc2x, "use_real_holdings": f_use_real, "include_mortgage_in_etf_lev": f_mort_lev,
                     "emergency_bank_note": f_em_bank, "emergency_contact": f_em_contact,
+                    "enable_bull_harvest_withdraw": f_en_wd, "harvest_withdraw_ratio": int(f_wd_ratio), "withdraw_target_purpose": f_wd_purpose,
                     "rate_hike_pct": f_hike, "fx_drop_pct": f_fx,
                     "holdings": h_records, "mortgages": m_records, "personal_loans": p_records, "policy_loans": pol_records,
                     "investment_accounts": cfg.get("investment_accounts", DEFAULT_FIN_CONFIG["investment_accounts"]),
@@ -6049,19 +6155,38 @@ elif nav_page == "📊 策略與回測":
 
             p_res_1x,         p_tc_1x         = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             p_res_2x,         p_tc_2x         = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            use_ll_bt_overlay = st.checkbox(
-                f"🛡️ 套用《槓桿人生》風控分流（真實槓桿≥{stage_lev_cap:.1f}x 鎖正二 ＋ 維持率≤350% 低檔改買 1x 原型補擔保品）",
-                value=False,
-                key="perf_use_ll_overlay",
-                help="開啟後，回測引擎在總槓桿超標或維持率偏低時，自動將低檔抄底由正二切換為 1x 原型補擔保品。"
-            )
+            if is_mobile:
+                use_ll_bt_overlay = st.checkbox(
+                    f"🛡️ 套用《槓桿人生》風控分流（真實槓桿≥{stage_lev_cap:.1f}x 鎖正二 ＋ 維持率≤350% 低檔改買 1x 原型補擔保品）",
+                    value=False,
+                    key="perf_use_ll_overlay",
+                )
+                bt_wd_pct = st.slider("💰 牛市超額收割提領比例 (%｜短債滿20%後啟動)", 0, 100, int(cfg.get("harvest_withdraw_ratio", 50)) if cfg.get("enable_bull_harvest_withdraw", True) else 0, 5, key="perf_bt_wd_pct")
+            else:
+                ov_c1, ov_c2 = st.columns([1.45, 1.0])
+                with ov_c1:
+                    use_ll_bt_overlay = st.checkbox(
+                        f"🛡️ 套用《槓桿人生》風控分流（真實槓桿≥{stage_lev_cap:.1f}x 鎖正二 ＋ 維持率≤350% 低檔改買 1x 原型補擔保品）",
+                        value=False,
+                        key="perf_use_ll_overlay",
+                        help="開啟後，回測引擎在總槓桿超標或維持率偏低時，自動將低檔抄底由正二切換為 1x 原型補擔保品。"
+                    )
+                with ov_c2:
+                    bt_wd_pct = st.slider(
+                        "💰 牛市超額收割提領比例 (%｜短債滿20%後啟動)",
+                        0, 100,
+                        int(cfg.get("harvest_withdraw_ratio", 50)) if cfg.get("enable_bull_harvest_withdraw", True) else 0,
+                        5,
+                        key="perf_bt_wd_pct",
+                        help="設為 0% 代表全部留倉複利；設為 50% 代表高檔收割且短債達 20% 上限後，將一半超額獲利轉出為免賣原型底倉的自製股息。"
+                    )
             bt_risk_ov = (
                 {"ext_debt_twd": external_invest_debt_wan * 1e4, "lev_cap": stage_lev_cap, "pledge_twd": cfg["pledge_used"] * 1e4}
                 if use_ll_bt_overlay
                 else None
             )
-            p_res_opt,        p_tc_opt        = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov)
-            p_res_opt_custom, p_tc_opt_custom = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov)
+            p_res_opt,        p_tc_opt        = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt_custom, p_tc_opt_custom = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
 
             linked_data, linked_res_1x, linked_res_2x, linked_res_opt, linked_res_opt_custom, linked_custom_sym = (
                 sub_data, p_res_1x, p_res_2x, p_res_opt, p_res_opt_custom, custom_sym_disp
@@ -6105,6 +6230,15 @@ elif nav_page == "📊 策略與回測":
                     rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
                     w_line = 2.4 if nm in ("優化策略", CUSTOM_STRAT_KEY) else 1.6
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=disp_lbl, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
+                    if bt_wd_pct > 0 and nm in ("優化策略", CUSTOM_STRAT_KEY) and "Withdrawn" in rdf.columns and float(rdf["Withdrawn"].iloc[-1]) > 0:
+                        fig_comb.add_trace(
+                            go.Scatter(
+                                x=rdf.index, y=rdf["Withdrawn"] / 1e4,
+                                name=f"{disp_lbl} 累計已提領現金", legendgroup="p",
+                                line=dict(color="#facc15" if nm == "優化策略" else "#fb7185", dash="dot", width=2.0),
+                            ),
+                            row=1, col=1,
+                        )
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm == CUSTOM_STRAT_KEY else 1.5)), row=2, col=1)
 
                 if show_alloc:
