@@ -6003,7 +6003,10 @@ elif nav_page == "📊 策略與回測":
     linked_res_opt = res_opt
     linked_res_opt_custom = res_opt
     linked_res_opt_7etf = res_opt
+    linked_res_opt_7etf_custom = res_opt
     linked_custom_sym = "00878"
+    linked_strat_mode = "兩者都選"
+    linked_active_versions = []
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
     def render_return_trend_charts(strat_map_in, selected_strats_in, start_ts_in, freq_key: str):
@@ -6031,15 +6034,15 @@ elif nav_page == "📊 策略與回測":
                 continue
             rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
             df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
-            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)", "七檔優化策略 (含00935/00830)")
+            is_opt_line = nm.startswith("五檔優化") or nm.startswith("七檔優化")
             fig_cum.add_trace(
                 go.Scatter(
                     x=df_r.index,
                     y=df_r["cum_roi"],
                     name=disp_lbl,
                     line=dict(color=col_hex, width=2.4 if is_opt_line else 1.6, dash=dash_t),
-                    fill="tozeroy" if nm == "優化策略" else None,
-                    fillcolor="rgba(16, 185, 129, 0.08)" if nm == "優化策略" else None,
+                    fill="tozeroy" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
+                    fillcolor="rgba(16, 185, 129, 0.08)" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
                 )
             )
         fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
@@ -6062,16 +6065,16 @@ elif nav_page == "📊 策略與回測":
                 continue
             rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
             df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
-            ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)", "七檔優化策略 (含00935/00830)")
+            ann_color = "#38bdf8" if nm == "五檔優化策略 (00865B)" else col_hex
+            is_opt_line = nm.startswith("五檔優化") or nm.startswith("七檔優化")
             fig_ann.add_trace(
                 go.Scatter(
                     x=df_r.index,
                     y=df_r["ann_roi"],
                     name=disp_lbl,
                     line=dict(color=ann_color, width=2.4 if is_opt_line else 1.6, dash=dash_t),
-                    fill="tozeroy" if nm == "優化策略" else None,
-                    fillcolor="rgba(56, 189, 248, 0.08)" if nm == "優化策略" else None,
+                    fill="tozeroy" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
+                    fillcolor="rgba(56, 189, 248, 0.08)" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
                 )
             )
         fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
@@ -6099,60 +6102,40 @@ elif nav_page == "📊 策略與回測":
         "TLT（美國20年公債）": "TLT",
         "✏️ 自行輸入代號...": "__CUSTOM__",
     }
-    CUSTOM_STRAT_KEY = "優化策略 (自訂緩衝池)"
-    SEVEN_STRAT_KEY = "七檔優化策略 (含00935/00830)"
+    STRAT_MODE_OPTS = [
+        "五檔策略 (20:20 / 20:20 / 20)",
+        "七檔策略 (15:10:15 / 15:10:15 / 20)",
+        "兩者都選 (五檔 × 七檔同步對照)",
+    ]
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY]
+            # Step 1 & Step 2
             if is_mobile:
-                time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
-                selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
-                buf_preset_lbl = st.selectbox("🎯 自訂緩衝池標的（取代原 00865B）", list(CUSTOM_BUF_PRESETS.keys()), index=0, key="perf_custom_buf_preset")
+                time_preset = st.selectbox("📅 Step 1：選擇回測區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
+                strat_mode_choice = st.radio("🧭 Step 2：選擇執行模擬的策略架構", STRAT_MODE_OPTS, index=2, key="perf_strat_mode")
+            else:
+                s12_c1, s12_c2 = st.columns([1.05, 2.35])
+                with s12_c1:
+                    time_preset = st.selectbox("📅 Step 1：選擇回測區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
+                with s12_c2:
+                    strat_mode_choice = st.radio("🧭 Step 2：選擇執行模擬的策略架構（連動後方訊號圖與質押試算）", STRAT_MODE_OPTS, index=2, horizontal=True, key="perf_strat_mode")
+
+            use_5etf_mode = strat_mode_choice.startswith("五檔") or strat_mode_choice.startswith("兩者都選")
+            use_7etf_mode = strat_mode_choice.startswith("七檔") or strat_mode_choice.startswith("兩者都選")
+
+            # Step 3: 選擇緩衝池 ETF 標的
+            if is_mobile:
+                buf_preset_lbl = st.selectbox("🎯 Step 3：選擇緩衝池 ETF 標的（取代原 00865B）", list(CUSTOM_BUF_PRESETS.keys()), index=0, key="perf_custom_buf_preset")
                 if CUSTOM_BUF_PRESETS[buf_preset_lbl] == "__CUSTOM__":
                     custom_buf_input = st.text_input("輸入台／美股代號（如 00929、00830、VOO、SCHD）", value="00878", key="perf_custom_buf_text")
                 else:
                     custom_buf_input = CUSTOM_BUF_PRESETS[buf_preset_lbl]
-                mc1, mc2 = st.columns(2)
-                with mc1:
-                    perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
-                with mc2:
-                    perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan")
-                with st.expander("💰 展開：五檔優化策略初始資金 (萬元)", expanded=False):
-                    ic1, ic2 = st.columns(2)
-                    with ic1:
-                        init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
-                        init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00685L")
-                        init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B")
-                    with ic2:
-                        init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
-                        init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
-                with st.expander("🧩 展開：七檔優化策略初始資金 (15/10/15 + 15/10/15 + 20 萬元)", expanded=False):
-                    sc1, sc2 = st.columns(2)
-                    with sc1:
-                        init7_0050   = st.number_input("🇹🇼 0050 (15%｜萬)",   0.0, 5000.0, 15.0, 5.0, key="init7_0050")
-                        init7_00685L = st.number_input("🇹🇼 00685L (10%｜萬)", 0.0, 5000.0, 10.0, 5.0, key="init7_00685L")
-                        init7_00935  = st.number_input("🇹🇼 00935 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00935")
-                        init7_00865B = st.number_input("🛡️ 00865B (20%｜萬)", 0.0, 5000.0, 20.0, 5.0, key="init7_00865B")
-                    with sc2:
-                        init7_00662  = st.number_input("🇺🇸 00662 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00662")
-                        init7_00670L = st.number_input("🇺🇸 00670L (10%｜萬)", 0.0, 5000.0, 10.0, 5.0, key="init7_00670L")
-                        init7_00830  = st.number_input("🇺🇸 00830 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00830")
             else:
-                fc1, fc2, fc3, fc4 = st.columns([1.00, 1.55, 0.72, 0.72])
-                with fc1:
-                    time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
-                with fc2:
-                    selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
-                with fc3:
-                    perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan", help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。")
-                with fc4:
-                    perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
-
                 bc1, bc2 = st.columns([1.35, 1.65])
                 with bc1:
                     buf_preset_lbl = st.selectbox(
-                        "🎯 自訂緩衝池標的（以優化策略為基底，取代原本 00865B 短債部位與條件）",
+                        "🎯 Step 3：選擇緩衝池 ETF 標的（取代原 00865B 短債部位與條件）",
                         list(CUSTOM_BUF_PRESETS.keys()),
                         index=0,
                         key="perf_custom_buf_preset",
@@ -6163,44 +6146,122 @@ elif nav_page == "📊 策略與回測":
                     else:
                         custom_buf_input = CUSTOM_BUF_PRESETS[buf_preset_lbl]
                         st.markdown("<div style='height: 30px;'></div>", unsafe_allow_html=True)
-                        st.caption(f"目前自訂緩衝池：**{custom_buf_input}**（保留原 00865B「優化策略」，同步對照）")
+                        st.caption(f"目前自訂緩衝池：**{custom_buf_input}**（保留原 00865B 短債版，同步對照）")
 
-                st.markdown("**💰 五檔優化策略初始資金（萬元 TWD｜20 / 20 / 20 / 20 / 20）**")
-                ic1, ic2, ic3, ic4, ic5 = st.columns(5)
-                with ic1:
-                    init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
-                with ic2:
-                    init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
-                with ic3:
-                    init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00685L")
-                with ic4:
-                    init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
-                with ic5:
-                    init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (自訂緩衝池)」配置為你選擇的緩衝標的。")
+            custom_sym_preview = str(custom_buf_input or "").strip().upper().replace(".TW", "").replace(".TWO", "") or "00878"
+            FIVE_BASE_KEY = "五檔優化策略 (00865B)"
+            FIVE_CUST_KEY = f"五檔優化策略 ({custom_sym_preview}版)"
+            SEVEN_BASE_KEY = "七檔優化策略 (00865B)"
+            SEVEN_CUST_KEY = f"七檔優化策略 ({custom_sym_preview}版)"
 
-                st.markdown("**🧩 七檔優化策略初始資金（萬元 TWD｜台股池 15/10/15 ＋ 美股池 15/10/15 ＋ 緩衝池 20）**")
-                sc1, sc2, sc3, sc4, sc5, sc6, sc7 = st.columns(7)
-                with sc1:
-                    init7_0050   = st.number_input("🇹🇼 0050 (15%)",   0.0, 5000.0, 15.0, 5.0, key="init7_0050")
-                with sc2:
-                    init7_00685L = st.number_input("🇹🇼 00685L (10%)", 0.0, 5000.0, 10.0, 5.0, key="init7_00685L")
-                with sc3:
-                    init7_00935  = st.number_input("🇹🇼 00935 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00935")
-                with sc4:
-                    init7_00662  = st.number_input("🇺🇸 00662 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00662")
-                with sc5:
-                    init7_00670L = st.number_input("🇺🇸 00670L (10%)", 0.0, 5000.0, 10.0, 5.0, key="init7_00670L")
-                with sc6:
-                    init7_00830  = st.number_input("🇺🇸 00830 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00830")
-                with sc7:
-                    init7_00865B = st.number_input("🛡️ 00865B (20%)", 0.0, 5000.0, 20.0, 5.0, key="init7_00865B")
+            all_strats = ["0050+00662", "00685L + 00670L"]
+            if use_5etf_mode:
+                all_strats.append(FIVE_BASE_KEY)
+                if custom_sym_preview != "00865B":
+                    all_strats.append(FIVE_CUST_KEY)
+            if use_7etf_mode:
+                all_strats.append(SEVEN_BASE_KEY)
+                if custom_sym_preview != "00865B":
+                    all_strats.append(SEVEN_CUST_KEY)
+
+            # Step 4 & Step 5
+            if is_mobile:
+                selected_strats = st.multiselect("💼 Step 4：選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
+                mc1, mc2 = st.columns(2)
+                with mc1:
+                    perf_dca_tw_wan = st.number_input("🇹🇼 Step 5：台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
+                with mc2:
+                    perf_dca_us_wan = st.number_input("🇺🇸 Step 5：美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan")
+            else:
+                s45_c1, s45_c2, s45_c3 = st.columns([2.10, 0.72, 0.72])
+                with s45_c1:
+                    selected_strats = st.multiselect("💼 Step 4：選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
+                with s45_c2:
+                    perf_dca_tw_wan = st.number_input("🇹🇼 Step 5：台股月存(萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan", help="每月投入台股池金額；大跌加碼時自動以 1.5 倍投入。")
+                with s45_c3:
+                    perf_dca_us_wan = st.number_input("🇺🇸 Step 5：美股月存(萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan", help="每月投入美股池金額；大跌加碼時自動以 1.5 倍投入。")
+
+            # 依 Step 2 所選策略動態顯示初始資金輸入列
+            init_0050 = float(st.session_state.get("init_0050", 20.0))
+            init_00662 = float(st.session_state.get("init_00662", 20.0))
+            init_00685L = float(st.session_state.get("init_00685L", 20.0))
+            init_00670L = float(st.session_state.get("init_00670L", 20.0))
+            init_00865B = float(st.session_state.get("init_00865B", 20.0))
+
+            init7_0050 = float(st.session_state.get("init7_0050", 15.0))
+            init7_00685L = float(st.session_state.get("init7_00685L", 10.0))
+            init7_00935 = float(st.session_state.get("init7_00935", 15.0))
+            init7_00662 = float(st.session_state.get("init7_00662", 15.0))
+            init7_00670L = float(st.session_state.get("init7_00670L", 10.0))
+            init7_00830 = float(st.session_state.get("init7_00830", 15.0))
+            init7_00865B = float(st.session_state.get("init7_00865B", 20.0))
+
+            if use_5etf_mode:
+                if is_mobile:
+                    with st.expander("💰 展開：五檔優化策略初始資金 (20:20 / 20:20 / 20 萬元)", expanded=False):
+                        ic1, ic2 = st.columns(2)
+                        with ic1:
+                            init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, init_0050, 5.0, key="init_0050")
+                            init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, init_00685L, 5.0, key="init_00685L")
+                            init_00865B = st.number_input(f"00865B / {custom_sym_preview} (萬)", 0.0, 5000.0, init_00865B, 5.0, key="init_00865B")
+                        with ic2:
+                            init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, init_00662, 5.0, key="init_00662")
+                            init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, init_00670L, 5.0, key="init_00670L")
+                else:
+                    st.markdown("**💰 五檔優化策略初始資金（萬元 TWD｜20 : 20 / 20 : 20 / 20）**")
+                    ic1, ic2, ic3, ic4, ic5 = st.columns(5)
+                    with ic1:
+                        init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, init_0050, 5.0, key="init_0050")
+                    with ic2:
+                        init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, init_00662, 5.0, key="init_00662")
+                    with ic3:
+                        init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, init_00685L, 5.0, key="init_00685L")
+                    with ic4:
+                        init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, init_00670L, 5.0, key="init_00670L")
+                    with ic5:
+                        init_00865B = st.number_input(f"00865B / {custom_sym_preview} (萬)", 0.0, 5000.0, init_00865B, 5.0, key="init_00865B", help="在「00865B 版」配置為短債；在「自訂緩衝版」配置為 Step 3 選擇的緩衝標的。")
+
+            if use_7etf_mode:
+                if is_mobile:
+                    with st.expander("🧩 展開：七檔優化策略初始資金 (15:10:15 / 15:10:15 / 20 萬元)", expanded=False):
+                        sc1, sc2 = st.columns(2)
+                        with sc1:
+                            init7_0050   = st.number_input("🇹🇼 0050 (15%｜萬)",   0.0, 5000.0, init7_0050, 5.0, key="init7_0050")
+                            init7_00685L = st.number_input("🇹🇼 00685L (10%｜萬)", 0.0, 5000.0, init7_00685L, 5.0, key="init7_00685L")
+                            init7_00935  = st.number_input("🇹🇼 00935 (15%｜萬)",  0.0, 5000.0, init7_00935, 5.0, key="init7_00935")
+                            init7_00865B = st.number_input(f"🛡️ 00865B / {custom_sym_preview} (20%｜萬)", 0.0, 5000.0, init7_00865B, 5.0, key="init7_00865B")
+                        with sc2:
+                            init7_00662  = st.number_input("🇺🇸 00662 (15%｜萬)",  0.0, 5000.0, init7_00662, 5.0, key="init7_00662")
+                            init7_00670L = st.number_input("🇺🇸 00670L (10%｜萬)", 0.0, 5000.0, init7_00670L, 5.0, key="init7_00670L")
+                            init7_00830  = st.number_input("🇺🇸 00830 (15%｜萬)",  0.0, 5000.0, init7_00830, 5.0, key="init7_00830")
+                else:
+                    st.markdown("**🧩 七檔優化策略初始資金（萬元 TWD｜台股池 15:10:15 ＋ 美股池 15:10:15 ＋ 緩衝池 20）**")
+                    sc1, sc2, sc3, sc4, sc5, sc6, sc7 = st.columns(7)
+                    with sc1:
+                        init7_0050   = st.number_input("🇹🇼 0050 (15%)",   0.0, 5000.0, init7_0050, 5.0, key="init7_0050")
+                    with sc2:
+                        init7_00685L = st.number_input("🇹🇼 00685L (10%)", 0.0, 5000.0, init7_00685L, 5.0, key="init7_00685L")
+                    with sc3:
+                        init7_00935  = st.number_input("🇹🇼 00935 (15%)",  0.0, 5000.0, init7_00935, 5.0, key="init7_00935")
+                    with sc4:
+                        init7_00662  = st.number_input("🇺🇸 00662 (15%)",  0.0, 5000.0, init7_00662, 5.0, key="init7_00662")
+                    with sc5:
+                        init7_00670L = st.number_input("🇺🇸 00670L (10%)", 0.0, 5000.0, init7_00670L, 5.0, key="init7_00670L")
+                    with sc6:
+                        init7_00830  = st.number_input("🇺🇸 00830 (15%)",  0.0, 5000.0, init7_00830, 5.0, key="init7_00830")
+                    with sc7:
+                        init7_00865B = st.number_input(f"🛡️ 00865B/{custom_sym_preview}", 0.0, 5000.0, init7_00865B, 5.0, key="init7_00865B")
 
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
             total_init7_wan = init7_0050 + init7_00685L + init7_00935 + init7_00662 + init7_00670L + init7_00830 + init7_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(
-                f"📌 五檔初始本金：**{total_init_wan:,.1f} 萬** ｜ 七檔初始本金：**{total_init7_wan:,.1f} 萬**（00935／00830 上市前區間已自動無縫回補） ｜ 常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）"
-            )
+            cap_parts = []
+            if use_5etf_mode:
+                cap_parts.append(f"五檔初始本金：**{total_init_wan:,.1f} 萬**")
+            if use_7etf_mode:
+                cap_parts.append(f"七檔初始本金：**{total_init7_wan:,.1f} 萬**（00935／00830 上市前區間已自動無縫回補）")
+            cap_parts.append(f"常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）")
+            st.caption("📌 " + " ｜ ".join(cap_parts))
 
             min_dt, max_dt = data.index[0].date(), data.index[-1].date()
             if time_preset == "全部 (十年)":
@@ -6220,7 +6281,7 @@ elif nav_page == "📊 策略與回測":
 
         if sel_start >= sel_end:
             st.error("起始日必須早於結束日，請重新調整時間區間。")
-        elif total_init_wan <= 0 and total_init7_wan <= 0 and total_dca_wan <= 0:
+        elif (use_5etf_mode and total_init_wan <= 0 and total_dca_wan <= 0) and (use_7etf_mode and total_init7_wan <= 0 and total_dca_wan <= 0):
             st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
         else:
             custom_init_alloc = {"tw_1x": init_0050 * 1e4, "us_1x": init_00662 * 1e4, "tw_2x": init_00685L * 1e4, "us_2x": init_00670L * 1e4, "bond": init_00865B * 1e4}
@@ -6231,6 +6292,13 @@ elif nav_page == "📊 策略與回測":
                 "us_1x": init7_00662 * 1e4,
                 "us_2x": init7_00670L * 1e4,
                 "us_semi": init7_00830 * 1e4,
+                "bond": init7_00865B * 1e4,
+            }
+            base_alloc_for_bench = custom_init_alloc if use_5etf_mode else {
+                "tw_1x": (init7_0050 + init7_00935) * 1e4,
+                "tw_2x": init7_00685L * 1e4,
+                "us_1x": (init7_00662 + init7_00830) * 1e4,
+                "us_2x": init7_00670L * 1e4,
                 "bond": init7_00865B * 1e4,
             }
             custom_dca_tw, custom_dca_us = perf_dca_tw_wan * 1e4, perf_dca_us_wan * 1e4
@@ -6248,10 +6316,8 @@ elif nav_page == "📊 策略與回測":
             elif custom_buf_notice:
                 st.info(f"ℹ️ {custom_buf_notice}")
 
-            custom_strat_display = f"優化策略 ({custom_sym_disp}版)"
-
-            p_res_1x,         p_tc_1x         = run_backtest(sub_data, "baseline_1x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
-            p_res_2x,         p_tc_2x         = run_backtest(sub_data, "baseline_2x", init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_1x,         p_tc_1x         = run_backtest(sub_data, "baseline_1x", init_alloc=base_alloc_for_bench, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
+            p_res_2x,         p_tc_2x         = run_backtest(sub_data, "baseline_2x", init_alloc=base_alloc_for_bench, dca_tw=custom_dca_tw, dca_us=custom_dca_us)
             if is_mobile:
                 use_ll_bt_overlay = st.checkbox(
                     f"🛡️ 套用《槓桿人生》風控分流（真實槓桿≥{stage_lev_cap:.1f}x 鎖正二 ＋ 維持率≤350% 低檔改買 1x 原型補擔保品）",
@@ -6282,55 +6348,66 @@ elif nav_page == "📊 策略與回測":
                 if use_ll_bt_overlay
                 else None
             )
-            p_res_opt,        p_tc_opt        = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
-            p_res_opt_custom, p_tc_opt_custom = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
-            p_res_opt_7etf,   p_tc_opt_7etf   = run_backtest(sub_data, "optimized_7etf", opt_params, init_alloc=custom_init_alloc_7etf, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt,             p_tc_opt             = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt_custom,      p_tc_opt_custom      = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt_7etf,        p_tc_opt_7etf        = run_backtest(sub_data, "optimized_7etf", opt_params, init_alloc=custom_init_alloc_7etf, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt_7etf_custom, p_tc_opt_7etf_custom = run_backtest(sub_data_custom, "optimized_7etf", opt_params, init_alloc=custom_init_alloc_7etf, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
 
-            linked_data, linked_res_1x, linked_res_2x, linked_res_opt, linked_res_opt_custom, linked_res_opt_7etf, linked_custom_sym = (
-                sub_data, p_res_1x, p_res_2x, p_res_opt, p_res_opt_custom, p_res_opt_7etf, custom_sym_disp
-            )
+            linked_data = sub_data
+            linked_res_1x = p_res_1x
+            linked_res_2x = p_res_2x
+            linked_res_opt = p_res_opt
+            linked_res_opt_custom = p_res_opt_custom
+            linked_res_opt_7etf = p_res_opt_7etf
+            linked_res_opt_7etf_custom = p_res_opt_7etf_custom
+            linked_custom_sym = custom_sym_disp
+            linked_strat_mode = strat_mode_choice
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
+
+            # 建立供後續分頁（0050訊號圖、QQQ訊號圖、實際金額與質押）連動的策略版本清單
+            linked_active_versions = []
+            if use_7etf_mode:
+                if custom_sym_disp != "00865B":
+                    linked_active_versions.append((f"七檔優化 ({custom_sym_disp}版)", p_res_opt_7etf_custom, custom_sym_disp, True, "#38bdf8"))
+                linked_active_versions.append(("七檔優化 (00865B)", p_res_opt_7etf, "00865B", True, "#0ea5e9"))
+            if use_5etf_mode:
+                if custom_sym_disp != "00865B":
+                    linked_active_versions.append((f"五檔優化 ({custom_sym_disp}版)", p_res_opt_custom, custom_sym_disp, False, "#ec4899"))
+                linked_active_versions.append(("五檔優化 (00865B)", p_res_opt, "00865B", False, "#10b981"))
 
             if not selected_strats:
                 st.warning("請至少選擇一個投資組合以顯示績效總表與趨勢圖。")
             else:
                 strat_map = {
-                    "0050+00662":       (p_res_1x,         p_tc_1x,         "#94a3b8", "dash",  "0050+00662"),
-                    "00685L + 00670L":  (p_res_2x,         p_tc_2x,         "#f59e0b", "solid", "00685L + 00670L"),
-                    "優化策略":           (p_res_opt,        p_tc_opt,        "#10b981", "solid", "優化策略 (00865B)"),
-                    CUSTOM_STRAT_KEY:   (p_res_opt_custom, p_tc_opt_custom, "#ec4899", "solid", custom_strat_display),
-                    SEVEN_STRAT_KEY:    (p_res_opt_7etf,   p_tc_opt_7etf,   "#38bdf8", "solid", SEVEN_STRAT_KEY),
+                    "0050+00662":       (p_res_1x,              p_tc_1x,              "#94a3b8", "dash",  "0050+00662"),
+                    "00685L + 00670L":  (p_res_2x,              p_tc_2x,              "#f59e0b", "solid", "00685L + 00670L"),
+                    FIVE_BASE_KEY:      (p_res_opt,             p_tc_opt,             "#10b981", "solid", FIVE_BASE_KEY),
+                    FIVE_CUST_KEY:      (p_res_opt_custom,      p_tc_opt_custom,      "#ec4899", "solid", FIVE_CUST_KEY),
+                    SEVEN_BASE_KEY:     (p_res_opt_7etf,        p_tc_opt_7etf,        "#0ea5e9", "solid", SEVEN_BASE_KEY),
+                    SEVEN_CUST_KEY:     (p_res_opt_7etf_custom, p_tc_opt_7etf_custom, "#38bdf8", "dash",  SEVEN_CUST_KEY),
                 }
 
-                st.caption(f"🔎 顯示區間：{linked_range_str}")
-                st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], strat_map[nm][4]) for nm in selected_strats]), use_container_width=True, hide_index=True)
+                st.caption(f"🔎 顯示區間：{linked_range_str} ｜ 策略架構：**{strat_mode_choice}**")
+                st.dataframe(pd.DataFrame([calc_metrics(strat_map[nm][0], strat_map[nm][1], strat_map[nm][4]) for nm in selected_strats if nm in strat_map]), use_container_width=True, hide_index=True)
 
-                has_opt_bond = "優化策略" in selected_strats
-                has_opt_custom = CUSTOM_STRAT_KEY in selected_strats
-                has_opt_7etf = SEVEN_STRAT_KEY in selected_strats
-                show_alloc = has_opt_bond or has_opt_custom or has_opt_7etf
+                opt_selected_list = [nm for nm in selected_strats if nm in (FIVE_BASE_KEY, FIVE_CUST_KEY, SEVEN_BASE_KEY, SEVEN_CUST_KEY)]
+                show_alloc = len(opt_selected_list) > 0
 
-                alloc_candidates = []
-                if has_opt_7etf:
-                    alloc_candidates.append(SEVEN_STRAT_KEY)
-                if has_opt_bond:
-                    alloc_candidates.append("優化策略 (00865B)")
-                if has_opt_custom:
-                    alloc_candidates.append(custom_strat_display)
-
-                if len(alloc_candidates) > 1:
-                    alloc_choice = st.radio("動態配置佔比圖顯示：", alloc_candidates, horizontal=True, key="perf_alloc_choice")
-                elif len(alloc_candidates) == 1:
-                    alloc_choice = alloc_candidates[0]
+                if len(opt_selected_list) > 1:
+                    alloc_choice = st.radio("動態配置佔比圖顯示：", opt_selected_list, horizontal=True, key="perf_alloc_choice")
+                elif len(opt_selected_list) == 1:
+                    alloc_choice = opt_selected_list[0]
                 else:
-                    alloc_choice = "優化策略 (00865B)"
+                    alloc_choice = SEVEN_BASE_KEY if use_7etf_mode else FIVE_BASE_KEY
 
-                if alloc_choice == SEVEN_STRAT_KEY:
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_7etf, "00865B", "#34d399"
-                elif alloc_choice == custom_strat_display:
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_custom, custom_sym_disp, "#f472b6"
+                if alloc_choice == SEVEN_CUST_KEY:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col, alloc_is_7 = p_res_opt_7etf_custom, custom_sym_disp, "#f472b6", True
+                elif alloc_choice == SEVEN_BASE_KEY:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col, alloc_is_7 = p_res_opt_7etf, "00865B", "#34d399", True
+                elif alloc_choice == FIVE_CUST_KEY:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col, alloc_is_7 = p_res_opt_custom, custom_sym_disp, "#f472b6", False
                 else:
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt, "00865B", "#34d399"
+                    alloc_df, alloc_buf_lbl, alloc_buf_col, alloc_is_7 = p_res_opt, "00865B", "#34d399", False
                 alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
 
                 if show_alloc:
@@ -6339,33 +6416,35 @@ elif nav_page == "📊 策略與回測":
                     fig_comb = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)"))
 
                 for nm in selected_strats:
+                    if nm not in strat_map:
+                        continue
                     rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
-                    w_line = 2.4 if nm in ("優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) else 1.6
+                    is_opt_m = nm in (FIVE_BASE_KEY, FIVE_CUST_KEY, SEVEN_BASE_KEY, SEVEN_CUST_KEY)
+                    w_line = 2.4 if is_opt_m else 1.6
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=disp_lbl, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
-                    if bt_wd_pct > 0 and nm in ("優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) and "Withdrawn" in rdf.columns and float(rdf["Withdrawn"].iloc[-1]) > 0:
-                        wd_col_map = {"優化策略": "#facc15", CUSTOM_STRAT_KEY: "#fb7185", SEVEN_STRAT_KEY: "#7dd3fc"}
+                    if bt_wd_pct > 0 and is_opt_m and "Withdrawn" in rdf.columns and float(rdf["Withdrawn"].iloc[-1]) > 0:
                         fig_comb.add_trace(
                             go.Scatter(
                                 x=rdf.index, y=rdf["Withdrawn"] / 1e4,
                                 name=f"{disp_lbl} 累計已提領現金", legendgroup="p",
-                                line=dict(color=wd_col_map.get(nm, "#facc15"), dash="dot", width=2.0),
+                                line=dict(color="#facc15", dash="dot", width=1.8),
                             ),
                             row=1, col=1,
                         )
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm in (CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) else 1.5)), row=2, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if is_opt_m else 1.5)), row=2, col=1)
 
                 if show_alloc:
                     alloc_layers = [
                         ("w_tw_1x", "0050", "#38bdf8"),
                         ("w_tw_2x", "00685L", "#0284c7"),
                     ]
-                    if alloc_choice == SEVEN_STRAT_KEY and "w_tw_tech" in alloc_df.columns:
+                    if alloc_is_7 and "w_tw_tech" in alloc_df.columns:
                         alloc_layers.append(("w_tw_tech", "00935", "#2dd4bf"))
                     alloc_layers.extend([
                         ("w_us_1x", "00662", "#a78bfa"),
                         ("w_us_2x", "00670L", "#7c3aed"),
                     ])
-                    if alloc_choice == SEVEN_STRAT_KEY and "w_us_semi" in alloc_df.columns:
+                    if alloc_is_7 and "w_us_semi" in alloc_df.columns:
                         alloc_layers.append(("w_us_semi", "00830", "#f59e0b"))
                     alloc_layers.append(("w_bond", alloc_buf_lbl, alloc_buf_col))
                     for col, label, color in alloc_layers:
@@ -6394,40 +6473,44 @@ elif nav_page == "📊 策略與回測":
             tdf = tdf[tdf["操作類型"] == want_cat].copy()
         return tdf
 
+    if not linked_active_versions:
+        linked_active_versions = [("五檔優化 (00865B)", linked_res_opt, "00865B", False, "#10b981")]
+    ver_lookup = {v[0]: v for v in linked_active_versions}
+    ver_labels = [v[0] for v in linked_active_versions]
+
     with t_tw:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作**（預設以 **佔總資產 %** 繪製，消除複利規模差距；游標同時顯示實際萬元）")
+        st.caption(f"🔎 已連動 Step 1~5：{linked_range_str} ｜ 策略架構：**{linked_strat_mode}** ｜ 底部柱狀圖預設以 **佔總資產 %** 繪製")
         if is_mobile:
             tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
-            tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
+            tw_strat_ver = st.selectbox("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, index=0, key="tw_strat_ver")
             tw_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="tw_bar_scope")
             tw_bar_unit = st.radio("柱狀單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="tw_bar_unit")
         else:
-            tw_r1c1, tw_r1c2 = st.columns([1.2, 1.2])
+            tw_r1c1, tw_r1c2 = st.columns([1.05, 1.35])
             with tw_r1c1:
                 tw_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="tw_v")
             with tw_r1c2:
-                tw_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="tw_strat_ver")
+                tw_strat_ver = st.radio("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, horizontal=True, key="tw_strat_ver")
             tw_r2c1, tw_r2c2 = st.columns([1.2, 1.2])
             with tw_r2c1:
                 tw_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="tw_bar_scope")
             with tw_r2c2:
                 tw_bar_unit = st.radio("柱狀 Y 軸單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="tw_bar_unit")
 
-        is_tw_custom = (tw_strat_ver != "優化策略 (00865B)")
-        tw_ev_df, tw_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if is_tw_custom else (linked_res_opt, "00865B")
+        _, tw_ev_df, tw_buf_lbl, tw_is_7, _ = ver_lookup[tw_strat_ver]
         tw_dca_disp = st.session_state.get("perf_dca_tw_wan", 2.0)
         tw_bars_in = _build_sim_bars_df(tw_ev_df, "tw", tw_buf_lbl, tw_view, tw_bar_scope)
         tw_scope_lbl = tw_view if tw_bar_scope == "連動上方模式" else "週轉換＋月存股"
         tw_unit_mode = "pct" if tw_bar_unit == "佔總資產 (%)" else "wan"
         tw_unit_lbl = "佔總資產 %" if tw_unit_mode == "pct" else "金額 (萬)"
-        tw_bar_title = f"台股池模擬買賣柱狀圖（0050／00685L／{tw_buf_lbl}｜{tw_scope_lbl}｜{tw_unit_lbl}｜色階＝報酬率 %）"
+        tw_syms_desc = f"0050／00685L／00935／{tw_buf_lbl}" if tw_is_7 else f"0050／00685L／{tw_buf_lbl}"
+        tw_bar_title = f"台股池模擬買賣柱狀圖（{tw_syms_desc}｜{tw_scope_lbl}｜{tw_unit_lbl}｜色階＝報酬率 %）"
         tw_pool_series = [
             ("純 0050 (1x)", linked_res_1x, "#94a3b8", "dash", False),
             ("純 00685L (2x)", linked_res_2x, "#f59e0b", "solid", False),
-            ("台股池優化 (00865B)", linked_res_opt, "#10b981", "solid", not is_tw_custom),
         ]
-        if linked_custom_sym != "00865B":
-            tw_pool_series.append((f"台股池優化 ({linked_custom_sym}版)", linked_res_opt_custom, "#ec4899", "solid", is_tw_custom))
+        for v_lbl, v_df, _, _, v_col in linked_active_versions:
+            tw_pool_series.append((f"台股池｜{v_lbl}", v_df, v_col, "solid", v_lbl == tw_strat_ver))
 
         show_chart(
             plot_signal_chart(
@@ -6440,39 +6523,38 @@ elif nav_page == "📊 策略與回測":
         )
 
     with t_us:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 底部柱狀圖呈現 **回測模擬操作**（預設以 **佔總資產 %** 繪製，消除複利規模差距；游標同時顯示實際萬元）")
+        st.caption(f"🔎 已連動 Step 1~5：{linked_range_str} ｜ 策略架構：**{linked_strat_mode}** ｜ 底部柱狀圖預設以 **佔總資產 %** 繪製")
         if is_mobile:
             us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
-            us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
+            us_strat_ver = st.selectbox("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, index=0, key="us_strat_ver")
             us_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="us_bar_scope")
             us_bar_unit = st.radio("柱狀單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="us_bar_unit")
         else:
-            us_r1c1, us_r1c2 = st.columns([1.2, 1.2])
+            us_r1c1, us_r1c2 = st.columns([1.05, 1.35])
             with us_r1c1:
                 us_view = st.radio("顯示模式：", ["周_ETF轉換策略", "月_存股策略"], horizontal=True, key="us_v")
             with us_r1c2:
-                us_strat_ver = st.radio("緩衝池版本：", ["優化策略 (00865B)", f"優化策略 ({linked_custom_sym}版)"], horizontal=True, key="us_strat_ver")
+                us_strat_ver = st.radio("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, horizontal=True, key="us_strat_ver")
             us_r2c1, us_r2c2 = st.columns([1.2, 1.2])
             with us_r2c1:
                 us_bar_scope = st.radio("模擬柱狀顯示：", ["連動上方模式", "全部模擬操作(轉換+存股)"], horizontal=True, key="us_bar_scope")
             with us_r2c2:
                 us_bar_unit = st.radio("柱狀 Y 軸單位：", ["佔總資產 (%)", "金額 (萬)"], index=0, horizontal=True, key="us_bar_unit")
 
-        is_us_custom = (us_strat_ver != "優化策略 (00865B)")
-        us_ev_df, us_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if is_us_custom else (linked_res_opt, "00865B")
+        _, us_ev_df, us_buf_lbl, us_is_7, _ = ver_lookup[us_strat_ver]
         us_dca_disp = st.session_state.get("perf_dca_us_wan", 2.0)
         us_bars_in = _build_sim_bars_df(us_ev_df, "us", us_buf_lbl, us_view, us_bar_scope)
         us_scope_lbl = us_view if us_bar_scope == "連動上方模式" else "週轉換＋月存股"
         us_unit_mode = "pct" if us_bar_unit == "佔總資產 (%)" else "wan"
         us_unit_lbl = "佔總資產 %" if us_unit_mode == "pct" else "金額 (萬)"
-        us_bar_title = f"美股池模擬買賣柱狀圖（00662／00670L／{us_buf_lbl}｜{us_scope_lbl}｜{us_unit_lbl}｜色階＝報酬率 %）"
+        us_syms_desc = f"00662／00670L／00830／{us_buf_lbl}" if us_is_7 else f"00662／00670L／{us_buf_lbl}"
+        us_bar_title = f"美股池模擬買賣柱狀圖（{us_syms_desc}｜{us_scope_lbl}｜{us_unit_lbl}｜色階＝報酬率 %）"
         us_pool_series = [
             ("純 00662 (1x)", linked_res_1x, "#94a3b8", "dash", False),
             ("純 00670L (2x)", linked_res_2x, "#f59e0b", "solid", False),
-            ("美股池優化 (00865B)", linked_res_opt, "#10b981", "solid", not is_us_custom),
         ]
-        if linked_custom_sym != "00865B":
-            us_pool_series.append((f"美股池優化 ({linked_custom_sym}版)", linked_res_opt_custom, "#ec4899", "solid", is_us_custom))
+        for v_lbl, v_df, _, _, v_col in linked_active_versions:
+            us_pool_series.append((f"美股池｜{v_lbl}", v_df, v_col, "solid", v_lbl == us_strat_ver))
 
         show_chart(
             plot_signal_chart(
@@ -6485,19 +6567,18 @@ elif nav_page == "📊 策略與回測":
         )
 
     with t_val:
-        st.caption(f"🔎 連動顯示區間：{linked_range_str} ｜ 💡 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
-        val_ver_options = [f"優化策略 ({linked_custom_sym}版)", "優化策略 (00865B)"] if linked_custom_sym != "00865B" else ["優化策略 (00865B)"]
+        st.caption(f"🔎 已連動 Step 1~5：{linked_range_str} ｜ 策略架構：**{linked_strat_mode}** ｜ 實務建議：開立「質押不動倉帳戶（只進不出）」與「動態輪動帳戶」，避免換倉誤賣已質押庫存。")
         if is_mobile:
-            val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
+            val_strat_ver = st.selectbox("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, index=0, key="val_strat_ver")
             mc_v1, mc_v2 = st.columns([1.15, 1.05])
             with mc_v1:
                 bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
             with mc_v2:
                 val_mr_input = st.number_input("目標維持率 (%｜建議300%)", min_value=170, max_value=600, value=int(round(target_mr_pct)), step=10, key="val_target_mr_input")
         else:
-            vc1, vc2, vc3 = st.columns([1.15, 1.05, 0.95])
+            vc1, vc2, vc3 = st.columns([1.35, 0.95, 0.95])
             with vc1:
-                val_strat_ver = st.radio("緩衝池版本：", val_ver_options, index=0, horizontal=True, key="val_strat_ver")
+                val_strat_ver = st.radio("檢視策略與緩衝池版本（已連動 Step 2 & 3）：", ver_labels, horizontal=True, key="val_strat_ver")
             with vc2:
                 bar_freq = st.radio("柱狀圖週期：", ["月底", "季底", "每週"], horizontal=True, key="val_bar_freq")
             with vc3:
@@ -6517,20 +6598,25 @@ elif nav_page == "📊 策略與回測":
             save_finance_config(st.session_state["cfg"])
             st.rerun()
 
-        is_val_custom = (val_strat_ver != "優化策略 (00865B)")
-        val_ev_df, val_buf_lbl = (linked_res_opt_custom, linked_custom_sym) if is_val_custom else (linked_res_opt, "00865B")
-        val_buf_color = "#f472b6" if is_val_custom else "#34d399"
+        _, val_ev_df, val_buf_lbl, val_is_7, _ = ver_lookup[val_strat_ver]
+        val_buf_color = "#f472b6" if val_buf_lbl != "00865B" else "#34d399"
 
         df_bar = resample_by_freq(val_ev_df, bar_freq)
         if df_bar.empty:
             df_bar = val_ev_df.copy()
 
-        df_bar["base_tw_1x"] = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * 0.10)
-        df_bar["base_us_1x"] = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * 0.10)
-        df_bar["base_bond"]  = np.minimum(df_bar["v_bond"],  df_bar["Equity"] * 0.05)
-        df_bar["base_tw_2x"] = np.minimum(df_bar["v_tw_2x"], df_bar["Equity"] * 0.10)
-        df_bar["base_us_2x"] = np.minimum(df_bar["v_us_2x"], df_bar["Equity"] * 0.10)
-        df_bar["pledge_base_total"] = df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_bond"] + (df_bar["base_tw_2x"] + df_bar["base_us_2x"] if include_2x_base else 0.0)
+        base_1x_cap = 0.075 if val_is_7 else 0.10
+        df_bar["base_tw_1x"]   = np.minimum(df_bar["v_tw_1x"], df_bar["Equity"] * base_1x_cap)
+        df_bar["base_us_1x"]   = np.minimum(df_bar["v_us_1x"], df_bar["Equity"] * base_1x_cap)
+        df_bar["base_tw_tech"] = np.minimum(df_bar["v_tw_tech"], df_bar["Equity"] * base_1x_cap) if (val_is_7 and "v_tw_tech" in df_bar.columns) else 0.0
+        df_bar["base_us_semi"] = np.minimum(df_bar["v_us_semi"], df_bar["Equity"] * base_1x_cap) if (val_is_7 and "v_us_semi" in df_bar.columns) else 0.0
+        df_bar["base_bond"]    = np.minimum(df_bar["v_bond"],  df_bar["Equity"] * 0.05)
+        df_bar["base_tw_2x"]   = np.minimum(df_bar["v_tw_2x"], df_bar["Equity"] * (0.05 if val_is_7 else 0.10))
+        df_bar["base_us_2x"]   = np.minimum(df_bar["v_us_2x"], df_bar["Equity"] * (0.05 if val_is_7 else 0.10))
+        df_bar["pledge_base_total"] = (
+            df_bar["base_tw_1x"] + df_bar["base_us_1x"] + df_bar["base_tw_tech"] + df_bar["base_us_semi"] + df_bar["base_bond"]
+            + (df_bar["base_tw_2x"] + df_bar["base_us_2x"] if include_2x_base else 0.0)
+        )
         val_target_mr = float(val_mr_input)
         val_implied_ltv = (100.0 / val_target_mr) * 100.0
         df_bar["max_loan_60"] = df_bar["pledge_base_total"] * 0.60
@@ -6545,28 +6631,41 @@ elif nav_page == "📊 策略與回測":
         ])
 
         fig_vb = go.Figure()
-        for col, label, color in [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7"), ("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed"), ("v_bond", val_buf_lbl, val_buf_color)]:
+        vb_bars = [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7")]
+        if val_is_7 and "v_tw_tech" in df_bar.columns:
+            vb_bars.append(("v_tw_tech", "00935", "#2dd4bf"))
+        vb_bars.extend([("v_us_1x", "00662", "#a78bfa"), ("v_us_2x", "00670L", "#7c3aed")])
+        if val_is_7 and "v_us_semi" in df_bar.columns:
+            vb_bars.append(("v_us_semi", "00830", "#f59e0b"))
+        vb_bars.append(("v_bond", val_buf_lbl, val_buf_color))
+        for col, label, color in vb_bars:
             fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
         fig_vb.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產線", line=dict(color="#f8fafc", width=2)))
-        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{bar_freq}｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{val_strat_ver}｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_vb, mobile_height=330)
 
         fig_pl = go.Figure()
-        b_items = [("base_tw_1x", "0050 底倉", "#38bdf8"), ("base_us_1x", "00662 底倉", "#a78bfa"), ("base_bond", f"{val_buf_lbl} 底倉", val_buf_color)]
+        b_items = [("base_tw_1x", "0050 底倉", "#38bdf8")]
+        if val_is_7:
+            b_items.append(("base_tw_tech", "00935 底倉", "#2dd4bf"))
+        b_items.append(("base_us_1x", "00662 底倉", "#a78bfa"))
+        if val_is_7:
+            b_items.append(("base_us_semi", "00830 底倉", "#f59e0b"))
+        b_items.append(("base_bond", f"{val_buf_lbl} 底倉", val_buf_color))
         if include_2x_base:
             b_items.extend([("base_tw_2x", "00685L 底倉", "#0284c7"), ("base_us_2x", "00670L 底倉", "#7c3aed")])
         for col, label, color in b_items:
             fig_pl.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"自訂 {val_target_mr:g}% 維持率可借上限 ({val_implied_ltv:.1f}%成)", line=dict(color="#f43f5e", width=2.5)))
         fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="券商法定上限對照 (固定60%成 / 167%維持率)", line=dict(color="#facc15", width=1.8, dash="dash")))
-        fig_pl.update_layout(title=f"不動底倉資金狀況與 {val_target_mr:g}% 維持率反推可借上限趨勢（萬元 TWD｜緩衝池：{val_buf_lbl}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
+        fig_pl.update_layout(title=f"不動底倉資金狀況與 {val_target_mr:g}% 維持率反推可借上限趨勢（{val_strat_ver}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
         show_chart(fig_pl, mobile_height=330)
 
         is_bond_buf = val_buf_lbl.endswith("B") or val_buf_lbl in ("TLT", "IEF", "SHY", "SGOV", "BND", "AGG", "VGSH", "BIL")
         stress_title = (
-            f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（緩衝池：{val_buf_lbl} 短債｜含美元匯損）"
+            f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（{val_strat_ver}｜含美元匯損）"
             if is_bond_buf
-            else f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（緩衝池：{val_buf_lbl} 股票型｜隨股市同步回檔）"
+            else f"🛡️ 展開：借滿「目標 {val_target_mr:g}% 維持率上限 ({last_bar['safe_loan']/1e4:,.1f}萬)」之股災維持率壓力測試（{val_strat_ver}｜緩衝池隨股市同步回檔）"
         )
         with st.expander(stress_title, expanded=not is_mobile):
             st.caption(f"📌 **連動說明**：「自訂{val_target_mr:g}%（借滿{val_implied_ltv:.1f}%成）維持率」與「補繳缺口」會隨上方目標維持率即時連動；最右側「券商法定60%滿額維持率」為固定法定天花板對照值。")
@@ -6578,7 +6677,11 @@ elif nav_page == "📊 策略與回測":
             buf_col_header = f"{val_buf_lbl}匯損" if is_bond_buf else f"{val_buf_lbl}股市回檔"
             for lbl, drp, fxd in scenarios:
                 buf_haircut = fxd if is_bond_buf else drp
-                col_v = (last_bar["base_tw_1x"] + last_bar["base_us_1x"]) * (1 - drp) + last_bar["base_bond"] * (1 - buf_haircut) + ((last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drp) if include_2x_base else 0.0)
+                col_v = (
+                    (last_bar["base_tw_1x"] + last_bar["base_us_1x"] + last_bar["base_tw_tech"] + last_bar["base_us_semi"]) * (1 - drp)
+                    + last_bar["base_bond"] * (1 - buf_haircut)
+                    + ((last_bar["base_tw_2x"] + last_bar["base_us_2x"]) * max(0.0, 1 - 2 * drp) if include_2x_base else 0.0)
+                )
                 mrs, mrm = (col_v / l_safe * 100) if l_safe > 0 else 0, (col_v / l_max * 100) if l_max > 0 else 0
                 s_rows.append({
                     "壓力情境": lbl,
