@@ -106,6 +106,19 @@ def render_metrics(items):
             cols[j].metric(lbl, val, delta, delta_color=d_col)
 
 def show_chart(fig, mobile_height=None):
+    # 全站時間軸圖表統一啟用「貫穿所有上下子圖的同一時間軸虛線 (Spike Line)」
+    has_x_axis = any(k.startswith("xaxis") for k in fig.layout.to_plotly_json().keys())
+    if has_x_axis:
+        fig.update_xaxes(
+            showspikes=True,
+            spikemode="across+toaxis",
+            spikesnap="cursor",
+            spikedash="dash",
+            spikecolor="rgba(125, 211, 252, 0.85)",
+            spikethickness=1.2,
+        )
+        if getattr(fig.layout, "hovermode", None) in (None, "closest"):
+            fig.update_layout(hovermode="x unified")
     if is_mobile:
         upd = dict(
             margin=dict(l=12, r=12, t=55, b=28),
@@ -2480,11 +2493,11 @@ def plot_signal_chart(df_price, df_events, prefix, title_symbol, price_col, y_ti
     fig.update_xaxes(
         rangeslider_visible=False,
         showspikes=True,
-        spikemode="across",
+        spikemode="across+toaxis",
         spikesnap="cursor",
-        spikedash="solid",
-        spikecolor="rgba(248, 250, 252, 0.55)",
-        spikethickness=1,
+        spikedash="dash",
+        spikecolor="rgba(125, 211, 252, 0.85)",
+        spikethickness=1.2,
     )
     fig.update_yaxes(title_text=y_title, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
     fig.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
@@ -5511,6 +5524,17 @@ elif nav_page == "📓 個人投資日誌":
                     row=3, col=1
                 )
 
+        fig_j.add_trace(
+            go.Scatter(
+                x=plot_daily.index,
+                y=[0.0] * len(plot_daily),
+                mode="lines",
+                line=dict(color="rgba(0,0,0,0)", width=0),
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=3, col=1
+        )
         fig_j.add_hline(y=0, line_color="#e2e8f0", line_width=1.3, row=3, col=1)
         fig_j.update_layout(
             height=820,
@@ -5518,7 +5542,7 @@ elif nav_page == "📓 個人投資日誌":
             template="plotly_dark",
             paper_bgcolor="#0f172a",
             plot_bgcolor="#111827",
-            hovermode="closest",
+            hovermode="x unified",
             legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5),
             margin=dict(l=55, r=65, t=65, b=35),
         )
@@ -6028,68 +6052,60 @@ elif nav_page == "📊 策略與回測":
             )
             return d
 
-        fig_cum = go.Figure()
+        fig_ret_pair = make_subplots(
+            rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
+            row_heights=[0.50, 0.50],
+            subplot_titles=(
+                f"累積報酬率趨勢圖（%｜{roi_freq}）",
+                f"年化報酬率趨勢圖（%｜{roi_freq}｜滿 1 年起繪製）",
+            )
+        )
         for nm in selected_strats_in:
             if nm not in strat_map_in:
                 continue
             rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
             df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
             is_opt_line = nm.startswith("五檔優化") or nm.startswith("七檔優化")
-            fig_cum.add_trace(
+            ann_color = "#38bdf8" if nm == "五檔優化策略 (00865B)" else col_hex
+            fig_ret_pair.add_trace(
                 go.Scatter(
                     x=df_r.index,
                     y=df_r["cum_roi"],
                     name=disp_lbl,
+                    legendgroup=f"ret_grp_{nm}",
                     line=dict(color=col_hex, width=2.4 if is_opt_line else 1.6, dash=dash_t),
                     fill="tozeroy" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
                     fillcolor="rgba(16, 185, 129, 0.08)" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
-                )
+                ),
+                row=1, col=1
             )
-        fig_cum.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
-        fig_cum.update_layout(
-            title=f"累積報酬率趨勢圖（%｜{roi_freq}）",
-            yaxis_title="累積報酬率 (%)",
-            height=380,
-            hovermode="x unified",
-            template="plotly_dark",
-            paper_bgcolor="#0f172a",
-            plot_bgcolor="#111827",
-            margin=dict(l=50, r=25, t=50, b=35),
-        )
-        fig_cum.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
-        show_chart(fig_cum, mobile_height=310)
-
-        fig_ann = go.Figure()
-        for nm in selected_strats_in:
-            if nm not in strat_map_in:
-                continue
-            rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
-            df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
-            ann_color = "#38bdf8" if nm == "五檔優化策略 (00865B)" else col_hex
-            is_opt_line = nm.startswith("五檔優化") or nm.startswith("七檔優化")
-            fig_ann.add_trace(
+            fig_ret_pair.add_trace(
                 go.Scatter(
                     x=df_r.index,
                     y=df_r["ann_roi"],
-                    name=disp_lbl,
+                    name=f"{disp_lbl} 年化",
+                    legendgroup=f"ret_grp_{nm}",
+                    showlegend=False,
                     line=dict(color=ann_color, width=2.4 if is_opt_line else 1.6, dash=dash_t),
                     fill="tozeroy" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
                     fillcolor="rgba(56, 189, 248, 0.08)" if nm in ("五檔優化策略 (00865B)", "七檔優化策略 (00865B)") else None,
-                )
+                ),
+                row=2, col=1
             )
-        fig_ann.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1)
-        fig_ann.update_layout(
-            title=f"年化報酬率趨勢圖（%｜{roi_freq}｜滿 1 年起繪製）",
-            yaxis_title="年化報酬率 (%)",
-            height=380,
+        fig_ret_pair.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1, row=1, col=1)
+        fig_ret_pair.add_hline(y=0, line_dash="dot", line_color="rgba(148, 163, 184, 0.4)", line_width=1, row=2, col=1)
+        fig_ret_pair.update_layout(
+            height=660,
             hovermode="x unified",
             template="plotly_dark",
             paper_bgcolor="#0f172a",
             plot_bgcolor="#111827",
-            margin=dict(l=50, r=25, t=50, b=35),
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5, font=dict(size=10.5)),
+            margin=dict(l=50, r=25, t=65, b=35),
         )
-        fig_ann.update_yaxes(gridcolor="rgba(148, 163, 184, 0.12)")
-        show_chart(fig_ann, mobile_height=310)
+        fig_ret_pair.update_yaxes(title_text="累積 (%)", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+        fig_ret_pair.update_yaxes(title_text="年化 (%)", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+        show_chart(fig_ret_pair, mobile_height=520)
         st.caption("ℹ️ 報酬率皆以所選區間之「總投入本金」為分母計算，屬保守口徑。")
 
     CUSTOM_BUF_PRESETS = {
@@ -6630,7 +6646,14 @@ elif nav_page == "📊 策略與回測":
             (f"目標 {val_target_mr:g}% 反推可借上限", f"{last_bar['safe_loan']/1e4:,.1f} 萬", f"等效 {val_implied_ltv:.1f}% 成數｜建議 300%"),
         ])
 
-        fig_vb = go.Figure()
+        fig_val_pair = make_subplots(
+            rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.10,
+            row_heights=[0.50, 0.50],
+            subplot_titles=(
+                f"各標的實際金額配置柱狀圖（萬元 TWD｜{val_strat_ver}｜{bar_freq}）",
+                f"不動底倉資金狀況與 {val_target_mr:g}% 維持率反推可借上限趨勢（{val_strat_ver}）",
+            )
+        )
         vb_bars = [("v_tw_1x", "0050", "#38bdf8"), ("v_tw_2x", "00685L", "#0284c7")]
         if val_is_7 and "v_tw_tech" in df_bar.columns:
             vb_bars.append(("v_tw_tech", "00935", "#2dd4bf"))
@@ -6639,12 +6662,9 @@ elif nav_page == "📊 策略與回測":
             vb_bars.append(("v_us_semi", "00830", "#f59e0b"))
         vb_bars.append(("v_bond", val_buf_lbl, val_buf_color))
         for col, label, color in vb_bars:
-            fig_vb.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color))
-        fig_vb.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產線", line=dict(color="#f8fafc", width=2)))
-        fig_vb.update_layout(title=f"各標的實際金額配置柱狀圖（萬元 TWD｜{val_strat_ver}｜{bar_freq}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
-        show_chart(fig_vb, mobile_height=330)
+            fig_val_pair.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, legendgroup="vb", marker_color=color), row=1, col=1)
+        fig_val_pair.add_trace(go.Scatter(x=df_bar.index, y=df_bar["Equity"]/1e4, name="總資產線", legendgroup="vb", line=dict(color="#f8fafc", width=2)), row=1, col=1)
 
-        fig_pl = go.Figure()
         b_items = [("base_tw_1x", "0050 底倉", "#38bdf8")]
         if val_is_7:
             b_items.append(("base_tw_tech", "00935 底倉", "#2dd4bf"))
@@ -6655,11 +6675,23 @@ elif nav_page == "📊 策略與回測":
         if include_2x_base:
             b_items.extend([("base_tw_2x", "00685L 底倉", "#0284c7"), ("base_us_2x", "00670L 底倉", "#7c3aed")])
         for col, label, color in b_items:
-            fig_pl.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, marker_color=color, opacity=0.85))
-        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"自訂 {val_target_mr:g}% 維持率可借上限 ({val_implied_ltv:.1f}%成)", line=dict(color="#f43f5e", width=2.5)))
-        fig_pl.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="券商法定上限對照 (固定60%成 / 167%維持率)", line=dict(color="#facc15", width=1.8, dash="dash")))
-        fig_pl.update_layout(title=f"不動底倉資金狀況與 {val_target_mr:g}% 維持率反推可借上限趨勢（{val_strat_ver}）", barmode="stack", height=420, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=50, r=25, t=50, b=35))
-        show_chart(fig_pl, mobile_height=330)
+            fig_val_pair.add_trace(go.Bar(x=df_bar.index, y=df_bar[col]/1e4, name=label, legendgroup="pl", marker_color=color, opacity=0.85), row=2, col=1)
+        fig_val_pair.add_trace(go.Scatter(x=df_bar.index, y=df_bar["safe_loan"]/1e4, name=f"自訂 {val_target_mr:g}% 維持率可借上限 ({val_implied_ltv:.1f}%成)", legendgroup="pl", line=dict(color="#f43f5e", width=2.5)), row=2, col=1)
+        fig_val_pair.add_trace(go.Scatter(x=df_bar.index, y=df_bar["max_loan_60"]/1e4, name="券商法定上限對照 (固定60%成 / 167%維持率)", legendgroup="pl", line=dict(color="#facc15", width=1.8, dash="dash")), row=2, col=1)
+
+        fig_val_pair.update_layout(
+            barmode="stack",
+            height=780,
+            hovermode="x unified",
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#111827",
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5, font=dict(size=10.5)),
+            margin=dict(l=50, r=25, t=75, b=35),
+        )
+        fig_val_pair.update_yaxes(title_text="萬元 TWD", gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
+        fig_val_pair.update_yaxes(title_text="萬元 TWD", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
+        show_chart(fig_val_pair, mobile_height=620)
 
         is_bond_buf = val_buf_lbl.endswith("B") or val_buf_lbl in ("TLT", "IEF", "SHY", "SGOV", "BND", "AGG", "VGSH", "BIL")
         stress_title = (
