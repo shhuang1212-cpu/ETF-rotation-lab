@@ -1328,12 +1328,15 @@ def parse_payout_months(freq_str, months_str):
 TICKERS = {
     "tw_1x":   "0050.TW",
     "tw_2x":   "00685L.TW",
+    "tw_tech": "00935.TW",
     "us_1x":   "00662.TW",
     "us_2x":   "00670L.TW",
+    "us_semi": "00830.TW",
     "bond":    "00865B.TW",
     "vt":      "VT",
     "usdt":    "USDTWD=X",
     "qqq":     "QQQ",
+    "soxx":    "SOXX",
     "p_tw_2x": "00631L.TW",
     "p_us_2x": "QLD",
     "p_bond":  "SHV"
@@ -1512,7 +1515,7 @@ def fetch_and_prepare_data(start_str, end_str):
         if k in ("tw_1x", "qqq"):
             raw_ohlc[k] = fix_split_anomaly_ohlc(df)
 
-    for tgt_k, prx_k in [("tw_2x", "p_tw_2x"), ("us_1x", "qqq"), ("us_2x", "p_us_2x"), ("bond", "p_bond")]:
+    for tgt_k, prx_k in [("tw_2x", "p_tw_2x"), ("tw_tech", "tw_1x"), ("us_1x", "qqq"), ("us_2x", "p_us_2x"), ("us_semi", "soxx"), ("bond", "p_bond")]:
         if tgt_k in raw and prx_k in raw:
             raw[tgt_k] = backfill_series(raw[tgt_k], raw[prx_k])
 
@@ -1524,7 +1527,7 @@ def fetch_and_prepare_data(start_str, end_str):
         else:
             raw["vt"] = (vt_usd * 31.0).dropna()
 
-    core_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "vt", "qqq"]
+    core_keys = ["tw_1x", "tw_2x", "tw_tech", "us_1x", "us_2x", "us_semi", "bond", "vt", "qqq"]
     if "usdt" in raw and not raw["usdt"].empty:
         core_keys.append("usdt")
     daily_df = pd.DataFrame({k: raw[k] for k in core_keys if k in raw}).ffill().dropna()
@@ -1748,26 +1751,51 @@ def prepare_custom_buffer_column(base_df: pd.DataFrame, symbol_raw: str, start_s
 
 def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_000.0, dca_us=20_000.0, buffer_col="bond", risk_overlay=None, harvest_withdraw_ratio=0.0):
     p0 = df.iloc[0]
-    asset_keys = ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"]
+    is_7etf = (mode == "optimized_7etf")
+    is_opt_any = mode in ("optimized", "optimized_7etf")
+    asset_keys = ["tw_1x", "tw_2x", "tw_tech", "us_1x", "us_2x", "us_semi", "bond"]
     buf_price_col = buffer_col if buffer_col in df.columns else "bond"
-    price_col_map = {"tw_1x": "tw_1x", "tw_2x": "tw_2x", "us_1x": "us_1x", "us_2x": "us_2x", "bond": buf_price_col}
+    price_col_map = {
+        "tw_1x": "tw_1x",
+        "tw_2x": "tw_2x",
+        "tw_tech": "tw_tech" if "tw_tech" in df.columns else "tw_1x",
+        "us_1x": "us_1x",
+        "us_2x": "us_2x",
+        "us_semi": "us_semi" if "us_semi" in df.columns else "us_1x",
+        "bond": buf_price_col,
+    }
 
     if init_alloc is not None:
-        total_init = sum(init_alloc.values())
         if mode == "baseline_1x":
-            init_dollars = {"tw_1x": total_init * 0.50, "tw_2x": 0.0, "us_1x": total_init * 0.50, "us_2x": 0.0, "bond": 0.0}
+            total_init = sum(float(init_alloc.get(k, 0.0)) for k in ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"])
+            init_dollars = {"tw_1x": total_init * 0.50, "tw_2x": 0.0, "tw_tech": 0.0, "us_1x": total_init * 0.50, "us_2x": 0.0, "us_semi": 0.0, "bond": 0.0}
         elif mode == "baseline_2x":
-            init_dollars = {"tw_1x": 0.0, "tw_2x": total_init * 0.50, "us_1x": 0.0, "us_2x": total_init * 0.50, "bond": 0.0}
-        else:
+            total_init = sum(float(init_alloc.get(k, 0.0)) for k in ["tw_1x", "tw_2x", "us_1x", "us_2x", "bond"])
+            init_dollars = {"tw_1x": 0.0, "tw_2x": total_init * 0.50, "tw_tech": 0.0, "us_1x": 0.0, "us_2x": total_init * 0.50, "us_semi": 0.0, "bond": 0.0}
+        elif is_7etf:
             init_dollars = {k: float(init_alloc.get(k, 0.0)) for k in asset_keys}
+            total_init = sum(init_dollars.values())
+        else:
+            init_dollars = {
+                "tw_1x": float(init_alloc.get("tw_1x", 0.0)),
+                "tw_2x": float(init_alloc.get("tw_2x", 0.0)),
+                "tw_tech": 0.0,
+                "us_1x": float(init_alloc.get("us_1x", 0.0)),
+                "us_2x": float(init_alloc.get("us_2x", 0.0)),
+                "us_semi": 0.0,
+                "bond": float(init_alloc.get("bond", 0.0)),
+            }
+            total_init = sum(init_dollars.values())
     else:
         total_init = initial_capital
         if mode == "baseline_1x":
-            weights = {"tw_1x": 0.50, "tw_2x": 0.0, "us_1x": 0.50, "us_2x": 0.0, "bond": 0.0}
+            weights = {"tw_1x": 0.50, "tw_2x": 0.0, "tw_tech": 0.0, "us_1x": 0.50, "us_2x": 0.0, "us_semi": 0.0, "bond": 0.0}
         elif mode == "baseline_2x":
-            weights = {"tw_1x": 0.0, "tw_2x": 0.50, "us_1x": 0.0, "us_2x": 0.50, "bond": 0.0}
+            weights = {"tw_1x": 0.0, "tw_2x": 0.50, "tw_tech": 0.0, "us_1x": 0.0, "us_2x": 0.50, "us_semi": 0.0, "bond": 0.0}
+        elif is_7etf:
+            weights = {"tw_1x": 0.15, "tw_2x": 0.10, "tw_tech": 0.15, "us_1x": 0.15, "us_2x": 0.10, "us_semi": 0.15, "bond": 0.20}
         else:
-            weights = {"tw_1x": 0.20, "tw_2x": 0.20, "us_1x": 0.20, "us_2x": 0.20, "bond": 0.20}
+            weights = {"tw_1x": 0.20, "tw_2x": 0.20, "tw_tech": 0.0, "us_1x": 0.20, "us_2x": 0.20, "us_semi": 0.0, "bond": 0.20}
         init_dollars = {k: total_init * w for k, w in weights.items()}
 
     p_last = df.iloc[-1]
@@ -1775,8 +1803,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     avg_cost = {k: float(p0[price_col_map[k]]) for k in asset_keys}
     bond_sh_tw = 0.5 * shares["bond"]
     bond_sh_us = 0.5 * shares["bond"]
-    inv_tw = float(init_dollars["tw_1x"] + init_dollars["tw_2x"] + 0.5 * init_dollars["bond"])
-    inv_us = float(init_dollars["us_1x"] + init_dollars["us_2x"] + 0.5 * init_dollars["bond"])
+    inv_tw = float(init_dollars["tw_1x"] + init_dollars["tw_2x"] + init_dollars["tw_tech"] + 0.5 * init_dollars["bond"])
+    inv_us = float(init_dollars["us_1x"] + init_dollars["us_2x"] + init_dollars["us_semi"] + 0.5 * init_dollars["bond"])
     prev_eq_tw = inv_tw
     prev_eq_us = inv_us
     twr_tw = 1.0
@@ -1862,7 +1890,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     shortfall = sold_sh - bond_sh_tw
                     bond_sh_tw = 0.0
                     from_us = min(shortfall, bond_sh_us)
-                    eq_us_before = shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * p_src
+                    eq_us_before = shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + shares["us_semi"] * row[price_col_map["us_semi"]] + bond_sh_us * p_src
                     bond_sh_us -= from_us
                     xfer_v = from_us * p_src
                     cost_xfer = inv_us * min(1.0, xfer_v / eq_us_before) if eq_us_before > 0 else 0.0
@@ -1875,7 +1903,7 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     shortfall = sold_sh - bond_sh_us
                     bond_sh_us = 0.0
                     from_tw = min(shortfall, bond_sh_tw)
-                    eq_tw_before = shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * p_src
+                    eq_tw_before = shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + shares["tw_tech"] * row[price_col_map["tw_tech"]] + bond_sh_tw * p_src
                     bond_sh_tw -= from_tw
                     xfer_v = from_tw * p_src
                     cost_xfer = inv_tw * min(1.0, xfer_v / eq_tw_before) if eq_tw_before > 0 else 0.0
@@ -1887,12 +1915,12 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
             else:
                 bond_sh_us += added_dst
         if src.startswith("tw_") and dst.startswith("us_"):
-            eq_tw_before = (shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * row[buf_price_col]) + actual_sell
+            eq_tw_before = (shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + shares["tw_tech"] * row[price_col_map["tw_tech"]] + bond_sh_tw * row[buf_price_col]) + actual_sell
             cost_xfer = inv_tw * min(1.0, actual_sell / eq_tw_before) if eq_tw_before > 0 else 0.0
             inv_tw = max(0.0, inv_tw - cost_xfer)
             inv_us += proceeds
         elif src.startswith("us_") and dst.startswith("tw_"):
-            eq_us_before = (shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * row[buf_price_col]) + actual_sell
+            eq_us_before = (shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + shares["us_semi"] * row[price_col_map["us_semi"]] + bond_sh_us * row[buf_price_col]) + actual_sell
             cost_xfer = inv_us * min(1.0, actual_sell / eq_us_before) if eq_us_before > 0 else 0.0
             inv_us = max(0.0, inv_us - cost_xfer)
             inv_tw += proceeds
@@ -1905,8 +1933,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
     for i, (date, row) in enumerate(df.iterrows()):
         cur_date = date
         cur_total_eq = float(sum(shares[k] * row[price_col_map[k]] for k in shares))
-        pre_eq_tw = float(shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + bond_sh_tw * row[buf_price_col])
-        pre_eq_us = float(shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + bond_sh_us * row[buf_price_col])
+        pre_eq_tw = float(shares["tw_1x"] * row["tw_1x"] + shares["tw_2x"] * row["tw_2x"] + shares["tw_tech"] * row[price_col_map["tw_tech"]] + bond_sh_tw * row[buf_price_col])
+        pre_eq_us = float(shares["us_1x"] * row["us_1x"] + shares["us_2x"] * row["us_2x"] + shares["us_semi"] * row[price_col_map["us_semi"]] + bond_sh_us * row[buf_price_col])
         if prev_eq_tw > 0:
             twr_tw *= max(0.01, pre_eq_tw / prev_eq_tw)
         if prev_eq_us > 0:
@@ -1929,8 +1957,8 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     buy_asset("tw_2x", dca_tw, row["tw_2x"], pool_tag="tw", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_tw; inv_tw += dca_tw
                 if dca_us > 0:
                     buy_asset("us_2x", dca_us, row["us_2x"], pool_tag="us", op_cat="月存股", reason_zh="基準月存"); total_invested += dca_us; inv_us += dca_us
-            elif mode == "optimized":
-                for prefix, a1, a2, p_ref, dca_amt in [("tw", "tw_1x", "tw_2x", row["tw_1x"], dca_tw), ("us", "us_1x", "us_2x", row["qqq"], dca_us)]:
+            elif is_opt_any:
+                for prefix, a1, a_sat, a2, p_ref, dca_amt in [("tw", "tw_1x", "tw_tech", "tw_2x", row["tw_1x"], dca_tw), ("us", "us_1x", "us_semi", "us_2x", row["qqq"], dca_us)]:
                     if dca_amt <= 0:
                         continue
                     dca_boost_amt = dca_amt * 1.5
@@ -1938,25 +1966,37 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                     if s > params["dca_bond"]:
                         buy_asset("bond", dca_amt, row[buf_price_col], pool_tag=prefix, op_cat="月存股", reason_zh="高檔月存緩衝池"); spent_now = dca_amt; ev[f"{prefix}_dca_bond"] = True
                     elif params["dca_1x"] < s <= params["dca_bond"]:
-                        buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型"); spent_now = dca_amt; ev[f"{prefix}_dca_1x"] = True
+                        if is_7etf:
+                            buy_asset(a1, dca_amt * 0.5, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型(50%)")
+                            buy_asset(a_sat, dca_amt * 0.5, row[price_col_map[a_sat]], pool_tag=prefix, op_cat="月存股", reason_zh="月存主題原型(50%)")
+                        else:
+                            buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型")
+                        spent_now = dca_amt; ev[f"{prefix}_dca_1x"] = True
                     elif s <= params["dca_boost"] and p_ref < mu * (1 - params["dca_boost_disc"]):
                         buy_asset(a2, dca_boost_amt, row[a2], pool_tag=prefix, op_cat="月存股", reason_zh="★加碼1.5x月存正二"); spent_now = dca_boost_amt; ev[f"{prefix}_dca_boost"] = True
                     elif s <= params["dca_1x"] and p_ref < mu * (1 - params["dca_2x_disc"]):
                         buy_asset(a2, dca_amt, row[a2], pool_tag=prefix, op_cat="月存股", reason_zh="低檔月存正二"); spent_now = dca_amt; ev[f"{prefix}_dca_2x"] = True
                     else:
-                        buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型"); spent_now = dca_amt; ev[f"{prefix}_dca_1x"] = True
+                        if is_7etf:
+                            buy_asset(a1, dca_amt * 0.5, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型(50%)")
+                            buy_asset(a_sat, dca_amt * 0.5, row[price_col_map[a_sat]], pool_tag=prefix, op_cat="月存股", reason_zh="月存主題原型(50%)")
+                        else:
+                            buy_asset(a1, dca_amt, row[a1], pool_tag=prefix, op_cat="月存股", reason_zh="月存原型")
+                        spent_now = dca_amt; ev[f"{prefix}_dca_1x"] = True
                     total_invested += spent_now
                     if prefix == "tw":
                         inv_tw += spent_now
                     else:
                         inv_us += spent_now
 
-        if mode == "optimized":
+        if is_opt_any:
             val = {k: shares[k] * row[price_col_map[k]] for k in shares}
             total_eq = sum(val.values())
+            min_a2_w = 0.05 if is_7etf else 0.10
+            min_a1_w = 0.075 if is_7etf else 0.10
 
             if total_eq > 0 and i % 2 == 0:
-                for prefix, a1, a2, p_ref in [("tw", "tw_1x", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_2x", row["qqq"])]:
+                for prefix, a1, a_sat, a2, p_ref in [("tw", "tw_1x", "tw_tech", "tw_2x", row["tw_1x"]), ("us", "us_1x", "us_semi", "us_2x", row["qqq"])]:
                     if prefix == "tw" and row["tw_lock"]:
                         continue
                     val = {k: shares[k] * row[price_col_map[k]] for k in shares}
@@ -1965,17 +2005,24 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                         continue
                     s, mu, step = row[f"{prefix}_S"], row[f"{prefix}_ma20w"], total_eq * 0.05
                     if s >= params["delev"] and p_ref > mu:
-                        if swap_asset(a2, a1, min(step, max(0, val[a2] - total_eq * 0.10)), row[a2], row[a1], pool_tag=prefix, op_cat="週轉換", reason_zh="調降正二(-5%)"):
-                            ev[f"{prefix}_down"] = True
+                        delev_amt = min(step, max(0, val[a2] - total_eq * min_a2_w))
+                        if is_7etf:
+                            ok1 = swap_asset(a2, a1, delev_amt * 0.5, row[a2], row[a1], pool_tag=prefix, op_cat="週轉換", reason_zh="調降正二(-2.5%轉原型)")
+                            ok2 = swap_asset(a2, a_sat, delev_amt * 0.5, row[a2], row[price_col_map[a_sat]], pool_tag=prefix, op_cat="週轉換", reason_zh="調降正二(-2.5%轉主題)")
+                            if ok1 or ok2:
+                                ev[f"{prefix}_down"] = True
+                        else:
+                            if swap_asset(a2, a1, delev_amt, row[a2], row[a1], pool_tag=prefix, op_cat="週轉換", reason_zh="調降正二(-5%)"):
+                                ev[f"{prefix}_down"] = True
                     elif s <= params["relev"] and p_ref < mu:
                         ov_locked = False
                         if risk_overlay:
                             ext_d = float(risk_overlay.get("ext_debt_twd", 0.0))
                             lev_cap = float(risk_overlay.get("lev_cap", 1.8))
                             plg_d = float(risk_overlay.get("pledge_twd", 0.0))
-                            wl_base_now = val["tw_1x"] + val["us_1x"]
+                            wl_base_now = val["tw_1x"] + val["us_1x"] + val["tw_tech"] + val["us_semi"]
                             mr_now = (wl_base_now / plg_d * 100.0) if plg_d > 0 else 999.0
-                            exp_now = val["tw_1x"] + val["us_1x"] + val["bond"] + 2.0 * (val["tw_2x"] + val["us_2x"])
+                            exp_now = val["tw_1x"] + val["us_1x"] + val["tw_tech"] + val["us_semi"] + val["bond"] + 2.0 * (val["tw_2x"] + val["us_2x"])
                             net_now = total_eq - ext_d
                             lev_now = (exp_now / net_now) if net_now > 0 else 9.99
                             ov_locked = (lev_now >= lev_cap) or (mr_now <= 350.0)
@@ -1988,17 +2035,23 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
                             if swap_asset("bond", a2, min(step, max(0, val["bond"] - total_eq * 0.05)), row[buf_price_col], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+5%由緩衝轉入)"):
                                 ev[f"{prefix}_up"] = True
                         else:
-                            if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+5%)"):
-                                ev[f"{prefix}_up"] = True
+                            if is_7etf:
+                                ok1 = swap_asset(a1, a2, min(step * 0.5, max(0, val[a1] - total_eq * min_a1_w)), row[a1], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+2.5%由原型轉入)")
+                                ok2 = swap_asset(a_sat, a2, min(step * 0.5, max(0, val[a_sat] - total_eq * min_a1_w)), row[price_col_map[a_sat]], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+2.5%由主題轉入)")
+                                if ok1 or ok2:
+                                    ev[f"{prefix}_up"] = True
+                            else:
+                                if swap_asset(a1, a2, min(step, max(0, val[a1] - total_eq * 0.10)), row[a1], row[a2], pool_tag=prefix, op_cat="週轉換", reason_zh="提升正二(+5%)"):
+                                    ev[f"{prefix}_up"] = True
 
                 if params.get("enable_pool_cap", True):
                     val = {k: shares[k] * row[price_col_map[k]] for k in shares}
                     total_eq = sum(val.values())
                     if total_eq > 0:
-                        if (val["tw_1x"] + val["tw_2x"]) / total_eq > 0.45 and not row["tw_lock"]:
-                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * 0.10)), row["tw_1x"], row["us_1x"], pool_tag="tw", op_cat="週轉換", reason_zh="區域上限45%再平衡")
-                        elif (val["us_1x"] + val["us_2x"]) / total_eq > 0.45:
-                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * 0.10)), row["us_1x"], row["tw_1x"], pool_tag="us", op_cat="週轉換", reason_zh="區域上限45%再平衡")
+                        if (val["tw_1x"] + val["tw_2x"] + val["tw_tech"]) / total_eq > 0.45 and not row["tw_lock"]:
+                            swap_asset("tw_1x", "us_1x", min(total_eq * 0.05, max(0, val["tw_1x"] - total_eq * min_a1_w)), row["tw_1x"], row["us_1x"], pool_tag="tw", op_cat="週轉換", reason_zh="區域上限45%再平衡")
+                        elif (val["us_1x"] + val["us_2x"] + val["us_semi"]) / total_eq > 0.45:
+                            swap_asset("us_1x", "tw_1x", min(total_eq * 0.05, max(0, val["us_1x"] - total_eq * min_a1_w)), row["us_1x"], row["tw_1x"], pool_tag="us", op_cat="週轉換", reason_zh="區域上限45%再平衡")
 
             val = {k: shares[k] * row[price_col_map[k]] for k in shares}
             total_eq = sum(val.values())
@@ -2068,22 +2121,24 @@ def run_backtest(df, mode="optimized", params=None, init_alloc=None, dca_tw=20_0
 
         final_val = {k: shares[k] * row[price_col_map[k]] for k in shares}
         final_eq = sum(final_val.values())
-        eq_tw_now = final_val["tw_1x"] + final_val["tw_2x"] + bond_sh_tw * row[buf_price_col]
-        eq_us_now = final_val["us_1x"] + final_val["us_2x"] + bond_sh_us * row[buf_price_col]
+        eq_tw_now = final_val["tw_1x"] + final_val["tw_2x"] + final_val["tw_tech"] + bond_sh_tw * row[buf_price_col]
+        eq_us_now = final_val["us_1x"] + final_val["us_2x"] + final_val["us_semi"] + bond_sh_us * row[buf_price_col]
         prev_eq_tw = eq_tw_now
         prev_eq_us = eq_us_now
         rec = {
             "Date": date, "Equity": final_eq, "Withdrawn": cum_withdrawn, "Total_Wealth": final_eq + cum_withdrawn, "Invested": total_invested,
             "Equity_tw": eq_tw_now, "Invested_tw": inv_tw, "TWR_tw": twr_tw,
             "Equity_us": eq_us_now, "Invested_us": inv_us, "TWR_us": twr_us,
-            "w_tw_1x": final_val["tw_1x"] / final_eq if final_eq > 0 else 0.0,
-            "w_tw_2x": final_val["tw_2x"] / final_eq if final_eq > 0 else 0.0,
-            "w_us_1x": final_val["us_1x"] / final_eq if final_eq > 0 else 0.0,
-            "w_us_2x": final_val["us_2x"] / final_eq if final_eq > 0 else 0.0,
-            "w_bond":  final_val["bond"]  / final_eq if final_eq > 0 else 0.0,
-            "v_tw_1x": final_val["tw_1x"], "v_tw_2x": final_val["tw_2x"],
-            "v_us_1x": final_val["us_1x"], "v_us_2x": final_val["us_2x"],
-            "v_bond":  final_val["bond"],
+            "w_tw_1x":   final_val["tw_1x"]   / final_eq if final_eq > 0 else 0.0,
+            "w_tw_2x":   final_val["tw_2x"]   / final_eq if final_eq > 0 else 0.0,
+            "w_tw_tech": final_val["tw_tech"] / final_eq if final_eq > 0 else 0.0,
+            "w_us_1x":   final_val["us_1x"]   / final_eq if final_eq > 0 else 0.0,
+            "w_us_2x":   final_val["us_2x"]   / final_eq if final_eq > 0 else 0.0,
+            "w_us_semi": final_val["us_semi"] / final_eq if final_eq > 0 else 0.0,
+            "w_bond":    final_val["bond"]    / final_eq if final_eq > 0 else 0.0,
+            "v_tw_1x":   final_val["tw_1x"],   "v_tw_2x":   final_val["tw_2x"],   "v_tw_tech": final_val["tw_tech"],
+            "v_us_1x":   final_val["us_1x"],   "v_us_2x":   final_val["us_2x"],   "v_us_semi": final_val["us_semi"],
+            "v_bond":    final_val["bond"],
         }
         rec.update(ev)
         history.append(rec)
@@ -5947,6 +6002,7 @@ elif nav_page == "📊 策略與回測":
     linked_res_2x = res_2x
     linked_res_opt = res_opt
     linked_res_opt_custom = res_opt
+    linked_res_opt_7etf = res_opt
     linked_custom_sym = "00878"
     linked_range_str = f"{data.index[0].strftime('%Y-%m-%d')} ~ {data.index[-1].strftime('%Y-%m-%d')}"
 
@@ -5975,7 +6031,7 @@ elif nav_page == "📊 策略與回測":
                 continue
             rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
             df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
-            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)")
+            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)", "七檔優化策略 (含00935/00830)")
             fig_cum.add_trace(
                 go.Scatter(
                     x=df_r.index,
@@ -6007,7 +6063,7 @@ elif nav_page == "📊 策略與回測":
             rdf, _, col_hex, dash_t, disp_lbl = strat_map_in[nm]
             df_r = _add_ret_cols(resample_by_freq(rdf, roi_freq))
             ann_color = "#38bdf8" if nm == "優化策略" else col_hex
-            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)")
+            is_opt_line = nm in ("優化策略", "優化策略 (自訂緩衝池)", "七檔優化策略 (含00935/00830)")
             fig_ann.add_trace(
                 go.Scatter(
                     x=df_r.index,
@@ -6044,10 +6100,11 @@ elif nav_page == "📊 策略與回測":
         "✏️ 自行輸入代號...": "__CUSTOM__",
     }
     CUSTOM_STRAT_KEY = "優化策略 (自訂緩衝池)"
+    SEVEN_STRAT_KEY = "七檔優化策略 (含00935/00830)"
 
     with t_perf:
         with st.container(border=True):
-            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", CUSTOM_STRAT_KEY]
+            all_strats = ["0050+00662", "00685L + 00670L", "優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY]
             if is_mobile:
                 time_preset = st.selectbox("📅 選擇回測時間區間", ["全部 (十年)", "近 5 年", "近 3 年", "近 1 年", "自訂區間"], index=0, key="perf_time_preset")
                 selected_strats = st.multiselect("💼 選擇顯示的投資組合", options=all_strats, default=all_strats, key="perf_selected_strats")
@@ -6061,15 +6118,26 @@ elif nav_page == "📊 策略與回測":
                     perf_dca_tw_wan = st.number_input("🇹🇼 台股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_tw_wan")
                 with mc2:
                     perf_dca_us_wan = st.number_input("🇺🇸 美股月存 (萬)", 0.0, 100.0, 2.0, 0.5, key="perf_dca_us_wan")
-                with st.expander("💰 展開：自訂各標的初始資金 (萬元)", expanded=False):
+                with st.expander("💰 展開：五檔優化策略初始資金 (萬元)", expanded=False):
                     ic1, ic2 = st.columns(2)
                     with ic1:
                         init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
                         init_00685L = st.number_input("00685L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00685L")
-                        init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (自訂緩衝池)」配置為你選擇的緩衝標的。")
+                        init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B")
                     with ic2:
                         init_00662 = st.number_input("00662 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00662")
                         init_00670L = st.number_input("00670L (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00670L")
+                with st.expander("🧩 展開：七檔優化策略初始資金 (15/10/15 + 15/10/15 + 20 萬元)", expanded=False):
+                    sc1, sc2 = st.columns(2)
+                    with sc1:
+                        init7_0050   = st.number_input("🇹🇼 0050 (15%｜萬)",   0.0, 5000.0, 15.0, 5.0, key="init7_0050")
+                        init7_00685L = st.number_input("🇹🇼 00685L (10%｜萬)", 0.0, 5000.0, 10.0, 5.0, key="init7_00685L")
+                        init7_00935  = st.number_input("🇹🇼 00935 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00935")
+                        init7_00865B = st.number_input("🛡️ 00865B (20%｜萬)", 0.0, 5000.0, 20.0, 5.0, key="init7_00865B")
+                    with sc2:
+                        init7_00662  = st.number_input("🇺🇸 00662 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00662")
+                        init7_00670L = st.number_input("🇺🇸 00670L (10%｜萬)", 0.0, 5000.0, 10.0, 5.0, key="init7_00670L")
+                        init7_00830  = st.number_input("🇺🇸 00830 (15%｜萬)",  0.0, 5000.0, 15.0, 5.0, key="init7_00830")
             else:
                 fc1, fc2, fc3, fc4 = st.columns([1.00, 1.55, 0.72, 0.72])
                 with fc1:
@@ -6097,7 +6165,7 @@ elif nav_page == "📊 策略與回測":
                         st.markdown("<div style='height: 30px;'></div>", unsafe_allow_html=True)
                         st.caption(f"目前自訂緩衝池：**{custom_buf_input}**（保留原 00865B「優化策略」，同步對照）")
 
-                st.markdown("**💰 各標的初始資金配置（萬元 TWD｜v3.8 定案版）**")
+                st.markdown("**💰 五檔優化策略初始資金（萬元 TWD｜20 / 20 / 20 / 20 / 20）**")
                 ic1, ic2, ic3, ic4, ic5 = st.columns(5)
                 with ic1:
                     init_0050 = st.number_input("0050 (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_0050")
@@ -6110,9 +6178,29 @@ elif nav_page == "📊 策略與回測":
                 with ic5:
                     init_00865B = st.number_input(f"00865B / {custom_buf_input or '自訂'} (萬)", 0.0, 5000.0, 20.0, 5.0, key="init_00865B", help="在「優化策略」配置為 00865B 短債；在「優化策略 (自訂緩衝池)」配置為你選擇的緩衝標的。")
 
+                st.markdown("**🧩 七檔優化策略初始資金（萬元 TWD｜台股池 15/10/15 ＋ 美股池 15/10/15 ＋ 緩衝池 20）**")
+                sc1, sc2, sc3, sc4, sc5, sc6, sc7 = st.columns(7)
+                with sc1:
+                    init7_0050   = st.number_input("🇹🇼 0050 (15%)",   0.0, 5000.0, 15.0, 5.0, key="init7_0050")
+                with sc2:
+                    init7_00685L = st.number_input("🇹🇼 00685L (10%)", 0.0, 5000.0, 10.0, 5.0, key="init7_00685L")
+                with sc3:
+                    init7_00935  = st.number_input("🇹🇼 00935 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00935")
+                with sc4:
+                    init7_00662  = st.number_input("🇺🇸 00662 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00662")
+                with sc5:
+                    init7_00670L = st.number_input("🇺🇸 00670L (10%)", 0.0, 5000.0, 10.0, 5.0, key="init7_00670L")
+                with sc6:
+                    init7_00830  = st.number_input("🇺🇸 00830 (15%)",  0.0, 5000.0, 15.0, 5.0, key="init7_00830")
+                with sc7:
+                    init7_00865B = st.number_input("🛡️ 00865B (20%)", 0.0, 5000.0, 20.0, 5.0, key="init7_00865B")
+
             total_init_wan = init_0050 + init_00662 + init_00685L + init_00670L + init_00865B
+            total_init7_wan = init7_0050 + init7_00685L + init7_00935 + init7_00662 + init7_00670L + init7_00830 + init7_00865B
             total_dca_wan = perf_dca_tw_wan + perf_dca_us_wan
-            st.caption(f"📌 初始總本金：**{total_init_wan:,.1f} 萬**｜常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）｜原版 **「優化策略 (00865B)」** 完整保留，並新增 **「優化策略 ({custom_buf_input or '自訂'}版)」** 同步比較")
+            st.caption(
+                f"📌 五檔初始本金：**{total_init_wan:,.1f} 萬** ｜ 七檔初始本金：**{total_init7_wan:,.1f} 萬**（00935／00830 上市前區間已自動無縫回補） ｜ 常態月存：**{total_dca_wan:,.1f} 萬**（台 {perf_dca_tw_wan:g}萬 / 美 {perf_dca_us_wan:g}萬）"
+            )
 
             min_dt, max_dt = data.index[0].date(), data.index[-1].date()
             if time_preset == "全部 (十年)":
@@ -6132,10 +6220,19 @@ elif nav_page == "📊 策略與回測":
 
         if sel_start >= sel_end:
             st.error("起始日必須早於結束日，請重新調整時間區間。")
-        elif total_init_wan <= 0 and total_dca_wan <= 0:
+        elif total_init_wan <= 0 and total_init7_wan <= 0 and total_dca_wan <= 0:
             st.warning("初始資金與每月定期定額不可同時為 0，請至少填寫一項投入金額。")
         else:
             custom_init_alloc = {"tw_1x": init_0050 * 1e4, "us_1x": init_00662 * 1e4, "tw_2x": init_00685L * 1e4, "us_2x": init_00670L * 1e4, "bond": init_00865B * 1e4}
+            custom_init_alloc_7etf = {
+                "tw_1x": init7_0050 * 1e4,
+                "tw_2x": init7_00685L * 1e4,
+                "tw_tech": init7_00935 * 1e4,
+                "us_1x": init7_00662 * 1e4,
+                "us_2x": init7_00670L * 1e4,
+                "us_semi": init7_00830 * 1e4,
+                "bond": init7_00865B * 1e4,
+            }
             custom_dca_tw, custom_dca_us = perf_dca_tw_wan * 1e4, perf_dca_us_wan * 1e4
 
             sub_data = data.loc[sel_start.strftime("%Y-%m-%d"):sel_end.strftime("%Y-%m-%d")]
@@ -6187,9 +6284,10 @@ elif nav_page == "📊 策略與回測":
             )
             p_res_opt,        p_tc_opt        = run_backtest(sub_data, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
             p_res_opt_custom, p_tc_opt_custom = run_backtest(sub_data_custom, "optimized", opt_params, init_alloc=custom_init_alloc, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="custom_buf", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
+            p_res_opt_7etf,   p_tc_opt_7etf   = run_backtest(sub_data, "optimized_7etf", opt_params, init_alloc=custom_init_alloc_7etf, dca_tw=custom_dca_tw, dca_us=custom_dca_us, buffer_col="bond", risk_overlay=bt_risk_ov, harvest_withdraw_ratio=bt_wd_pct / 100.0)
 
-            linked_data, linked_res_1x, linked_res_2x, linked_res_opt, linked_res_opt_custom, linked_custom_sym = (
-                sub_data, p_res_1x, p_res_2x, p_res_opt, p_res_opt_custom, custom_sym_disp
+            linked_data, linked_res_1x, linked_res_2x, linked_res_opt, linked_res_opt_custom, linked_res_opt_7etf, linked_custom_sym = (
+                sub_data, p_res_1x, p_res_2x, p_res_opt, p_res_opt_custom, p_res_opt_7etf, custom_sym_disp
             )
             linked_range_str = f"{sel_start.strftime('%Y-%m-%d')} ~ {sel_end.strftime('%Y-%m-%d')}（共 {len(p_res_opt)} 週）"
 
@@ -6201,6 +6299,7 @@ elif nav_page == "📊 策略與回測":
                     "00685L + 00670L":  (p_res_2x,         p_tc_2x,         "#f59e0b", "solid", "00685L + 00670L"),
                     "優化策略":           (p_res_opt,        p_tc_opt,        "#10b981", "solid", "優化策略 (00865B)"),
                     CUSTOM_STRAT_KEY:   (p_res_opt_custom, p_tc_opt_custom, "#ec4899", "solid", custom_strat_display),
+                    SEVEN_STRAT_KEY:    (p_res_opt_7etf,   p_tc_opt_7etf,   "#38bdf8", "solid", SEVEN_STRAT_KEY),
                 }
 
                 st.caption(f"🔎 顯示區間：{linked_range_str}")
@@ -6208,18 +6307,31 @@ elif nav_page == "📊 策略與回測":
 
                 has_opt_bond = "優化策略" in selected_strats
                 has_opt_custom = CUSTOM_STRAT_KEY in selected_strats
-                show_alloc = has_opt_bond or has_opt_custom
+                has_opt_7etf = SEVEN_STRAT_KEY in selected_strats
+                show_alloc = has_opt_bond or has_opt_custom or has_opt_7etf
 
-                if has_opt_bond and has_opt_custom:
-                    alloc_choice = st.radio("動態配置佔比圖顯示：", ["優化策略 (00865B)", custom_strat_display], horizontal=True, key="perf_alloc_choice")
-                    alloc_df, alloc_buf_lbl, alloc_buf_col = (p_res_opt_custom, custom_sym_disp, "#f472b6") if alloc_choice == custom_strat_display else (p_res_opt, "00865B", "#34d399")
-                    alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
-                elif has_opt_custom:
+                alloc_candidates = []
+                if has_opt_7etf:
+                    alloc_candidates.append(SEVEN_STRAT_KEY)
+                if has_opt_bond:
+                    alloc_candidates.append("優化策略 (00865B)")
+                if has_opt_custom:
+                    alloc_candidates.append(custom_strat_display)
+
+                if len(alloc_candidates) > 1:
+                    alloc_choice = st.radio("動態配置佔比圖顯示：", alloc_candidates, horizontal=True, key="perf_alloc_choice")
+                elif len(alloc_candidates) == 1:
+                    alloc_choice = alloc_candidates[0]
+                else:
+                    alloc_choice = "優化策略 (00865B)"
+
+                if alloc_choice == SEVEN_STRAT_KEY:
+                    alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_7etf, "00865B", "#34d399"
+                elif alloc_choice == custom_strat_display:
                     alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt_custom, custom_sym_disp, "#f472b6"
-                    alloc_title = f"{custom_strat_display} 動態配置佔比 (%)"
                 else:
                     alloc_df, alloc_buf_lbl, alloc_buf_col = p_res_opt, "00865B", "#34d399"
-                    alloc_title = "優化策略 (00865B) 動態配置佔比 (%)"
+                alloc_title = f"{alloc_choice} 動態配置佔比 (%)"
 
                 if show_alloc:
                     fig_comb = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.46, 0.22, 0.32], subplot_titles=("總資產淨值曲線 (萬元 TWD)", "歷史回撤幅度 MDD (%)", alloc_title))
@@ -6228,21 +6340,35 @@ elif nav_page == "📊 策略與回測":
 
                 for nm in selected_strats:
                     rdf, _, col_hex, dash_t, disp_lbl = strat_map[nm]
-                    w_line = 2.4 if nm in ("優化策略", CUSTOM_STRAT_KEY) else 1.6
+                    w_line = 2.4 if nm in ("優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) else 1.6
                     fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Equity"] / 1e4, name=disp_lbl, legendgroup="p", line=dict(color=col_hex, dash=dash_t, width=w_line)), row=1, col=1)
-                    if bt_wd_pct > 0 and nm in ("優化策略", CUSTOM_STRAT_KEY) and "Withdrawn" in rdf.columns and float(rdf["Withdrawn"].iloc[-1]) > 0:
+                    if bt_wd_pct > 0 and nm in ("優化策略", CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) and "Withdrawn" in rdf.columns and float(rdf["Withdrawn"].iloc[-1]) > 0:
+                        wd_col_map = {"優化策略": "#facc15", CUSTOM_STRAT_KEY: "#fb7185", SEVEN_STRAT_KEY: "#7dd3fc"}
                         fig_comb.add_trace(
                             go.Scatter(
                                 x=rdf.index, y=rdf["Withdrawn"] / 1e4,
                                 name=f"{disp_lbl} 累計已提領現金", legendgroup="p",
-                                line=dict(color="#facc15" if nm == "優化策略" else "#fb7185", dash="dot", width=2.0),
+                                line=dict(color=wd_col_map.get(nm, "#facc15"), dash="dot", width=2.0),
                             ),
                             row=1, col=1,
                         )
-                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm == CUSTOM_STRAT_KEY else 1.5)), row=2, col=1)
+                    fig_comb.add_trace(go.Scatter(x=rdf.index, y=rdf["Drawdown"] * 100, name=f"{disp_lbl} MDD", legendgroup="p", showlegend=False, line=dict(color=col_hex, dash=dash_t, width=w_line if nm in (CUSTOM_STRAT_KEY, SEVEN_STRAT_KEY) else 1.5)), row=2, col=1)
 
                 if show_alloc:
-                    for col, label, color in [("w_tw_1x", "0050", "#38bdf8"), ("w_tw_2x", "00685L", "#0284c7"), ("w_us_1x", "00662", "#a78bfa"), ("w_us_2x", "00670L", "#7c3aed"), ("w_bond", alloc_buf_lbl, alloc_buf_col)]:
+                    alloc_layers = [
+                        ("w_tw_1x", "0050", "#38bdf8"),
+                        ("w_tw_2x", "00685L", "#0284c7"),
+                    ]
+                    if alloc_choice == SEVEN_STRAT_KEY and "w_tw_tech" in alloc_df.columns:
+                        alloc_layers.append(("w_tw_tech", "00935", "#2dd4bf"))
+                    alloc_layers.extend([
+                        ("w_us_1x", "00662", "#a78bfa"),
+                        ("w_us_2x", "00670L", "#7c3aed"),
+                    ])
+                    if alloc_choice == SEVEN_STRAT_KEY and "w_us_semi" in alloc_df.columns:
+                        alloc_layers.append(("w_us_semi", "00830", "#f59e0b"))
+                    alloc_layers.append(("w_bond", alloc_buf_lbl, alloc_buf_col))
+                    for col, label, color in alloc_layers:
                         fig_comb.add_trace(go.Scatter(x=alloc_df.index, y=alloc_df[col] * 100, name=label, legendgroup="a", stackgroup="one", mode="none", fillcolor=color), row=3, col=1)
 
                 fig_comb.update_layout(height=820 if show_alloc else 580, hovermode="x unified", template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=55, r=25, t=45, b=35))
@@ -6260,7 +6386,7 @@ elif nav_page == "📊 策略與回測":
         if not raw_trades:
             return pd.DataFrame()
         tdf = pd.DataFrame(raw_trades)
-        sym_map = {"tw_1x": "0050", "tw_2x": "00685L", "us_1x": "00662", "us_2x": "00670L", "bond": buf_lbl}
+        sym_map = {"tw_1x": "0050", "tw_2x": "00685L", "tw_tech": "00935", "us_1x": "00662", "us_2x": "00670L", "us_semi": "00830", "bond": buf_lbl}
         tdf["股票代號"] = tdf["資產鍵"].map(lambda k: sym_map.get(k, k))
         tdf = tdf[tdf["所屬池"] == pool_key].copy()
         if bar_scope_str == "連動上方模式":
