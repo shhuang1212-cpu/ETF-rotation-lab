@@ -678,14 +678,53 @@ def change_profile(cfg, demo=False):
         state.pop(key, None)
 
 
-if "cfg" not in state:
-    change_profile(DEFAULT_FIN_CONFIG, demo=True)
-    if SINGLE_USER and Path(CONFIG_FILE).is_file():
-        try:
-            local = json.loads(Path(CONFIG_FILE).read_text(encoding="utf-8-sig"))
-            change_profile(validate_profile(local), local.get("_profile_kind") == "範例資料")
-        except (ValueError, TypeError, OSError, OverflowError):
-            state.storage_error = "本機設定讀取失敗，目前顯示範例。請檢查原始 JSON。"
+def is_demo_profile(cfg):
+    """舊版範例的提領備忘不同。若已有明確的資料類別，優先沿用。"""
+    kind = cfg.get("_profile_kind")
+    if kind in ("範例資料", "個人資料"):
+        return kind == "範例資料"
+    sample = dict(DEFAULT_FIN_CONFIG, withdraw_target_purpose=cfg.get("withdraw_target_purpose", ""))
+    return cfg == sample or cfg == sanitize_config(sample)
+
+
+def ensure_profile_state():
+    """每次執行都檢查工作階段，更新程式時保留原有資料與未備份狀態。"""
+    if "cfg" not in state:
+        change_profile(DEFAULT_FIN_CONFIG, demo=True)
+        if SINGLE_USER and Path(CONFIG_FILE).is_file():
+            try:
+                local = json.loads(Path(CONFIG_FILE).read_text(encoding="utf-8-sig"))
+                change_profile(validate_profile(local), demo=is_demo_profile(local))
+            except (ValueError, TypeError, OSError, OverflowError):
+                state.storage_error = "本機設定讀取失敗，目前顯示範例。請檢查原始 JSON。"
+        return
+
+    # 舊連線可能只有 cfg。不要呼叫 change_profile，否則會清除原來的表單及日誌狀態。
+    current = state["cfg"]
+    if not isinstance(current, dict):
+        st.error("這次連線的財務設定格式異常。請另開分頁，從 JSON 備份還原。")
+        st.stop()
+    if not DEFAULT_FIN_CONFIG.keys() <= current.keys():
+        # 舊設定缺漏的清單使用空表，不將範例持股或貸款混入個人資料。
+        fields = blank_config()
+        if any(k in current for k in ("mortgage_bal", "personal_loan_bal", "policy_limit")):
+            try:
+                fields.update(validate_profile(current))
+            except (ValueError, TypeError, OverflowError):
+                st.error("無法轉換舊版貸款資料，已保留原設定。請核對備份中的貸款欄位。")
+                st.stop()
+        current = state["cfg"] = {**fields, **current}
+
+    if state.get("profile_kind") not in ("範例資料", "個人資料"):
+        state["profile_kind"] = "範例資料" if is_demo_profile(current) else "個人資料"
+    if not isinstance(state.get("dirty"), bool):
+        state["dirty"] = state["profile_kind"] == "個人資料" or not is_demo_profile(current)
+    if type(state.get("edit_rev")) is not int or state["edit_rev"] < 1:
+        state["edit_rev"] = 1
+
+
+ensure_profile_state()
+
 
 def load_nrs_read_only_data():
     """唯讀載入 data/nrs_status.json、data/nrs_daily_metrics.csv 與 data/nrs_events.csv"""
@@ -1704,7 +1743,7 @@ def backup_page():
             except (ValueError, TypeError, OverflowError, RecursionError) as exc:
                 st.error(f"無法還原，原資料保留。請確認檔案與數值格式。{str(exc)[:140]}")
             else:
-                demo_import = raw.get("_profile_kind") == "範例資料" or imported == sanitize_config(DEFAULT_FIN_CONFIG)
+                demo_import = is_demo_profile(raw)
                 st.write(f"預覽 · {'範例資料' if demo_import else '個人資料'}　/　持股 {len(imported['holdings'])} 筆　/　日誌 {len(imported['investment_journal'])} 筆")
                 st.caption("確認後會取代現有資料，未匯出的修改將遺失。")
                 if st.button("確認還原並返回總覽", type="primary", key="confirm_import"):
