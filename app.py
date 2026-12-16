@@ -5,6 +5,7 @@
 """
 from copy import deepcopy
 from html import escape
+from inspect import signature
 from pathlib import Path
 import re
 import tempfile
@@ -188,7 +189,7 @@ html("""
  .stApp input{font-size:16px}
 }
 @media(max-width:365px){.ff-kicon{display:none}.ff-tile{padding:12px}.ff-grid{gap:7px}.ff-hero{padding:15px}}
-.stApp [data-testid=stMarkdownContainer]:has(> :is(.ff-grid,.ff-hero,.ff-head,.ff-title,.ff-note,.side-label,.ff-steps,.brand)){margin-bottom:0!important}
+.stApp [data-testid=stMarkdownContainer]:has(> :is(.ff-pair,.ff-grid,.ff-hero,.ff-head,.ff-title,.ff-note,.side-label,.ff-steps,.brand)){margin-bottom:0!important}
 .stApp [data-testid=stSidebar] .st-key-side_menu .stButton button[kind=secondary]{border-color:transparent;background:transparent;color:var(--muted)}
 .stApp [data-testid=stSidebar] .st-key-side_menu .stButton button[kind=secondary]:hover{color:var(--accent);background:var(--wash)}
 .stApp [data-testid=stSidebar] .st-key-side_menu .stButton button > div{justify-content:flex-start;width:100%;gap:12px}
@@ -362,6 +363,23 @@ def _to_date_str(val, fallback="2025-01-01"):
         return pd.to_datetime(str(val)).strftime("%Y-%m-%d")
     except Exception:
         return fallback
+
+def read_plan(raw):
+    """舊版備份沒有計畫時僅預覽。收支與持股仍以原設定為準。"""
+    if not isinstance(raw, dict) or not isinstance(raw.get("drawdown", False), bool):
+        raise ValueError("請檢查存股與提領設定格式。")
+    result = {"drawdown": raw.get("drawdown", False)}
+    for key, label, default, maximum in (
+        ("limit", "月存上限", 0, 300), ("tw_share", "台股占比", 50, 100),
+        ("expense", "退休生活費", 0, 100), ("pension", "年金", 0, 200),
+        ("rent_pct", "租金保留比例", 100, 100), ("div_pct", "配息採計比例", 0, 100),
+    ):
+        val = raw.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, (float, int)) or not 0 <= val <= maximum:
+            raise ValueError(f"「{label}」需介於 0 和 {maximum} 之間。")
+        result[key] = int(val) if maximum == 100 and key != "expense" else round(float(val), 4)
+    return result
+
 
 def sanitize_config(raw_cfg):
     clean = {}
@@ -565,6 +583,8 @@ def sanitize_config(raw_cfg):
         clean["investment_journal"] = DEFAULT_FIN_CONFIG["investment_journal"]
     clean["investment_accounts"] = accts_clean
 
+    if "plan" in raw_cfg:
+        clean["plan"] = read_plan(raw_cfg["plan"])
     return clean
 
 
@@ -1469,7 +1489,12 @@ def calc_loan_status(principal_wan, annual_rate_pct, total_months, grace_months,
     if principal_wan <= 0 or total_months <= 0:
         return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False, "grace_end_ym": "無", "maturity_ym": maturity_dt.strftime("%Y-%m")}
 
-    elapsed = max(0, (today.year - st_dt.year) * 12 + (today.month - st_dt.month))
+    elapsed = (today.year - st_dt.year) * 12 + (today.month - st_dt.month)
+    if elapsed < 0:
+        return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": calc_pmt_wan(principal_wan, annual_rate_pct, total_months-grace_m),
+                "stressed_pmt": 0.0, "rem_months": total_months, "in_grace": False,
+                "grace_end_ym": grace_end_dt.strftime("%Y-%m") if grace_m else "無寬限期",
+                "maturity_ym": maturity_dt.strftime("%Y-%m")}
     if elapsed >= total_months:
         return {"rem_bal": 0.0, "cur_pmt": 0.0, "post_grace_pmt": 0.0, "stressed_pmt": 0.0, "rem_months": 0, "in_grace": False, "grace_end_ym": "已清償", "maturity_ym": maturity_dt.strftime("%Y-%m")}
 
@@ -1630,9 +1655,11 @@ EDIT, BACKUP = "建立與編輯資料", "備份與還原"
 HOME, FLOW, JOURNAL, ADVISOR, TEST, NEWS, MARKET = PAGES
 PAGE_NAMES = dict(zip(PAGES, ["今日決策總覽","個人金流與負債","投資日誌","AI 財務顧問",
                               "策略與回測","NRS 情緒觀測","市場氛圍與訊號"]))
+PLAN, RETIRE = "每月存股與輪動", "退休現金流"
+PAGE_NAMES = {HOME: PAGE_NAMES[HOME], PLAN: PLAN, RETIRE: RETIRE, **PAGE_NAMES}
 PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP})
 NAV_GROUPS = [
-    ("我的財務", [(HOME,"space_dashboard"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
+    ("我的財務", [(HOME,"space_dashboard"), (PLAN,"event_repeat"), (RETIRE,"savings"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
     ("投資研究", [(MARKET,"candlestick_chart"), (NEWS,"newspaper"), (TEST,"query_stats"), (ADVISOR,"auto_awesome")]),
     ("資料管理", [(EDIT,"tune"), (BACKUP,"folder_open")]),
 ]
@@ -1679,7 +1706,14 @@ def secret(key):
 
 
 nav_page = state.setdefault("nav_page_state", HOME)
+# 切換頁面時回到標題，輸入與試算時保留捲動位置。僅使用固定腳本，不插入使用者資料。
+if state.get("_previous_view", nav_page) != nav_page and "unsafe_allow_javascript" in signature(st.html).parameters:
+    st.html("""<script>/* view-%d */requestAnimationFrame(() => {
+        document.querySelector('[data-testid="stMain"]')?.scrollTo({top:0,behavior:'instant'});
+    });</script>""" % list(PAGE_NAMES).index(nav_page), unsafe_allow_javascript=True)
+state["_previous_view"] = nav_page
 cfg = state.cfg
+plan = read_plan(cfg.get("plan", {}))
 is_demo = state.profile_kind == "範例資料"
 source_tag = ("範例資料" if is_demo else "個人資料") + (" · 回測資產" if not cfg["use_real_holdings"] else "")
 tag_tone = "warn" if is_demo or not cfg["use_real_holdings"] else ""
@@ -1919,6 +1953,7 @@ def profile_editor():
                                  help="目標金額 = 每月生活費 × 12 × 倍數。總覽另列含房產的淨資產與現金流。")
         st.divider()
         st.subheader("02　現有持股")
+        st.caption("有股票質押借款時，請依券商紀錄填「質押張數」。庫存截圖未載明設質數量時，系統無法推算。")
         st.caption("點表格末列新增。台灣掛牌商品 1 張 = 1,000 股，150 股請填 0.150。成本以每股新台幣計。")
         h_cols_order = ["代號", "持有張數", "平均成本", "質押張數", "槓桿倍數", "配息頻率", "配息月份", "年化配息率(%)", "海外免健保"]
         h_df_in = pd.DataFrame(cfg["holdings"]) if cfg["holdings"] else pd.DataFrame(columns=h_cols_order)
@@ -2034,6 +2069,7 @@ def profile_editor():
                         r["海外免健保"] = KNOWN_ETF_ATTRS[sym]["foreign"]
 
             new_cfg = {
+                **({"plan": cfg["plan"]} if "plan" in cfg else {}),
                 "salary_monthly": f_salary, "rent_monthly": f_rent, "living_expense": f_living, "cash_reserve": f_cash,
                 "div_0050_pct": cfg["div_0050_pct"], "div_bond_pct": cfg["div_bond_pct"], "fire_multiple": f_fire,
                 "pledge_used": f_plg_u, "pledge_rate": f_plg_r, "target_mr_pct": int(f_target_mr), "safe_ltv": int(round(10000.0 / f_target_mr)),
@@ -2145,20 +2181,35 @@ def fetch_and_prepare_data(start_str, end_str, complete_through):
         batch = pd.DataFrame()
     if batch.empty:
         raise ValueError("行情來源暫無回應")
+    def accept_history(k, df):
+        df = df.dropna(subset=["Close"]).sort_index()
+        if df.empty:
+            return
+        if df.index.tz is not None:
+            df.index = df.index.tz_localize(None)
+        prices = fix_split_anomaly(df["Close"])
+        if k in ("tw_1x", "qqq"):
+            raw_ohlc[k] = fix_split_anomaly_ohlc(df)
+        raw[k] = prices
+
     for k, ticker in TICKERS.items():
         try:
             df = batch[ticker] if ticker in batch.columns.get_level_values(0) else batch.xs(ticker, axis=1, level=1)
-            df = df.dropna(subset=["Close"]).sort_index()
-            if df.empty:
-                continue
-            if df.index.tz is not None:
-                df.index = df.index.tz_localize(None)
-            raw[k] = fix_split_anomaly(df["Close"])
-            if k in ("tw_1x", "qqq"):
-                raw_ohlc[k] = fix_split_anomaly_ohlc(df)
+            accept_history(k, df)
         except (KeyError, IndexError, TypeError, ValueError):
             continue
     required = ("tw_1x", "tw_2x", "us_1x", "us_2x", "bond", "qqq")
+    missing_keys = [k for k in required if k not in raw or raw[k].empty]
+    if 0 < len(missing_keys) <= 2:
+        for k in missing_keys:
+            try:
+                single = yf.download(TICKERS[k], start=fetch_start, end=end_str, auto_adjust=True,
+                                     progress=False, threads=False, timeout=8)
+                if isinstance(single.columns, pd.MultiIndex):
+                    single = single.xs(TICKERS[k], axis=1, level=1)
+                accept_history(k, single)
+            except Exception:
+                continue
     missing = [TICKERS[k] for k in required if k not in raw or raw[k].empty]
     if missing:
         raise ValueError("缺少必要行情 " + "、".join(missing))
@@ -3729,11 +3780,140 @@ def refresh_prices():
     state.pop("journal_ai_review", None)
 
 
+def retirement_schedule(settings, living, cash, rent, timeline, dividends):
+    """由本月起逐月結算，保留盈餘，計算不動用六個月預備金時的最高缺口。"""
+    expense = settings["expense"] or living
+    frame = timeline.head(12).copy()
+    frame["生活費"] = expense
+    frame["年金與租金"] = settings["pension"] + rent * settings["rent_pct"] / 100
+    frame["估計配息"] = [dividends[dt.month - 1] * settings["div_pct"] / 100 for dt in frame.index]
+    frame["月結餘"] = frame["年金與租金"] + frame["估計配息"] - expense - frame["總月付金"]
+    floor = float(frame["總月付金"].iloc[:6].sum()) + expense * 6
+    frame["可用現金餘額"] = cash - floor + frame["月結餘"].cumsum()
+    frame["尚需備妥"] = (-frame["可用現金餘額"]).clip(lower=0)
+    frame.index = frame.index.strftime("%Y-%m")
+    frame.index.name = "月份"
+    return frame, floor
+
+
+def save_plan_changes(**changes):
+    updated = {**cfg, "plan": read_plan({**plan, **changes})}
+    save_finance_config(updated)
+    state.edit_rev += 1
+    state.saved_note = "已套用計畫。離開前可下載 JSON，一併保留計畫、持股與日誌。"
+    st.rerun()
+
+
+def plan_tiles(entries):
+    cards = []
+    for label, value, detail, tone in entries:
+        cards.append(f'<div class="ff-tile"><div class="ff-khead">{escape(label)}</div>'
+                     f'<div class="ff-value" style="color:var(--{tone})">{escape(value)}</div>'
+                     f'<div class="ff-small">{escape(detail)}</div></div>')
+    html('<div class="ff-grid">' + "".join(cards) + '</div>')
+
+
+def retirement_summary(settings, schedule, cash, dividends):
+    frame, reserve = retirement_schedule(settings, cfg["living_expense"], cash, cfg["rent_monthly"], schedule, dividends)
+    need = max(0.0, reserve - cash, float(frame["尚需備妥"].max()))
+    return frame, reserve, need
+
+
+def render_retirement(settings, schedule, cash, dividends, offline=False):
+    plan, tier0_cash_wan = settings, cash
+    retire_df, retire_floor, retire_need = retirement_summary(plan, schedule, cash, dividends)
+    topbar(f"停薪情境 · {retire_df.index[0]} 至 {retire_df.index[-1]} · 新台幣萬元")
+    if not cfg["use_real_holdings"]:
+        st.info("請先切換到個人持股模式。退休試算不使用回測期末資產。")
+        return
+    if offline:
+        st.warning("行情或持股報價未齊。暫不計入配息，不顯示資產估值。仍可調整退休設定與下載逐月收支。")
+    if plan["drawdown"]:
+        st.info("提領模式已開啟。暫停新月存與增加正二部位。總覽的實際收支仍依原財務資料計算。")
+    with st.expander("調整退休收支與提領模式", expanded=not bool(plan["expense"] or cfg["living_expense"])):
+        with st.form(f"retire_form_{state.edit_rev}"):
+            a, b = st.columns(2)
+            living = a.number_input("退休月生活費（萬）", 0., 100., plan["expense"], .1,
+                                    help="填 0 表示跟隨目前生活費。請勿重複加入貸款。",
+                                    key=f"ret_expense_{state.edit_rev}")
+            pension = b.number_input("每月年金等固定收入（萬）", 0., 200., plan["pension"], .1,
+                                     help="不含薪資、租金及 ETF 配息。", key=f"ret_income_{state.edit_rev}")
+            a, b = st.columns(2)
+            rent_pct = a.slider("採計淨租金（%）", 0, 100, plan["rent_pct"], key=f"ret_rent_{state.edit_rev}")
+            div_pct = b.slider("採計預估配息（%）", 0, 100, plan["div_pct"], key=f"ret_div_{state.edit_rev}")
+            drawdown = st.checkbox("進入提領模式，暫停月存與增加正二部位", plan["drawdown"], key=f"ret_mode_{state.edit_rev}")
+            st.caption("試算時不計薪資。若已退休，請另將財務資料裡的薪資改為實際金額。")
+            if st.form_submit_button("套用退休設定", type="primary"):
+                save_plan_changes(expense=living, pension=pension, rent_pct=rent_pct, div_pct=div_pct, drawdown=drawdown)
+    if not (plan["expense"] or cfg["living_expense"]):
+        st.info("請先設定退休生活費或目前生活費。")
+        return
+    if not offline and mr_missing:
+        st.warning(mr_note + " 下方僅列正常還款現金流，未含可能的追繳或提前還本。")
+    expense = plan["expense"] or cfg["living_expense"]
+    net = float(retire_df["月結餘"].sum())
+    months = retire_df.index[retire_df["尚需備妥"] > .00001]
+    short = tier0_cash_wan + .00001 < retire_floor
+    first_gap = "目前" if short else months[0] if len(months) else "未出現"
+    cash_above = tier0_cash_wan - retire_floor
+    html(f'<div class="ff-head">如果這個月起沒有薪資<span class="ff-small">生活費 {expense:,.2f} 萬／月 · 租金採計 {plan["rent_pct"]}% · 配息採計 {0 if offline else plan["div_pct"]}%</span></div>')
+    plan_tiles([
+        ("全年收支結餘", f"{net:+,.2f}", "含逐月還款，不計入薪資", "urgent" if net < 0 else "accent"),
+        ("預留後活存", f"{cash_above:+,.2f}", f"優先保留 {retire_floor:,.2f} 萬", "caution" if short else "ink"),
+        ("首次低於預留額", first_gap, "假設不出售資產", "caution" if first_gap != "未出現" else "ink"),
+        ("一年內需補", f"{retire_need:,.2f}", "維持預留額所需的最高差額", "urgent" if retire_need > .00001 else "accent"),
+    ])
+    if retire_need > .00001:
+        st.warning(f"若每月結餘留在帳上，從{first_gap}起會低於六個月預留額。未來一年最多需另備 {retire_need:,.2f} 萬。請核對到期貸款、支出與可用現金。")
+    else:
+        st.success("按目前假設，未來 12 個月都能保留六個月預備金。這項檢查僅涵蓋一年。")
+    html('<div class="ff-head">逐月現金餘額<span class="ff-small">低於零表示動用預備金</span></div>')
+    fig = go.Figure()
+    dates = retire_df.index.tolist()
+    fig.add_bar(x=dates, y=retire_df["月結餘"], name="當月收支", marker_color=[
+        "#db9860" if v < 0 else "#38ac95" for v in retire_df["月結餘"]],
+        hovertemplate="%{y:+,.2f} 萬<extra>當月收支</extra>")
+    fig.add_scatter(x=dates, y=retire_df["可用現金餘額"], name="預留後累計餘額",
+                    mode="lines+markers", line=dict(color="#6393ea", width=3),
+                    hovertemplate="%{y:+,.2f} 萬<extra>預留後餘額</extra>")
+    fig.update_layout(hovermode="x unified", height=285, dragmode=False,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=10, b=10, t=50),
+                      legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom"))
+    fig.update_yaxes(zeroline=True, zerolinewidth=1.5, zerolinecolor="#8995a9", ticksuffix=" 萬")
+    fig.update_xaxes(type="category", tickmode="array", tickvals=dates[::2] if is_mobile else dates,
+                     ticktext=[d[5:]+"月" for d in (dates[::2] if is_mobile else dates)], tickangle=0)
+    st.plotly_chart(fig, **STRETCH, config={"displayModeBar": False, "scrollZoom": False})
+    st.caption("期初活存減去未來六個月的生活及還款支出，再逐月加上收支結餘。需補金額取整段期間的最大缺口，不會把同一筆缺口重複相加。")
+    with st.expander("逐月對帳與下載"):
+        details = retire_df.rename(columns={"可用現金餘額": "預留後餘額", "尚需備妥": "當月末缺口"}).reset_index()
+        st.dataframe(details.round(3), hide_index=True, **STRETCH)
+        st.download_button("下載 12 個月試算表（CSV）", details.round(4).to_csv(index=False).encode("utf-8-sig"),
+                           file_name=f"retirement_{TODAY:%Y%m}_wan.csv", mime="text/csv", on_click="ignore")
+    if offline:
+        st.caption("房貸與信貸依還款期數計算，質押與保單僅計息。未計入追繳、提前清償、通膨或投資報酬。")
+        return
+    html('<div class="ff-head">哪些資產能支應生活？</div>')
+    unlocked = sum(free_wan.values())
+    html('<div class="ff-pair">' +
+         f'<div class="ff-tile"><div class="ff-khead">含房產淨值</div><div class="ff-value">{net_worth_wan:,.1f}<span>萬</span></div>'
+         f'<div class="ff-small">含房屋估值 {house_val_total:,.1f} 萬。未出售前不列為現金來源。</div></div>' +
+         f'<div class="ff-tile"><div class="ff-khead">未設質持股市值</div><div class="ff-value">{unlocked:,.1f}<span>萬</span></div>'
+         '<div class="ff-small">尚未扣除還款預留與交易費用。試算不假設賣出，也不計入借款額度。</div></div></div>')
+    st.caption("房貸、信貸依各期及寬限期計算，質押和保單僅計利息。按設定配息月份估算，未模擬本金到期、稅費變化、追繳、通膨或投資報酬。請另核對實際入帳日。")
+    a, b = st.columns(2)
+    a.button("核對貸款與還款高峰", on_click=go_to, args=(FLOW,), key="ret_loans", **STRETCH)
+    b.button("回到每月存股與輪動", on_click=go_to, args=(PLAN,), key="ret_plan", **STRETCH)
+
+
 def cash_summary():
     """行情暫停時仍可核對收支與貸款，不提供依賴股價的指標。"""
     base = cfg["salary_monthly"] + cfg["rent_monthly"]
     payment = cfg["pledge_used"] * cfg["pledge_rate"] / 1200
     payment += sum(x["目前已借(萬)"] * x["年利率(%)"] / 1200 for x in cfg["policy_loans"])
+    if nav_page == RETIRE:
+        timeline, _ = build_10y_payment_timeline(cfg["mortgages"], cfg["personal_loans"], payment, horizon_months=12)
+        render_retirement(read_plan(cfg.get("plan", {})), timeline, cfg["cash_reserve"], [0.0] * 12, offline=True)
+        return
     for x in cfg["mortgages"] + cfg["personal_loans"]:
         payment += calc_loan_status(x["原始貸款(萬)"], x["年利率(%)"],
                      x.get("總期數(月)", x.get("年期(年)", 0)*12),
@@ -4633,7 +4813,7 @@ if old_quotes:
     issues.append("報價日期需確認 " + "、".join(old_quotes))
 if foreign_quotes:
     issues.append("請核對幣別與單位 " + "、".join(foreign_quotes) + "（目前以台幣、每張 1,000 股計）")
-if issues and cfg["use_real_holdings"] and nav_page in (HOME, FLOW, ADVISOR):
+if issues and cfg["use_real_holdings"] and nav_page in (HOME, FLOW, ADVISOR, PLAN, RETIRE):
     topbar(f"週線截至 {latest_date} · 持股估值暫停")
     st.warning("。".join(issues) + "。請修正資料或重新查詢。暫不顯示淨資產、維持率與交易提示。")
     cash_summary()
@@ -4655,7 +4835,6 @@ if nav_page == TEST:
 res_opt, tc_opt = run_backtest(data, "optimized", opt_params)
 
 last_opt = res_opt.iloc[-1]
-latest_bond_w = float(last_opt["w_bond"])
 fx_drop_pct, rate_hike_pct = cfg["fx_drop_pct"], cfg["rate_hike_pct"]
 target_mr_pct = float(cfg.get("target_mr_pct", 500))
 implied_ltv_pct = (100.0 / target_mr_pct) * 100.0
@@ -4825,19 +5004,35 @@ tier0_months_covered = (tier0_cash_wan / monthly_survival_burn_wan) if monthly_s
 tier0_ok_6m = tier0_months_covered >= 6.0
 tier0_ok_12m = tier0_months_covered >= 12.0
 
+def positions_by_code(rows, quotes):
+    held, free = {}, {}
+    for item in rows:
+        symbol = item["代號"]
+        code = symbol.split(".")[0]
+        price_wan = (quotes.get(symbol, {}).get("price") or 0) / 10
+        lots = item["持有張數"]
+        held[code] = held.get(code, 0) + lots * price_wan
+        free[code] = free.get(code, 0) + max(0, lots - item.get("質押張數", 0)) * price_wan
+    return held, free
+
+
 # 第 1 層：債務對沖與還款緩衝池（從 00865B 獨立切帳：12個月信貸本息 + 質押等額現金牆，且質押借款 <= 總投資資產 20%）
-tier1_pl_12m_wan = pl_pmt_total * 12.0
+held_wan, free_wan = positions_by_code(cfg["holdings"], market_info)
+liquid_bond_wan = free_wan.get("00865B", 0.0) if use_real else val_bond_wan
+tier1_pl_12m_wan = float(timeline_10y_df["信貸月付"].iloc[:12].sum())
 tier1_pledge_match_wan = cfg["pledge_used"]
 tier1_reserved_total_wan = tier1_pl_12m_wan + tier1_pledge_match_wan
 pledge_to_port_pct = (cfg["pledge_used"] / port_val_wan * 100.0) if port_val_wan > 0 else 0.0
 pledge_under_20pct_ok = pledge_to_port_pct <= 20.0
-bond_after_fx_wan = val_bond_wan * (1.0 - fx_drop_pct / 100.0)
+bond_fx_factor = 1.0 - fx_drop_pct / 100.0
+bond_after_fx_wan = liquid_bond_wan * bond_fx_factor
+bond_reserve_wan = tier1_reserved_total_wan / bond_fx_factor
 tier1_bond_cover_ok = bond_after_fx_wan >= tier1_reserved_total_wan
 tier1_ok = tier1_bond_cover_ok and pledge_under_20pct_ok
 
 # 第 2 層：雙週量化輪動核心（扣除第 1 層切帳後的超額自由策略子彈）
-tier2_free_bond_wan = max(0.0, val_bond_wan - tier1_reserved_total_wan)
-tier2_core_invest_wan = max(0.0, port_val_wan - tier1_reserved_total_wan)
+tier2_free_bond_wan = max(0.0, liquid_bond_wan - bond_reserve_wan)
+tier2_core_invest_wan = max(0.0, port_val_wan - bond_reserve_wan)
 tier2_target_bond_wan = tier2_core_invest_wan * 0.20
 tier2_surplus_bond_wan = max(0.0, tier2_free_bond_wan - tier2_target_bond_wan)
 
@@ -4864,8 +5059,8 @@ elif fire_pct < 100.0:
     fire_stage, stage_lev_cap = "第二階段：穩健過渡期", 1.50
     stage_guide = "生命週期總槓桿上限 1.5x；逢高收割逐步降低質押比重，拉高 00865B 債務對沖緩衝。"
 else:
-    fire_stage, stage_lev_cap = "第三階段：財富自由期 🎉", 1.20
-    stage_guide = "生命週期總槓桿上限 1.2x；已達財富自由門檻，逐步降槓桿轉為原型 + 短債並啟動 4% 提領。"
+    fire_stage, stage_lev_cap = "第三階段：淨值達標", 1.20
+    stage_guide = "模型槓桿上限 1.2 倍。含房產淨值已達設定目標，請到退休現金流核對未來支出和可用現金。"
 target_lev_range = (1.0, stage_lev_cap)
 
 # 總槓桿一票否決權判定：只要真實槓桿倍率 >= 階段上限，鎖死所有加正二指令
@@ -4887,8 +5082,16 @@ actual_all_pledged_wan = pledge_base_wan + non_wl_pledged_wan
 actual_book_mr = (actual_all_pledged_wan / cfg["pledge_used"] * 100.0) if cfg["pledge_used"] > 0 else 999.0
 
 # 維持率三色燈號（500% 理想安全 / 300% 黃燈預警 / 250% 紅燈強制降槓）
-if cfg["pledge_used"] <= 0:
-    mr_zone_lvl, mr_zone_badge = "success", "🟢 無質押負債（零斷頭風險）"
+mr_missing = bool(use_real and cfg["pledge_used"] > 0 and pledge_base_wan <= 0)
+mr_note = ""
+if mr_missing:
+    current_mr = float("nan")
+    mr_note = ("已有質押借款，但持股未填質押張數。請對照券商明細補上張數，或更正借款餘額。"
+               if not any(r.get("質押張數", 0) > 0 for r in cfg["holdings"])
+               else "已填的擔保品未納入模型。請核對代號與券商實際維持率，勿將未設質部位填入。")
+    mr_zone_lvl, mr_zone_badge = "warning", "質押資料待核對"
+elif cfg["pledge_used"] <= 0:
+    mr_zone_lvl, mr_zone_badge = "success", "無質押負債"
 elif current_mr >= 500.0:
     mr_zone_lvl, mr_zone_badge = "success", f"🟢 理想安全水位 ({current_mr:.0f}% ≥ 500%)"
 elif current_mr > 350.0:
@@ -4906,6 +5109,8 @@ crash40_col = pledge_base_wan * 0.60
 crash20_mr = (crash20_col / cfg["pledge_used"] * 100.0) if cfg["pledge_used"] > 0 else 999.0
 crash40_mr = (crash40_col / cfg["pledge_used"] * 100.0) if cfg["pledge_used"] > 0 else 999.0
 
+if mr_missing:
+    crash20_mr = crash40_mr = float("nan")
 non_2x_other_pledged = max(0.0, non_wl_pledged_wan - pledged_2x_val_wan)
 book_crash20_col = crash20_col + pledged_2x_val_wan * 0.62 + non_2x_other_pledged * (1.0 - fx_drop_pct / 200.0)
 book_crash40_col = crash40_col + pledged_2x_val_wan * 0.32 + non_2x_other_pledged * (1.0 - fx_drop_pct / 100.0)
@@ -4922,64 +5127,161 @@ stressed_dti = (stressed_debt_pmt / total_income_m * 100.0) if total_income_m > 
 extra_pmt_hike = stressed_debt_pmt - total_debt_pmt_m
 
 stressed_monthly_need = max(0.0, (cfg["living_expense"] + stressed_debt_pmt) - (cfg["salary_monthly"] + cfg["rent_monthly"] * 0.7 + div_m * 0.5))
-liquid_buffer_wan = tier0_cash_wan + bond_after_fx_wan
+liquid_buffer_wan = tier0_cash_wan + tier2_free_bond_wan * bond_fx_factor
 months_survived = (liquid_buffer_wan / stressed_monthly_need) if stressed_monthly_need > 0 else 99.0
 
 # ==========================================================
-# 【藍圖核心四】低檔抄底綠燈／黃燈分流 ＋ 總槓桿一票否決指令合成
-# ==========================================================
-allow_buy_2x_green = (not leverage_override_locked) and (current_mr > 350.0) and (tier2_free_bond_wan > 0.5)
-yellow_reasons = []
-if leverage_override_locked:
-    yellow_reasons.append(f"真實槓桿 {global_etf_leverage:.2f}x ≥ 上限 {stage_lev_cap:.1f}x")
-if cfg["pledge_used"] > 0 and current_mr <= 350.0:
-    yellow_reasons.append(f"維持率 {current_mr:.0f}% ≤ 350%")
-if tier2_free_bond_wan <= 0.5:
-    yellow_reasons.append("00865B 已全數切帳給第1層債務對沖")
-yellow_reason_txt = "、".join(yellow_reasons) if yellow_reasons else "安全條件未滿"
+# 個人計畫與歷史回測分開。預算最後以元向下取整，交易日誌僅供對帳。
+def month_purchases(journal, today):
+    spent, incomplete = 0.0, False
+    for row in journal:
+        if row.get("買/賣") != "買" or row.get("資金來源") == "輪動換倉":
+            continue
+        date = pd.to_datetime(row.get("日期"), errors="coerce")
+        if pd.isna(date):
+            incomplete = True
+            continue
+        if not today.replace(day=1) <= date.date() <= today:
+            continue
+        sym = str(row.get("股票代號", "")).strip().upper()
+        qty, price = float(row.get("張數") or 0), float(row.get("價格") or 0)
+        if (not re.fullmatch(r"\d[A-Z0-9]*(?:\.TW|\.TWO)?", sym)
+                or not np.isfinite(qty * price * 1000) or qty <= 0 or price <= 0):
+            incomplete = True
+        else:
+            spent += qty * price * 1000
+    return int(np.ceil(round(spent, 6))), incomplete
 
-def get_signal_text(s, p_ref, mu, harv_th, bond_w_cur, sym_1x_lbl="0050", sym_2x_lbl="00685L"):
-    if s >= harv_th:
-        return f"🔴 極高檔 (S ≥ +{harv_th:.2f})：收割 {sym_2x_lbl} 入 00865B 短債（充實第1層對沖牆）"
-    elif s >= opt_delev and p_ref > mu:
-        return f"🟠 高檔降槓桿 (S ≥ +{opt_delev:.2f} 且 > 20W MA)：隔週四轉 5% {sym_2x_lbl} 回 {sym_1x_lbl}"
-    elif s <= opt_rescue2:
-        if allow_buy_2x_green:
-            return f"🟢 極低檔二階綠燈 (S ≤ {opt_rescue2:.2f})：動用超額 00865B 抄底 {sym_2x_lbl}"
-        return f"🟡 極低檔二階【黃燈保護】(S ≤ {opt_rescue2:.2f})：因「{yellow_reason_txt}」，自動改買 1x {sym_1x_lbl} 補擔保品！"
-    elif s <= opt_rescue1:
-        if allow_buy_2x_green:
-            return f"🟢 低檔一階綠燈 (S ≤ {opt_rescue1:.2f})：動用超額 00865B 抄底 {sym_2x_lbl}"
-        return f"🟡 低檔一階【黃燈保護】(S ≤ {opt_rescue1:.2f})：因「{yellow_reason_txt}」，自動改買 1x {sym_1x_lbl} 補擔保品！"
-    elif s <= opt_relev and p_ref < mu:
-        if leverage_override_locked:
-            return f"⛔ 總槓桿一票否決攔截 (S ≤ +{opt_relev:.2f})：真實槓桿 {global_etf_leverage:.2f}x ≥ {stage_lev_cap:.1f}x，鎖死加 {sym_2x_lbl}（維持現狀或改買 {sym_1x_lbl}）"
-        if bond_w_cur > 0.20:
-            if allow_buy_2x_green:
-                return f"🟢 中低檔綠燈 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四由超額 00865B 轉 5% 進 {sym_2x_lbl}"
-            return f"🟡 中低檔【黃燈保護】(S ≤ +{opt_relev:.2f})：因「{yellow_reason_txt}」，由短債改轉 5% 買 1x {sym_1x_lbl} 補擔保品"
-        if current_mr <= 350.0 and cfg["pledge_used"] > 0:
-            return f"🟡 維持率保護攔截 (S ≤ +{opt_relev:.2f})：維持率 {current_mr:.0f}% ≤ 350%，鎖死 {sym_1x_lbl} 轉 {sym_2x_lbl}（保留乾淨擔保品）"
-        return f"🟢 中低檔加槓桿 (S ≤ +{opt_relev:.2f} 且 < 20W MA)：隔週四由 {sym_1x_lbl} 轉 5% 進 {sym_2x_lbl}"
+
+def monthly_rule(score, price, mean, regular, leveraged):
+    """沿用五檔回測的月存分類。1.5 倍條件只做標記，不突破個人上限。"""
+    if score > dca_bond_th:
+        return "00865B", "高檔留短債"
+    if score <= dca_boost_th and price < mean * (1 - dca_boost_disc):
+        return leveraged, "正二加碼訊號 · 不放大預算"
+    if score <= dca_1x_th and price < mean * (1 - dca_2x_disc):
+        return leveraged, "低檔正二訊號"
+    return regular, "原型 ETF"
+
+
+def monthly_budget(cap, normal, stressed, spent, paused):
+    headroom = max(0, int(np.floor(round(min(normal, stressed) * 10000, 6))))
+    envelope = min(int(round(cap * 10000)), headroom)
+    return headroom, envelope, 0 if paused else max(0, envelope - spent)
+
+
+def review_rotation(prefix, row, biweekly, holdings, unlocked, portfolio, bond_available,
+                    pause, protect, exposure_room):
+    """只列出一個優先複核方向。各市場獨立檢查，沒有合併下單或預借資金。"""
+    if pause:
+        return "暫停輪動", pause
+    tw = prefix == "tw"
+    if tw and row["tw_lock"]:
+        return "暫緩台股", "本週台股資料觸發原策略的暫停條件。"
+    base, double = ("0050", "00685L") if tw else ("00662", "00670L")
+    score, ref, ma = row[prefix+"_S"], row["tw_1x" if tw else "qqq"], row[prefix+"_ma20w"]
+    high = opt_harvest_tw if tw else opt_harvest_us
+    bond = holdings.get("00865B", 0.0)
+    from_double = [double, "00631L"] if tw else [double]
+    from_base = [base, "006208"] if tw else [base]
+    step = portfolio * .05
+    if score >= high and bond < portfolio * .20:
+        sources, dest, reason = from_double, "00865B", "高檔，短債未達 20%"
+        room = min(portfolio * .20 - bond, sum(holdings.get(s, 0) for s in sources) * .25)
+    elif biweekly and score >= opt_delev and ref > ma:
+        sources, dest, reason = from_double, base, "高檔且站上 20 週均線"
+        room = sum(holdings.get(s, 0) for s in sources) - portfolio * .10
+    elif score <= opt_rescue1:
+        floor = .05 if score <= opt_rescue2 else .10
+        sources, dest, reason = ["00865B"], double, f"低檔，保留至少 {floor:.0%} 短債"
+        room = min(bond_available, bond - portfolio * floor)
+    elif score <= opt_relev and ref < ma:
+        if not biweekly:
+            return "等待雙週檢查", "位階已符合，這一週先觀察。"
+        if bond > portfolio * .20:
+            sources, dest, reason = ["00865B"], double, "低於均線且短債超過 20%"
+            room = min(bond_available, bond - portfolio * .05)
+        else:
+            sources, dest, reason = from_base, double, "位階偏低且低於 20 週均線"
+            room = sum(holdings.get(s, 0) for s in sources) - portfolio * .10
+    elif score >= opt_delev and ref > ma and not biweekly:
+        return "等待雙週檢查", "本週未達每週補短債條件。"
     else:
-        return "⚪ 緩衝觀望區（未達偏離門檻）：維持現有部位，無須交易"
+        return "維持觀察", "本週未達可執行的輪動條件。"
+    if dest == double and (protect or exposure_room <= step):
+        return "暫緩增加正二", protect or "增加 5% 曝險可能觸及階段槓桿上限。"
+    available = [s for s in sources if unlocked.get(s, 0) > 0]
+    if not available or min(room, step, sum(unlocked.get(s, 0) for s in sources)) < .1:
+        return "保留部位", f"{reason}。扣除設質及預留後，{'、'.join(sources)} 可轉出額不足 1,000 元。"
+    return f"{' / '.join(available)} → {dest}", reason + "。核對可用部位與交易成本後再決定。"
 
-tw_sig_txt = get_signal_text(latest["tw_S"], latest["tw_1x"], latest["tw_ma20w"], opt_harvest_tw, latest_bond_w, "0050", "00685L")
-us_sig_txt = get_signal_text(latest["us_S"], latest["qqq"], latest["us_ma20w"], opt_harvest_us, latest_bond_w, "00662", "00670L")
 
-# 避免次頁與總覽在缺資料或風險升高時給出相反提示，回測仍沿用原策略。
-signal_pause = ""
-if outdated or issues:
-    signal_pause = "行情待確認，暫停個人輪動提示"
-elif (use_real and not holding_syms) or cfg["living_expense"] <= 0:
-    signal_pause = "請先核對收支與持股"
-elif (invest_net_equity_wan <= 0 or (cfg["pledge_used"] > 0 and current_mr < 250)
-      or non_wl_pledged_wan > .1 or not tier0_ok_6m or not tier1_ok or free_cf_m < 0):
-    signal_pause = "請先核對資金與擔保條件"
-if signal_pause:
-    tw_sig_txt = us_sig_txt = signal_pause
+bond_free_wan = tier2_free_bond_wan if use_real else 0.0
+cash_before_div = cfg["salary_monthly"] + cfg["rent_monthly"] - monthly_survival_burn_wan
+stress_cash = cash_before_div - extra_pmt_hike
+spent_twd, journal_missing = month_purchases(cfg.get("investment_journal", []), TODAY)
+month_start = TODAY.replace(day=1)
+month_last = (month_start + datetime.timedelta(days=32)).replace(day=1) - datetime.timedelta(days=1)
+month_thu = month_last - datetime.timedelta(days=(month_last.weekday() - 3) % 7)
+week_date = data.index[-1].date()
+month_ready = week_date == month_thu and bool(latest["is_month_end"]) and not outdated
+biweekly_now = (len(data) - 1) % 2 == 0
+next_check = week_date + datetime.timedelta(days=14 if biweekly_now else 7)
+_, _, retire_need = retirement_summary(plan, timeline_10y_df, tier0_cash_wan, monthly_div_totals)
+safety_reasons = []
+if not use_real:
+    safety_reasons.append("請在財務資料切換為實際持股，回測資產僅供研究。")
+if outdated or issues or week_date > TODAY:
+    safety_reasons.append("請更新行情並核對持股幣別。")
+if cfg["living_expense"] <= 0:
+    safety_reasons.append("請先填寫每月生活費。")
+if not holding_syms:
+    safety_reasons.append("尚無持股，請先核對資產資料。")
+if mr_missing:
+    safety_reasons.append(mr_note)
+elif cfg["pledge_used"] and current_mr < 250:
+    safety_reasons.append(f"模型維持率 {current_mr:.1f}% 低於 250%，請先比對券商資料。")
+if non_wl_pledged_wan > 0 and not mr_missing:
+    safety_reasons.append("部分設質部位未計入模型，請核對擔保品。")
+if invest_net_equity_wan <= 0 and holding_syms:
+    safety_reasons.append("投資淨值未大於零，請先核對負債。")
+if not tier0_ok_6m:
+    safety_reasons.append(f"六個月生活與還款預備金還差 {tier0_req_6m_wan-tier0_cash_wan:,.2f} 萬。")
+if not tier1_bond_cover_ok:
+    safety_reasons.append(f"未設質 00865B 扣除匯損後，還款緩衝差 {tier1_reserved_total_wan-bond_after_fx_wan:,.2f} 萬。")
+if not pledge_under_20pct_ok:
+    safety_reasons.append(f"質押餘額占投資資產 {pledge_to_port_pct:.1f}%，高於模型上限 20%。")
+if cash_before_div < 0:
+    safety_reasons.append(f"不含預估配息，每月收支缺口 {-cash_before_div:,.2f} 萬。")
+elif stress_cash < 0:
+    safety_reasons.append(f"升息情境下每月收支缺口 {-stress_cash:,.2f} 萬。")
+if plan["drawdown"] and retire_need > .00001:
+    safety_reasons.append(f"提領期未來 12 個月尚需備妥 {retire_need:,.2f} 萬。")
+signal_pause = safety_reasons[0] if safety_reasons else ""
+protect_reason = ""
+if plan["drawdown"]:
+    protect_reason = "提領模式暫停月存與新增正二。"
+elif leverage_override_locked:
+    protect_reason = (f"投資淨槓桿 {global_etf_leverage:.2f} 倍已達階段上限 {stage_lev_cap:.1f} 倍。"
+                      if invest_net_equity_wan > 0 else "投資淨值未大於零，暫停新增投入。")
+elif cfg["pledge_used"] > 0 and current_mr <= 350:
+    protect_reason = "模型維持率未高於 350%，先確認質押緩衝。"
+budget_reasons = safety_reasons.copy()
+if protect_reason and invest_net_equity_wan > 0:
+    budget_reasons.append(protect_reason)
+if journal_missing:
+    budget_reasons.append("本月買入紀錄缺少有效台幣價格或張數，請先核對日誌。")
+if not plan["limit"] and not plan["drawdown"]:
+    budget_reasons.append("尚未設定每月投入上限。")
+headroom_twd, envelope_twd, left_twd = monthly_budget(plan["limit"], cash_before_div, stress_cash,
+                                                     spent_twd, bool(budget_reasons or plan["drawdown"]))
+reviews = {p: review_rotation(p, latest, biweekly_now, held_wan, free_wan, port_val_wan,
+                              bond_free_wan, signal_pause, protect_reason,
+                              stage_lev_cap * invest_net_equity_wan - invest_exposure_wan)
+           for p in ("tw", "us")}
+tw_sig_txt, us_sig_txt = (" · ".join(reviews[p]) for p in ("tw", "us"))
 
-# ==========================================================
+
 # 【藍圖核心五】牛市超額收割自動提領現金流（Synthetic Dividend 三道安全閘門 ＋ 提領閥）
 # ==========================================================
 enable_bull_withdraw = bool(cfg.get("enable_bull_harvest_withdraw", True))
@@ -5002,7 +5304,7 @@ if enable_bull_withdraw and nav_page in (FLOW, ADVISOR):
 gate1_bull_signal = (latest["tw_S"] >= opt_harvest_tw) or (latest["us_S"] >= opt_harvest_us)
 gate2_firewall_full = tier1_ok
 gate3_buffer_surplus = (tier2_surplus_bond_wan > 0.5) and (not leverage_override_locked) and (cfg["pledge_used"] == 0 or current_mr >= 350.0)
-bull_withdraw_ready = enable_bull_withdraw and gate1_bull_signal and gate2_firewall_full and gate3_buffer_surplus
+bull_withdraw_ready = not signal_pause and enable_bull_withdraw and gate1_bull_signal and gate2_firewall_full and gate3_buffer_surplus
 bull_withdraw_now_wan = round(tier2_surplus_bond_wan * withdraw_alpha, 1) if bull_withdraw_ready else 0.0
 diff_tw = (latest["tw_1x"] / latest["tw_ma20w"] - 1) * 100
 diff_us = (latest["qqq"] / latest["us_ma20w"] - 1) * 100
@@ -5022,7 +5324,7 @@ has_bad_debt_to_swap = bool(pl_bal_total > 0 and (avg_pl_rate - min(avg_mort_rat
 ll_line1_ok = not leverage_override_locked
 ll_line2_ok = (cfg["pledge_used"] == 0) or (current_mr >= 300.0 and crash40_mr >= 150.0)
 ll_line2_ideal = (cfg["pledge_used"] == 0) or (current_mr >= 500.0)
-ll_line3_ok = (pledged_2x_val_wan <= 0.1) and (non_wl_pledged_wan <= 0.1)
+ll_line3_ok = not mr_missing and non_wl_pledged_wan == 0
 ll_line4_ok = tier0_ok_6m and tier1_ok
 ll_line5_ok = (not has_bad_debt_to_swap) and (weighted_debt_rate <= 3.5 or total_debt_wan == 0)
 
@@ -5037,15 +5339,15 @@ leveraged_life_checks = [
     {
         "防線": "② 質押維持率 500%/300%/250% 防線",
         "核心心法": "500% 理想安全｜300% 黃燈預警｜250% 紅燈強制降槓（不等130%追繳）",
-        "目前現況": "無質押負債" if cfg["pledge_used"] == 0 else f"平時 {current_mr:.0f}% ／ 股災-20%→{crash20_mr:.0f}% ／ -40%→{crash40_mr:.0f}%",
-        "狀態": "🟢 理想安全 (≥500%)" if ll_line2_ideal else ("🟢 安全緩衝 (≥300%)" if ll_line2_ok else ("🟡 低於300%黃燈" if current_mr >= 250.0 else "🔴 破250%強制降槓")),
+        "目前現況": mr_note or ("無質押負債" if cfg["pledge_used"] == 0 else f"平時 {current_mr:.0f}% ／ 股災-20%→{crash20_mr:.0f}% ／ -40%→{crash40_mr:.0f}%"),
+        "狀態": "待核對" if mr_missing else "🟢 理想安全 (≥500%)" if ll_line2_ideal else ("🟢 安全緩衝 (≥300%)" if ll_line2_ok else ("🟡 低於300%黃燈" if current_mr >= 250.0 else "🔴 破250%強制降槓")),
         "pass": ll_line2_ok,
     },
     {
         "防線": "③ 擔保品白名單防呆（依模型清單）",
         "核心心法": "嚴格排除 00685L/00670L 正二與第1層對沖短債，避免雙重槓桿斷頭",
         "目前現況": f"白名單原型擔保 {pledge_base_wan:,.1f} 萬（非白名單設質 {non_wl_pledged_wan:,.1f} 萬）",
-        "狀態": "🟢 白名單純淨" if ll_line3_ok else "🚫 偵測到非白名單設質",
+        "狀態": "待核對" if mr_missing else "🟢 白名單純淨" if ll_line3_ok else "🚫 偵測到非白名單設質",
         "pass": ll_line3_ok,
     },
     {
@@ -5079,7 +5381,7 @@ family_spof_report = f"""=======================================================
 2. 第 1 層｜債務對沖與還款緩衝池（由 00865B 短債獨立切帳）：
    - 未來 12 個月信貸本息預留：{tier1_pl_12m_wan:,.1f} 萬元
    - 質押借款等額現金牆：{tier1_pledge_match_wan:,.1f} 萬元（佔投資資產 {pledge_to_port_pct:.1f}%，上限 20%）
-   - 第 1 層合計應切帳保留：{tier1_reserved_total_wan:,.1f} 萬元（目前短債市值 {val_bond_wan:,.1f} 萬，計入匯損後 {bond_after_fx_wan:,.1f} 萬）
+   - 第 1 層合計應切帳保留：{tier1_reserved_total_wan:,.1f} 萬元（未設質 00865B {liquid_bond_wan:,.1f} 萬，計入匯損後 {bond_after_fx_wan:,.1f} 萬）
 
 3. 第 2 層｜雙週量化輪動核心（台股40% / 美股40% / 策略短債20%）：
    - 投資資產總市值：{port_val_wan:,.1f} 萬元（1x原型 {eq_1x_wan:,.1f} 萬 ／ 2x正二 {eq_2x_wan:,.1f} 萬 ／ 短債 {val_bond_wan:,.1f} 萬）
@@ -5095,9 +5397,9 @@ family_spof_report = f"""=======================================================
 【三、質押健康度與雙重股災壓力測試】
 - 合格白名單原型擔保品（依模型清單）：{pledge_base_wan:,.1f} 萬元
 - 目前股票質押借款：{cfg['pledge_used']:,.1f} 萬元（年利率 {cfg['pledge_rate']:.2f}%）
-- 目前質押維持率：{('無質押' if cfg['pledge_used']==0 else f'{current_mr:.1f}%')}（理想 500%｜黃燈 300%｜紅燈 250%｜追繳 130%）
-- 若明日台美股再跌 -20%（正二跌 -38%）：維持率降至 {('無質押' if cfg['pledge_used']==0 else f'{crash20_mr:.1f}%')}，距 130% 追繳緩衝 {crash20_cash_cushion_wan:+,.1f} 萬元
-- 若明日台美股暴跌 -40%（正二跌 -68%）：維持率降至 {('無質押' if cfg['pledge_used']==0 else f'{crash40_mr:.1f}%')}，距 130% 追繳緩衝 {crash40_cash_cushion_wan:+,.1f} 萬元
+- 模型維持率　{mr_note or ('無質押借款' if not cfg['pledge_used'] else f'{current_mr:.1f}%')}
+- 白名單擔保品下跌情境　{('暫不適用' if mr_missing or not cfg['pledge_used'] else f'下跌 20% 後為 {crash20_mr:.1f}% ／ 下跌 40% 後為 {crash40_mr:.1f}%')}
+- 模型門檻僅供比較，請依券商明細與借貸合約確認整戶維持率。
 
 【四、逐筆負債與月付金明細】
 - 房貸合計：剩餘本金 {mort_bal_total:,.1f} 萬｜目前月付 {mort_pmt_total:,.2f} 萬（寬限期後 {mort_post_grace_total:,.2f} 萬）
@@ -5121,7 +5423,9 @@ family_spof_report = f"""=======================================================
 financial_snapshot = {
     "資料日期": latest_date,
     "檔案類別": source_tag,
-    "個人提示狀態": signal_pause or "資料可供試算",
+    "個人提示狀態": signal_pause or protect_reason or "資料可供試算",
+    "本月規劃": {"可再編列元": left_twd, "限制": budget_reasons, "月末週線已完成": bool(month_ready),
+                 "提領優先": plan["drawdown"], "退休情境12個月需補萬元": round(retire_need, 2)},
     "資產計算口徑": asset_source_label,
     "是否月底存股週": bool(latest["is_month_end"]),
     "三層資金防火牆_萬元": {
@@ -5193,9 +5497,9 @@ financial_snapshot = {
         "升息幅度(%)": rate_hike_pct, "升息後DTI(%)": round(stressed_dti, 1),
         "目標安全維持率(%)": round(target_mr_pct, 1),
         "反推質押可借上限(萬)": round(pledge_ceiling_mr_wan, 1),
-        "平時質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(current_mr, 1),
-        "股災20%_正二跌38%_維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(crash20_mr, 1),
-        "股災40%_正二跌68%_維持率(%)": "無質押" if cfg["pledge_used"] == 0 else round(crash40_mr, 1),
+        "平時質押維持率(%)": "無質押" if cfg["pledge_used"] == 0 else "待核對" if mr_missing else round(current_mr, 1),
+        "白名單擔保品跌20%_模型維持率(%)": "無質押" if cfg["pledge_used"] == 0 else "待核對" if mr_missing else round(crash20_mr, 1),
+        "白名單擔保品跌40%_模型維持率(%)": "無質押" if cfg["pledge_used"] == 0 else "待核對" if mr_missing else round(crash40_mr, 1),
         "三重壓力下預備金可撐月數": round(months_survived, 1),
     },
     "槓桿人生五道生存防線_Will黃士豪核心原則": [
@@ -5222,10 +5526,12 @@ def market_label(prefix):
 
 
 def priority():
+    if mr_missing:
+        return "warn", "資料待核對", "先核對質押明細", mr_note
     if cfg["pledge_used"] > 0 and current_mr < 250:
         return "bad", "質押警示", "先核對質押與還款安排", (
             f"白名單維持率 {current_mr:.1f}% 低於模型紅線 250%。請先核對券商擔保品與實際維持率，再檢查還款資金。")
-    if non_wl_pledged_wan > .1:
+    if non_wl_pledged_wan > 0:
         return "bad", "擔保品警示", "確認白名單外的質押", (
             f"有 {non_wl_pledged_wan:,.1f} 萬元設質資產未列入模型擔保品。請比對持股明細與券商紀錄。")
     if not cfg["living_expense"]:
@@ -5237,7 +5543,7 @@ def priority():
     if not tier0_ok_6m:
         return "warn", "預備金不足", "先核對生活預備金", f"以目前生活費與還款支出估算，距離 6 個月預備金還差 {tier0_req_6m_wan-tier0_cash_wan:,.1f} 萬元。"
     if not tier1_ok:
-        reason = (f"折算匯損後，債券部位距離預留額還差 {tier1_reserved_total_wan-bond_after_fx_wan:,.1f} 萬元。"
+        reason = (f"未設質 00865B 扣除匯損後，距還款預留額還差 {tier1_reserved_total_wan-bond_after_fx_wan:,.1f} 萬元。"
                   if not tier1_bond_cover_ok else f"質押借款占投資資產 {pledge_to_port_pct:.1f}%，高於模型上限 20%。")
         return "warn", "緩衝不足", "先確認還款預留額", reason + "請核對質押餘額與信貸月付金。"
     if outstanding_input:
@@ -5247,16 +5553,19 @@ def priority():
     if outdated:
         return "warn", "資料待更新", "先更新市場行情", f"完整週線停在 {latest_date}。以下顯示歷史位階，暫停本週輪動提示。"
     if leverage_override_locked:
-        return "warn", "槓桿限制", "檢查投資槓桿", f"目前 {global_etf_leverage:.2f} 倍，已達本階段 {stage_lev_cap:.1f} 倍上限。模型暫停增加正二部位。"
+        return "warn", "槓桿限制", "檢查投資槓桿", f"目前 {global_etf_leverage:.2f} 倍，已達本階段 {stage_lev_cap:.1f} 倍上限。暫停月存編列與新增正二部位。"
+    if plan["drawdown"]:
+        return "blue", "提領模式", "檢查未來 12 個月現金需求", f"保留六個月預備金後，試算還需備妥 {retire_need:,.2f} 萬元。月存與新增正二已暫停。"
+    if signal_pause:
+        return "warn", "計畫暫停", "先確認本月資金條件", signal_pause
     if bull_withdraw_ready and bull_withdraw_now_wan >= .5:
         return "", "提領試算", "檢視高檔提領條件", f"依 {withdraw_alpha_pct:g}% 分流設定，試算金額 {bull_withdraw_now_wan:,.1f} 萬元。請到金流頁確認三項條件。"
-    active = [name + market_label(p)[0] for name,p in (("台股","tw"),("美股","us")) if market_label(p)[0] != "觀望區"]
+    active = [nm for nm,p in (("台股","tw"),("美股","us")) if "→" in reviews[p][0]]
     if active:
-        desc = "、".join(active) + "。請核對下方市場位階與輪動條件。"
-        return "blue", "訊號觸發", "檢視本週輪動條件", desc + ("本週也是月底存股週。" if latest["is_month_end"] else "")
-    if latest["is_month_end"]:
-        return "blue", "月底存股週", "核對本月投入預算", "台美股都在觀望區。請比對每月可用現金與原訂的定期定額計畫。"
-    return "", "本週觀望", "本週沒有輪動訊號", "台股與美股都在觀望區，本週也不涉及月底存股。下次完整週線更新後再檢查。"
+        return "blue", "輪動檢查", "檢視本週輪動條件", "、".join(active) + "有可複核的輪動方向。請確認可用部位和交易成本。"
+    if month_ready:
+        return "blue", "月底存股週", "核對本月投入預算", "本月最後一根完整週線已更新，請比對已買金額和可用餘額。"
+    return "", "本週觀察", "本週暫無輪動方向", "請到每月存股與輪動查看未達條件的原因，並核對本月預算。"
 
 
 def hero():
@@ -5283,13 +5592,13 @@ def hero():
 
 def dashboard_metrics():
     has_pledge = cfg["pledge_used"] > 0
-    mr_tone = "bad" if current_mr < 250 else ("warn" if current_mr <= 350 else "")
+    mr_tone = "warn" if mr_missing else "bad" if current_mr < 250 else ("warn" if current_mr <= 350 else "")
     values = [
-        ("cash","每月自由現金流",f"{free_cf_m:+,.2f}","萬",f"收入 {total_income_m:,.2f} · 支出 {monthly_survival_burn_wan:,.2f} 萬","bad" if free_cf_m<0 else ""),
+        ("cash","每月自由現金流",f"{free_cf_m:+,.2f}","萬",f"收入 {total_income_m:,.2f}（含月均股息）· 支出 {monthly_survival_burn_wan:,.2f} 萬","bad" if free_cf_m<0 else ""),
         ("vault","生活預備金",f"{tier0_months_covered:.1f}" if monthly_survival_burn_wan else "—","個月",
          f"活存 {tier0_cash_wan:,.1f} 萬 · 目標 6 個月","blue" if tier0_ok_6m else "warn"),
-        ("shield","質押維持率",f"{current_mr:,.1f}" if has_pledge else "無質押","%" if has_pledge else "",
-         f"下跌 40% 後為 {crash40_mr:,.1f}%" if has_pledge else "目前沒有質押借款",mr_tone),
+        ("shield","模型維持率","待核對" if mr_missing else f"{current_mr:,.1f}" if has_pledge else "無質押","%" if has_pledge and not mr_missing else "",
+         "請比對券商質押明細" if mr_missing else f"下跌 40% 後為 {crash40_mr:,.1f}%" if has_pledge else "目前沒有質押借款",mr_tone),
         ("lever","投資淨槓桿",f"{global_etf_leverage:.2f}" if invest_net_equity_wan > 0 else "—","倍",
          f"階段上限 {stage_lev_cap:.1f} 倍" if invest_net_equity_wan>0 else "投資淨值未大於零",
          "warn" if leverage_override_locked and not outstanding_input else "blue"),
@@ -5339,6 +5648,9 @@ def funding(label, actual, target, note):
 
 
 def stress_test():
+    if mr_missing:
+        st.info(mr_note)
+        return
     if not cfg["pledge_used"]:
         st.info("目前沒有質押借款，不需計算維持率。")
         return
@@ -5359,6 +5671,175 @@ def stress_test():
         st.warning(f"另有非白名單擔保品 {non_wl_pledged_wan:,.1f} 萬元。若併入模型的重跌情境，帳面維持率為 {book_crash40_mr:.1f}%。")
 
 
+def pledge_check():
+    with st.expander("核對質押張數與借款餘額", expanded=False):
+        st.caption("依券商設質明細填寫，1 張為 1,000 股。模型只計入清單內的原型 ETF，券商維持率請以對帳單為準。")
+        with st.form(f"pledge_fix_{state.edit_rev}"):
+            debt = st.number_input("質押借款餘額（萬）", 0., 5000., float(cfg["pledge_used"]), .1,
+                                   key=f"fix_debt_{state.edit_rev}")
+            rows = deepcopy(cfg["holdings"])
+            choices = [i for i, h in enumerate(rows) if h["持有張數"] > 0]
+            cols = st.columns(1 if is_mobile else 2)
+            for n, i in enumerate(choices):
+                row = rows[i]
+                sym, total = row["代號"], float(row["持有張數"])
+                eligible = sym.split(".")[0] in PLEDGE_WHITELIST_SYMS and row["槓桿倍數"] != "2x"
+                note = "計入模型" if eligible else "模型外"
+                row["質押張數"] = cols[n % len(cols)].number_input(
+                    f"{sym} · 持有 {total:g} 張 · {note}", 0., total,
+                    float(row.get("質押張數", 0)), .001, format="%.3f", key=f"fix_lots_{state.edit_rev}_{i}")
+            if st.form_submit_button("更新質押資料", type="primary"):
+                try:
+                    updated = validate_profile({**cfg, "holdings": rows, "pledge_used": debt})
+                except (TypeError, ValueError, OverflowError) as exc:
+                    st.error(f"資料尚未更新。{exc}")
+                else:
+                    save_finance_config(updated)
+                    state.edit_rev += 1
+                    state.saved_note = "已更新質押明細。請核對總覽的模型維持率和券商資料。"
+                    st.rerun()
+        st.button("前往編輯完整持股", key="pledge_edit", on_click=go_to, args=(EDIT,))
+
+
+def home_plan():
+    if not use_real:
+        return
+    if plan["drawdown"]:
+        msg = "提領模式 · 月存暫停"
+    elif not plan["limit"] and not safety_reasons and not protect_reason:
+        msg = "設定本月存股預算"
+    elif budget_reasons:
+        msg = "本月存股暫停 · 查看原因"
+    else:
+        msg = f"本月可再編列 {left_twd:,} 元" if left_twd > 0 else "本月預算已用完或無餘裕"
+    retirement = "試算退休後的現金流"
+    if plan["expense"] or cfg["living_expense"]:
+        retirement = f"退休試算 · 一年需補 {retire_need:,.2f} 萬" if retire_need > .00001 else "退休試算 · 12 個月現金足夠"
+    a, b = st.columns(2)
+    a.button(msg, icon=":material/event_repeat:", on_click=go_to, args=(PLAN,), key="home_plan", **STRETCH)
+    b.button(retirement, icon=":material/savings:", on_click=go_to, args=(RETIRE,), key="home_retire", **STRETCH)
+
+
+def monthly_screen(left, row, tw_share):
+    # 同時檢查兩組部位，避免分別通過但合計突破上限。
+    tw = left * tw_share // 100
+    amounts = [tw, left - tw]
+    groups = [("台股", "tw", "0050", "00685L", row["tw_1x"]),
+              ("美股", "us", "00662", "00670L", row["qqq"])]
+    options = [monthly_rule(row[p+"_S"], ref, row[p+"_ma20w"], one, two)
+               for _, p, one, two, ref in groups]
+    add_exp = sum(a * (2 if code.endswith("L") else 1) for a, (code, _) in zip(amounts, options))
+    reaches_cap = invest_exposure_wan + add_exp/10000 >= stage_lev_cap * (invest_net_equity_wan + left/10000)
+    cards = []
+    for (label, prefix, one, two, ref), (code, condition), amount in zip(groups, options, amounts):
+        blocked = bool(prefix == "tw" and row["tw_lock"]) or (reaches_cap and code == two)
+        score = row[prefix+"_S"]
+        diff = ref / row[prefix+"_ma20w"] - 1
+        status, tone = ("月底複核", "") if month_ready else ("週線預覽", "blue")
+        if budget_reasons or not amount:
+            status, tone, main = "未編列", "warn", "0 元"
+            detail = "請先處理上方限制" if budget_reasons else "本區沒有剩餘預算"
+        elif blocked:
+            status, tone, main = "先保留", "warn", f"保留 {amount:,} 元"
+            detail = "台股資料需確認" if prefix == "tw" and row["tw_lock"] else "加計兩區投入後可能觸及槓桿上限"
+        else:
+            main = f"{code} · {amount:,} 元"
+            detail = condition
+        cards.append(f'<div class="ff-tile"><div class="ff-head first">{label}<span class="ff-pill {tone}">{status}</span></div>'
+                     f'<div class="ff-value">{main}</div><div class="ff-small">{detail}</div>'
+                     f'<div class="ff-small">S {score:+.2f}　·　距 20 週均線 {diff:+.1%}</div></div>')
+    html('<div class="ff-pair">' + "".join(cards) + '</div>')
+
+
+def render_monthly():
+    topbar(f"{TODAY:%Y 年 %m 月} · 週線截至 {latest_date} · 預算以新台幣元計")
+    if not use_real:
+        st.info("請從「編輯財務資料」切換為實際持股，才能檢查個人預算及輪動部位。")
+        return
+    plan_tiles([
+        ("月收支餘額", f"{cash_before_div*10000:+,.0f}", "薪資與淨租金扣除生活及還款", "urgent" if cash_before_div < 0 else "ink"),
+        ("升息後餘額", f"{stress_cash*10000:+,.0f}", f"房貸與質押增加 {rate_hike_pct:g} 個百分點", "urgent" if stress_cash < 0 else "ink"),
+        ("本月已買", "待核對" if journal_missing else f"{spent_twd:,}", "跨帳戶加總，排除換倉", "ink"),
+        ("可再編列", f"{left_twd:,}", "暫停投入" if budget_reasons else f"本月核算上限 {envelope_twd:,} 元", "caution" if budget_reasons else "accent"),
+    ])
+    if budget_reasons:
+        st.warning("**本月暫不編列新投入**\n\n" + "\n".join("- " + x for x in budget_reasons))
+    elif spent_twd > envelope_twd:
+        st.warning(f"本月已超過核算上限 {spent_twd-envelope_twd:,} 元，剩餘預算為零。")
+    if mr_missing:
+        pledge_check()
+    if plan["drawdown"]:
+        st.button("管理提領模式", key="plan_manage_ret", on_click=go_to, args=(RETIRE,))
+    with st.expander("設定每月存股上限與台美比例", expanded=not plan["limit"] and not plan["drawdown"]):
+        with st.form(f"monthly_form_{state.edit_rev}"):
+            first, second = st.columns(2)
+            limit = first.number_input("每月存股上限（元）", 0, 3000000, int(round(plan["limit"] * 10000)),
+                                       1000, key=f"monthly_limit_{state.edit_rev}")
+            share = second.slider("台股占比（%），其餘分配美股", 0, 100, plan["tw_share"], 1, key=f"tw_part_{state.edit_rev}")
+            st.caption(f"目前收支可支應上限 {headroom_twd:,} 元。請另留稅費和非每月固定支出。設定為 0 會暫停編列。")
+            if st.form_submit_button("套用月存設定", type="primary"):
+                save_plan_changes(limit=limit/10000, tw_share=share)
+    html(f'<div class="ff-head">本月存股<span class="ff-small">台股 {plan["tw_share"]}% · 美股 {100-plan["tw_share"]}%</span></div>')
+    if not outdated and not issues:
+        if not month_ready:
+            st.caption(f"先用最近完整週線預覽。本月最後一個週四是 {month_thu:%m/%d}，待台美收盤資料完整後再核對。")
+        else:
+            st.caption(f"本月最後一根週線（{month_thu:%m/%d}）已完成。請先確認券商的定期定額是否已扣款。")
+        monthly_screen(left_twd, latest, plan["tw_share"])
+    with st.expander("預算怎麼算？哪些買入會扣抵？"):
+        st.write(f"薪資 {cfg['salary_monthly']:,.2f} 萬 ＋ 淨租金 {cfg['rent_monthly']:,.2f} 萬 − 生活費 {cfg['living_expense']:,.2f} 萬 − 還款 {total_debt_pmt_m:,.2f} 萬。")
+        st.write("從一般餘額、升息後餘額及自訂上限取最低值，扣掉本月截至今天的買入本金。預估股息、未動用授信與賣出款不增加預算。")
+        st.caption("以本月日誌的台幣單價 × 張數 × 1,000 計算，包含借款買進，排除資金來源標為輪動換倉的紀錄。未計手續費。剩餘總額依設定比例重新分配，未逐區回補。")
+        st.caption("沿用五檔月存模型。S 高於 1.2 留短債，S 不高於 0.5 且低於 20 週均線逾 5% 才出現正二訊號，其餘為原型。加碼訊號也沿用自訂預算。")
+    if not plan["drawdown"] and fire_target_wan > 0:
+        with st.expander("離淨資產目標還差多少？試算每月需存金額"):
+            gap_twd = max(0, int(round((fire_target_wan - net_worth_wan) * 10000)))
+            if gap_twd:
+                years = st.slider("希望幾年內補足差額？", 1, 40, 10, key=f"goal_years_{state.edit_rev}")
+                goal_monthly = int(np.ceil(gap_twd / (years * 12)))
+                difference = headroom_twd - goal_monthly
+                st.write(f"含房產淨資產距目標還差 {gap_twd/10000:,.1f} 萬。若只用每月新增儲蓄補足，{years} 年內平均每月需存 **{goal_monthly:,} 元**。")
+                st.write(f"以目前升息情境下可留存的 {headroom_twd:,} 元估算，每月"
+                         + (f"仍差 {abs(difference):,} 元。" if difference < 0 else f"可多留 {difference:,} 元。"))
+                st.caption("這是固定差額的儲蓄試算。假設資產價格、負債餘額、收支與目標金額不變，不計投資收益、還本增值或通膨。月存 ETF 只是總儲蓄的一部分。")
+            else:
+                st.write("含房產淨值已達設定金額。請再核對停薪後的現金流與到期借款。")
+    html(f'<div class="ff-head">本週輪動檢查<span class="ff-small">{"雙週檢查週" if biweekly_now else "一般觀察週"} · 下次雙週期末 {next_check:%m/%d}</span></div>')
+    cards = []
+    for p, name in (("tw", "台股"), ("us", "美股")):
+        title, why = reviews[p]
+        cards.append(f'<div class="ff-tile"><div class="ff-khead">{name}</div>'
+                     f'<div class="ff-value" style="font-size:1.18rem">{escape(title)}</div>'
+                     f'<div class="ff-small">{escape(why)}</div></div>')
+    html('<div class="ff-pair">' + "".join(cards) + '</div>')
+    with st.expander("查看可輪動部位與判斷條件"):
+        st.caption("依五檔策略逐區檢視一個方向。台股原型及正二來源另合併 006208、00631L。各區分開試算，共用的短債與槓桿餘裕不可重複使用。")
+        st.caption("隔週檢查均線轉換，保留 10% 原部位底倉。每週另看高檔補短債與低檔分段條件。先排除已設質張數，再從 00865B 留出經匯損調整的還款預留額。")
+        if held_wan:
+            table = [{"ETF": k, "持有市值（萬）": round(v, 2), "未設質市值（萬）": round(free_wan[k], 2)}
+                     for k, v in sorted(held_wan.items()) if v > 0]
+            if table:
+                st.dataframe(pd.DataFrame(table), hide_index=True, **STRETCH)
+        st.caption(f"00865B 扣除預留後 {bond_free_wan:,.2f} 萬。提示只供複核，未模擬多筆連續交易或區域上限再平衡。")
+    with st.expander("房貸、信貸、質押與保單借款", expanded=bool(safety_reasons or protect_reason)):
+        st.dataframe(pd.DataFrame([
+            {"負債": label, "餘額（萬）": round(bal, 2), "本月支出（元）": round(amt*10000),
+             "升息後（元）": round(after*10000)}
+            for label, bal, amt, after in (
+                ("房貸本息", mort_bal_total, mort_pmt_total, stressed_mort_pmt_total),
+                ("信貸本息", pl_bal_total, pl_pmt_total, pl_pmt_total),
+                ("股票質押利息", cfg["pledge_used"], pledge_int_m, stressed_pledge_int),
+                ("保單利息", policy_used_total, policy_int_m, policy_int_m),
+            )]), hide_index=True, **STRETCH)
+        st.caption(f"房貸與質押利率增加 {rate_hike_pct:g} 個百分點，信貸與保單利率固定。未來十年月付高峰 {peak_pmt_ym}，約 {peak_pmt_val:,.2f} 萬。")
+        if not mr_missing:
+            stress_test()
+    st.caption("正二 ETF 追蹤單日倍數，長期報酬會受每日複利影響。網站不會自動借款、下單或修改持股。")
+    a, b = st.columns(2)
+    a.button("核對投資日誌", on_click=go_to, args=(JOURNAL,), key="plan_journal", **STRETCH)
+    b.button("調整退休與提領設定", on_click=go_to, args=(RETIRE,), key="plan_retire", **STRETCH)
+
+
 if nav_page == HOME:
     outstanding_input = use_real and not holding_syms
     dates = [item["date"] for item in market_info.values() if item.get("date")]
@@ -5370,6 +5851,9 @@ if nav_page == HOME:
     topbar(f"完整週線 {latest_date}{prices_note}  ·  新台幣萬元")
     hero()
     dashboard_metrics()
+    if mr_missing:
+        pledge_check()
+    home_plan()
     if outdated:
         st.warning("週線資料已超過 8 天，以下僅呈現歷史走勢。請按「更新行情」。")
     if issues:
@@ -5395,7 +5879,7 @@ if nav_page == HOME:
     html('<div class="ff-head">三層資金檢查<span class="ff-small">目前金額 / 試算目標</span></div>'
          '<div class="ff-tile ff-funding" style="margin-top:12px">' +
          funding("生活預備金",tier0_cash_wan,tier0_req_6m_wan,"生活費與還款支出 × 6 個月") +
-         funding("還款緩衝",bond_after_fx_wan,tier1_reserved_total_wan,"匯損後債券市值對照質押與 12 個月信貸") +
+         funding("還款緩衝",bond_after_fx_wan,tier1_reserved_total_wan,"未設質 00865B 扣除匯損後，對照質押與 12 個月信貸") +
          funding("輪動可用債券",tier2_free_bond_wan,tier2_target_bond_wan,"扣除還款預留額後，對照輪動資產的 20%") + '</div>')
     with st.expander("財富自由目標與每月現金流"):
         st.write(f"每月生活費 {cfg['living_expense']:,.2f} 萬 × 12 個月 × {cfg['fire_multiple']} 倍 = 目標 {fire_target_wan:,.1f} 萬")
@@ -5413,8 +5897,8 @@ if nav_page == HOME:
         with st.expander("持股市值、成本與配息明細"):
             st.dataframe(pd.DataFrame(holding_details),**STRETCH,hide_index=True)
     with st.expander("家庭資產負債與緊急備忘卡"):
-        if not use_real or issues:
-            st.info("請先切換至持股明細，並確認報價完整再匯出家庭備忘卡。")
+        if not use_real or issues or mr_missing:
+            st.info("請先核對質押資訊、切換至持股明細，並確認報價完整再匯出家庭備忘卡。")
         else:
             st.caption("請先核對金額、聯絡資訊與券商條款，下載後妥善保存。")
             st.code(family_spof_report, language="text")
@@ -5425,6 +5909,10 @@ if nav_page == HOME:
 # ==========================================
 # 6C. 工作區 1C：🌡️ 市場氛圍 vs 訊號（NRS 底色 × 策略訊號專屬視圖）
 # ==========================================
+elif nav_page == PLAN:
+    render_monthly()
+elif nav_page == RETIRE:
+    render_retirement(plan, timeline_10y_df, tier0_cash_wan, monthly_div_totals)
 elif nav_page == "🌡️ 市場氛圍與訊號":
 
     header("市場氛圍與訊號", "交叉檢視價格、週線位階與新聞反應。陰影標示出現背離的區間。", source_tag, tag_tone)
@@ -5582,18 +6070,18 @@ elif nav_page == "🌡️ 市場氛圍與訊號":
             # 4) 頂部「本週共振診斷卡」
             latest_atmo_code = atmo_codes[-1]
             latest_atmo_lbl = atmo_labels[-1]
-            sig_short = meta_av["sig_txt"].split("：")[0]
-            is_buy_sig = any(k in meta_av["sig_txt"] for k in ("加槓桿", "抄底"))
-            is_sell_sig = any(k in meta_av["sig_txt"] for k in ("降槓桿", "收割"))
+            sig_short = meta_av["sig_txt"].split(" · ")[0]
+            is_buy_sig = "→" in sig_short and sig_short.endswith(("00685L","00670L"))
+            is_sell_sig = "→" in sig_short and not is_buy_sig
 
             if signal_pause:
                 diag_lvl, diag_msg = "info", f"{av_tk} · {latest_atmo_lbl}。{signal_pause}，下圖僅顯示歷史模擬。"
             elif is_buy_sig and latest_atmo_code == "bottom_dull":
-                diag_lvl, diag_msg = "success", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`（底部雙重共振）** — 位階便宜且壞消息砸不下去，系統加碼訊號信心高，依紀律執行。"
+                diag_lvl, diag_msg = "success", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`（底部雙重共振）** — 位階便宜且壞消息砸不下去，請核對可用部位與槓桿上限。"
             elif is_buy_sig and latest_atmo_code == "panic":
                 diag_lvl, diag_msg = "warning", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`（便宜但仍在恐慌殺盤）** — 嚴守隔週 5% 分批節奏，切勿額外借錢或加速接刀。"
             elif is_sell_sig and latest_atmo_code == "top_dull":
-                diag_lvl, diag_msg = "error", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`（高檔動能鈍化共振）** — 好消息已推不動股價，果斷執行系統減碼／收割入短債。"
+                diag_lvl, diag_msg = "error", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`（高檔動能鈍化共振）** — 好消息已推不動股價，請複核本週的降低曝險條件。"
             elif latest_atmo_code == "panic":
                 diag_lvl, diag_msg = "warning", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`** — 市場對壞消息極度敏感、短線易急殺，暫不新增槓桿或額外質押。"
             elif latest_atmo_code == "top_dull":
@@ -5601,7 +6089,7 @@ elif nav_page == "🌡️ 市場氛圍與訊號":
             elif latest_atmo_code == "bottom_dull":
                 diag_lvl, diag_msg = "info", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`** — 修正段出現利空鈍化，留意後續是否觸發 S 值加碼點。"
             else:
-                diag_lvl, diag_msg = "success", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`** — 無極端情緒背離，完全照 S 值系統紀律執行即可。"
+                diag_lvl, diag_msg = "success", f"**⚡ 本週共振診斷（{av_tk}）：`{sig_short}` × `{latest_atmo_lbl}`** — 請依每月計畫複核可用資金。"
             getattr(st, diag_lvl)(diag_msg)
 
             # 5) 繪製雙層合體主圖（上：日/週 K 線 + 策略訊號 + NRS底色；下：每週四 S 值）
@@ -5876,6 +6364,10 @@ elif nav_page == "🌡️ 市場氛圍與訊號":
 elif nav_page == "🤖 AI 財務顧問中樞":
 
     header("AI 財務顧問", "先選擇問題，再核對本次分析會使用的資料。", source_tag, tag_tone)
+    if mr_missing:
+        st.warning(mr_note + " 核對前暫停個人診斷。")
+        st.button("核對質押明細", on_click=go_to, args=(HOME,))
+        st.stop()
     st.caption("啟動診斷後會將下方快照與問題傳給 Gemini。請先檢查內容，移除可辨識身分的資訊。")
 
     ai_modes = ["⚖️ 槓桿人生｜適度槓桿與複利健檢", "🩺 全方位財務與現金流健檢", "💳 逐筆債務還款順序與置換規劃", "📈 本週投資位階與持股配置建議", "🎯 FIRE 財富自由退場路線模擬", "🧘 納瓦爾長期主義與減法檢核"]
@@ -5902,6 +6394,9 @@ elif nav_page == "🤖 AI 財務顧問中樞":
             try:
                 client = genai.Client(api_key=active_api_key)
                 snapshot_str = json.dumps(financial_snapshot, ensure_ascii=False, indent=2)
+                snapshot_str += ("\n回覆限制：金額按各欄單位，遵循個人提示狀態與本月規劃。暫停時只說明原因及核對步驟。"
+                                 "不得將額度當收入、將回測視為個人部位或建議借貸加碼。提領模式不得建議新增正二或月存。"
+                                 "模型門檻僅供試算，不能當作券商規定。含房產淨值達標不代表可持續提領。")
                 user_extra = f"\n使用者額外提問：{custom_q}" if custom_q.strip() else ""
 
                 with st.status("雙代理 AI 顧問正在協作分析...", expanded=True) as status:
@@ -5909,8 +6404,8 @@ elif nav_page == "🤖 AI 財務顧問中樞":
                         st.write("1️⃣ 《槓桿人生》策略架構師 Agent 正在依 Will 黃士豪「適度槓桿與複利人生」核心原則剖析資產負債表...")
                         planner_prompt = f"""你深諳台灣財經節目《槓桿人生》主持人 Will 黃士豪（NotebookLM 筆記本《適度槓桿與複利人生》）的核心投資哲學：
 1. **「先求活下去，再求賺更多」**：槓桿是加速複利的工具，絕非賭博；任何配置都必須先確保在系統性股災與升息循環中「不斷頭、不被迫低檔砍倉」。
-2. **「生命週期槓桿遞減（財富階梯）」**：累積期善用低利「好債」（房貸增貸、安全底倉質押）放大暴露；隨著淨資產接近財富自由目標，逐步降低槓桿倍數（2.0x → 1.5x → 1.1x），鎖住自由果實。
-3. **「好債 vs 壞債（資金成本階梯與正利差）」**：優先清償高息消費性信貸（壞債），用低利房貸／底倉質押（好債）置換高息負債，拉開「投資報酬率 － 資金成本」的正利差（Positive Carry），並將釋放的自由現金流再投入複利。
+2. **「生命週期槓桿遞減（財富階梯）」**：累積期善用低利「好債」（房貸增貸、安全底倉質押）放大暴露；隨著淨資產接近財富自由目標，逐步降低槓桿倍數（1.8x → 1.5x → 1.2x），鎖住自由果實。
+3. **「好債 vs 壞債（資金成本階梯與正利差）」**：優先清償高息消費性信貸（壞債），評估債務置換時須先比較總利息、期限、擔保品與提前清償風險，不能假設投資一定賺取正利差。
 4. **「借錢買原型、不動倉 vs 輪動倉分戶」**：借貸資金僅配置於 1x 原型市值型 ETF 作為質押底倉，不拿借來的錢重押 2x 正二；且「質押不動倉（只進不出）」與「動態輪動倉」嚴格分戶，避免換倉誤賣已設質擔保品。
 5. **「蓋牌安心長抱與資產保全傳承」**：透過一頁式紅綠燈確認安全邊際後，把注意力還給人生與本業複利，並兼顧長期的資產保全與傳承架構。
 
@@ -5926,7 +6421,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
                         resp_p, used_p_model = call_gemini_with_retry(client, ai_model_name, planner_prompt, status_cb=st.write)
                         planner_text = resp_p.text
 
-                        st.write("2️⃣ 風控審查員 Critic Agent 正在以「維持率 200% 安全緩衝 ＋ 6~12 個月生存預備金」嚴格終審...")
+                        st.write("2️⃣ 風控審查員 Critic Agent 正在以「模型維持率與 6～12 個月預備金」嚴格終審...")
                         critic_prompt = f"""你是一位結合《槓桿人生》生存底線與極度嚴格風控標準的審查員（Critic Agent）。
 請拿著「真實財務快照」審核上方《槓桿人生》策略初稿，確保所有建議都守住不斷頭底線，並能讓使用者「看一眼就安心蓋牌」。
 
@@ -5937,8 +6432,8 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 {planner_text}
 
 【強制風控紅線】
-1. **總槓桿一票否決**：整體真實槓桿若超過目前生命週期階段上限，必須一票否決任何新增借貸，優先要求降槓桿。
-2. **質押維持率 200% 安全緩衝**：平時質押維持率建議 ≥ 200%，且股災 -40% 併發匯損後維持率必須 ≥ 150%（最低底線 ≥ 135%，若無質押則通過）。
+1. **總槓桿一票否決**：投資淨槓桿若達到目前生命週期階段上限，必須一票否決任何新增借貸，優先要求降槓桿。
+2. **質押維持率檢查**：遵循模型 250% 紅燈、300% 黃燈與 350% 增加曝險限制，擔保品下跌 40% 時檢查 150% 緩衝。無質押時略過。
 3. **6～12 個月生存預備金**：升息與股災減息雙重壓力下，場外現金與短債預備金必須能支撐 ≥ 6 個月（理想 ≥ 12 個月）家庭支出與月付金。
 4. **寬限期懸崖防禦**：升息後 DTI 與未來 10 年寬限期結束後之高峰 DTI 必須 ≤ 45%。
 
@@ -5972,7 +6467,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 {planner_text}
 
 【強制風控紅線】
-1. 股災 -40% 併發匯損後，質押維持率必須 >= 135%（若無質押則通過）。
+1. 按快照檢查模型 250% 紅燈及擔保品下跌 40% 後 150% 緩衝，無質押時略過。
 2. 升息後 DTI 與「未來 10 年寬限期結束後之高峰 DTI」必須 <= 45%。
 3. 三重壓力下，現金與短債預備金必須能支撐 >= 6 個月。
 4. 優先保護「時間自由度」與「安穩睡眠」，絕不為了不需要的額外報酬去冒失去已擁有自由的風險。
@@ -6007,7 +6502,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
 {planner_text}
 
 【強制風控紅線】
-1. 股災 -40% 併發匯損後，質押維持率必須 >= 135%（若無質押則通過）。
+1. 按快照檢查模型 250% 紅燈及擔保品下跌 40% 後 150% 緩衝，無質押時略過。
 2. 升息後 DTI 與「未來 10 年寬限期結束後之高峰 DTI」必須 <= 45%。
 3. 三重壓力下，現金與短債預備金必須能支撐 >= 6 個月。
 4. 整體真實槓桿不可超過目前 FIRE 階段建議上限（若已超過，必須要求降槓桿）。
@@ -6032,7 +6527,7 @@ elif nav_page == "🤖 AI 財務顧問中樞":
     if st.session_state.get("ai_last_result"):
         res_ai = st.session_state["ai_last_result"]
         st.divider()
-        st.subheader(f"📋 最終核定報告（{res_ai['mode']}）")
+        st.subheader(f"📋 AI 試算意見（{res_ai['mode']}）")
         with st.container(border=True):
             st.markdown("#### 🛡️ 風控審查員（Critic）終審意見與行動清單")
             st.markdown(res_ai["critic"])
@@ -6113,8 +6608,10 @@ elif nav_page == "🏦 個人金流與負債":
             {"工具": "保單貸款總空間", "可用額度(萬)": avail_policy, "利率(%)": avg_policy_rate, "顏色": "#8b5cf6"},
             {"工具": "個人信貸剩餘額度", "可用額度(萬)": avail_pl, "利率(%)": avg_pl_rate, "顏色": "#ec4899"},
         ]).sort_values("利率(%)", ascending=False)
+        if mr_missing:
+            ladder_df = ladder_df[~ladder_df["工具"].str.startswith("底倉質押")]
         fig_lad = go.Figure(go.Bar(y=ladder_df["工具"], x=ladder_df["可用額度(萬)"], orientation="h", marker_color=ladder_df["顏色"], text=[f"{v:,.0f}萬 ({r:.2f}%)" for v, r in zip(ladder_df["可用額度(萬)"], ladder_df["利率(%)"])], textposition="auto"))
-        fig_lad.update_layout(title=f"資金成本階梯與剩餘可用額度（質押依 {target_mr_pct:g}% 維持率反推）", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
+        fig_lad.update_layout(title="借款成本與剩餘額度試算", xaxis_title="萬元 TWD", height=380, template="plotly_dark", paper_bgcolor="#0f172a", plot_bgcolor="#111827", margin=dict(l=15, r=20, t=45, b=35))
 
         if is_mobile:
             show_chart(fig_sankey, mobile_height=310)
@@ -6125,20 +6622,25 @@ elif nav_page == "🏦 個人金流與負債":
                 show_chart(fig_sankey)
             with col_r:
                 show_chart(fig_lad)
-        st.caption(
-            f"🛡️ **目標維持率反推質押上限**：底倉擔保品 `{pledge_base_wan:,.1f} 萬` ÷ 目標維持率 `{target_mr_pct:g}%`"
-            f" ＝ 反推可借總上限 **`{pledge_ceiling_mr_wan:,.1f} 萬`**（等效 `{implied_ltv_pct:.1f}%` 成數；已借 `{cfg['pledge_used']:,.1f} 萬`，剩餘可動用 **`{avail_pledge_safe:,.1f} 萬`**）"
-        )
+        if mr_missing:
+            st.warning(mr_note + " 目前暫不估算質押額度。")
+        else:
+            st.caption(
+                f"🛡️ **目標維持率反推質押上限**：底倉擔保品 `{pledge_base_wan:,.1f} 萬` ÷ 目標維持率 `{target_mr_pct:g}%`"
+                f" ＝ 反推可借總上限 **`{pledge_ceiling_mr_wan:,.1f} 萬`**（等效 `{implied_ltv_pct:.1f}%` 成數；已借 `{cfg['pledge_used']:,.1f} 萬`，剩餘可動用 **`{avail_pledge_safe:,.1f} 萬`**）"
+            )
+        st.caption("各類額度均為模型估算，實際核貸條件請依金融機構審核結果。")
 
         st.divider()
         st.subheader("🧱 三層資金防火牆分布堆疊圖（第 0 層 × 第 1 層 × 第 2 層）")
-        st.caption("先用第 0 層活存與第 1 層短債築起防洪堤，剩下的第 2 層才是你可以放心承受波動的自由子彈（對照《槓桿人生》12個月生存預備＋債務全額對沖＋40/40/20輪動基準）。")
+        st.caption("還款緩衝僅採計未設質的 00865B。已設質及其他債券另列，匯損預留單獨顯示，避免同一筆錢同時用於還款和輪動。")
 
         # 計算第 0 / 1 / 2 層實際金額切分（總和嚴格等於 tier0_cash_wan + port_val_wan，零重複計算）
-        act_t1_pl_wan = min(val_bond_wan, tier1_pl_12m_wan)
-        act_t1_plg_wan = min(max(0.0, val_bond_wan - act_t1_pl_wan), tier1_pledge_match_wan)
+        act_t1_pl_wan = min(liquid_bond_wan, tier1_pl_12m_wan)
+        act_t1_plg_wan = min(max(0.0, liquid_bond_wan - act_t1_pl_wan), tier1_pledge_match_wan)
         act_t1_covered_wan = act_t1_pl_wan + act_t1_plg_wan
-        act_t2_bond_wan = max(0.0, val_bond_wan - act_t1_covered_wan)
+        act_t2_bond_wan = tier2_free_bond_wan
+        fx_reserved_wan = max(0.0, liquid_bond_wan - act_t1_covered_wan - act_t2_bond_wan)
         act_t2_total_wan = act_t2_bond_wan + eq_1x_wan + eq_2x_wan
         total_pool_all_wan = tier0_cash_wan + port_val_wan
 
@@ -6152,6 +6654,8 @@ elif nav_page == "🏦 個人金流與負債":
             ("第0層｜生活緊急預備金 (活存隔離)", [tier0_cash_wan, tier0_req_12m_wan], "#06b6d4"),
             ("第1層｜12個月信貸本息預留",      [act_t1_pl_wan, tier1_pl_12m_wan], "#f59e0b"),
             ("第1層｜質押等額現金牆",          [act_t1_plg_wan, tier1_pledge_match_wan], "#f97316"),
+            ("匯損預留", [fx_reserved_wan, 0.0], "#64748b"),
+            ("已設質及其他債券", [max(0.0, val_bond_wan-liquid_bond_wan), 0.0], "#577897"),
             ("第2層｜超額自由策略短債",        [act_t2_bond_wan, bench_t2_bond_wan], "#10b981"),
             ("第2層｜1x 原型核心 (0050/00662)", [eq_1x_wan, bench_t2_1x_wan], "#38bdf8"),
             ("第2層｜2x 正二輪動 (00685L/00670L)", [eq_2x_wan, bench_t2_2x_wan], "#8b5cf6"),
@@ -6291,7 +6795,7 @@ elif nav_page == "🏦 個人金流與負債":
         st.subheader(f"🛡️ 三重壓力測試（股災 -40% ＋ 升息 +{rate_hike_pct:.2f}% ＋ 匯損 -{fx_drop_pct:.0f}%）")
         stress_boxes = [
             (stressed_dti < 45, "warning", f"**升息後 DTI**\n\n{stressed_dti:.1f}%（月增 +{extra_pmt_hike:.2f}萬）"),
-            (crash40_mr >= 130, "error", f"**股災+匯損維持率**\n\n{'無質押' if cfg['pledge_used']==0 else f'{crash40_mr:.0f}%'}"),
+            (False, "warning", "**模型維持率**\n\n質押資料待核對") if mr_missing else (crash40_mr >= 130, "error", f"**擔保品下跌 40%**\n\n{'無質押' if cfg['pledge_used']==0 else f'{crash40_mr:.0f}%'}"),
             (real_leverage <= target_lev_range[1], "warning", f"**階段槓桿檢核**\n\n{real_leverage:.2f}x（上限 {target_lev_range[1]:.1f}x）" if net_worth_wan > 0 else "整體淨值未大於零，槓桿倍率不適用"),
             (months_survived >= 6, "error", f"**6個月預備金防禦**\n\n{'現金流自給' if stressed_monthly_need==0 else f'可撐 {months_survived:.1f} 個月'}")
         ]
@@ -6307,6 +6811,9 @@ elif nav_page == "🏦 個人金流與負債":
 
     with sub_swap:
         st.subheader("🔄 債務置換試算（前 vs 後）")
+        if mr_missing:
+            st.warning(mr_note + " 暫停債務置換試算。")
+            st.stop()
         active_pls = [x for x in pl_details if x["rem_bal"] > 0.1]
         if not active_pls:
             st.info("目前無剩餘個人信貸餘額，無需進行高息信貸置換。")
