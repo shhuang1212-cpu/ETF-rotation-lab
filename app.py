@@ -5400,7 +5400,7 @@ elif nav_page == MARKET:
             nrs_w = nrs_ui.weekly(nrs_rows)
             atmo_label_s = pd.Series([nrs_ui.label(a,b) for a,b in zip(nrs_w.code,nrs_w.phase)],
                                      index=nrs_w.index,dtype="object").reindex(sub_px_w.index).fillna("無可用紀錄")
-            st.caption("下圖只畫到策略已完成的共同週四。藍底為低檔觀察，橘底為高檔觀察，紅底為利空強烈。策略 S 保留原有月線延遲，可能與上方研究 S 不同。")
+            st.caption("下圖只畫到策略已完成的共同週四。金色圓環為 NRS 候選、紫色菱形為兩日確認、銀灰叉號為失效。背景藍色為低檔觀察、琥珀色為高檔觀察、紫色為利空反應強。策略 S 與研究 S 的取樣截止日可能不同。")
             s_col_av = f"{prefix_av}_S"
             ma_col_av = f"{prefix_av}_ma20w"
             harv_th_av = opt_params["harvest_tw"] if prefix_av == "tw" else opt_params["harvest_us"]
@@ -5422,11 +5422,11 @@ elif nav_page == MARKET:
                 row=1, col=1
             )
 
-            # 疊加策略買賣點（只留策略點，不疊 NRS 點避免圖示過載）
+            # 疊加原策略買賣點，與 NRS 圖標分開辨識
             if av_view == "周_ETF轉換策略":
                 av_sig_defs = [
-                    ("up",      "提升正二 (+5%)",      "triangle-up",   9, "#4ade80"),
-                    ("down",    "調降正二 (-5%)",      "triangle-down", 9, "#f87171"),
+                    ("up",      "提升正二 (+5%)",      "triangle-up",   9, "#93c5fd"),
+                    ("down",    "調降正二 (-5%)",      "triangle-down", 9, "#faad53"),
                     ("harvest", "00865B 收割 (+5%入債)", "diamond",       9, "#60a5fa"),
                     ("rescue",  "00865B 賣債買正二",    "diamond",       9, "#facc15"),
                 ]
@@ -5444,7 +5444,7 @@ elif nav_page == MARKET:
                 boost_lbl_av = f"{dca_w_av * 1.5:g}萬"
                 av_sig_defs = [
                     ("dca_1x",    f"月存 {dca_lbl_av}原型",    "circle-open", 8,  "#cbd5e1"),
-                    ("dca_2x",    f"月存 {dca_lbl_av}正二",    "circle",      7,  "#2dd4bf"),
+                    ("dca_2x",    f"月存 {dca_lbl_av}正二",    "circle",      7,  "#a78bfa"),
                     ("dca_bond",  f"月存 {dca_lbl_av}短債",    "square",      7,  "#93c5fd"),
                     ("dca_boost", f"★ 加碼存 {boost_lbl_av}正二", "star",      13, "#f97316"),
                 ]
