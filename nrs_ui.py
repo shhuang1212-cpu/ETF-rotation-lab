@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from nrs_engine import LABEL, OHLC, READY, VERSION, WARMUP, label, weekly
+from nrs_engine import ENTRY, LABEL, OHLC, READY, VERSION, WARMUP, label, weekly
 
 ROOT = Path("data/nrs_v2")
 SYMBOLS = ("0050.TW", "QQQ", "SOXX")
@@ -263,7 +263,7 @@ def summary(f, symbol, mode, date):
             step = (
                 "檢查持股比重是否超過原計畫，再對照既有輪動條件。"
                 if high
-                else "把這段行情列入配置觀察，對照既有資金與風險條件。"
+                else "核對預留資金、部位上限與原存股規則，再評估是否分批建倉。"
             ) + f"後續留意收盤是否{breach} {bound}。"
     elif r.code == "risk":
         tone = RISK
@@ -401,7 +401,141 @@ def add_event_markers(fig, frame):
         )
 
 
-def add_price(fig, v, week):
+def event_direction(r):
+    if r.code in ("top", "bottom"):
+        return r.code
+    if (
+        r.phase in ("invalid", "expired")
+        and pd.notna(r.boundary)
+        and pd.notna(r.anchor)
+        and r.boundary != r.anchor
+    ):
+        return "top" if r.boundary > r.anchor else "bottom"
+    return None
+
+
+def event_callout(direction, phase, terminal=None):
+    """Use the observed stage of the episode to choose chart text."""
+    side = "利多不漲" if direction == "top" else "利空不跌"
+    if phase == "invalid":
+        return f"{side}・警訊失效", INACTIVE
+    if phase == "confirmed":
+        if direction == "top":
+            return f"{side}・留意頭部", CONFIRMED
+        if terminal:
+            return f"{side}・曾確認止跌", CONFIRMED
+        return "利空不跌・評估分批建倉", CONFIRMED
+    return f"{side}・{'留意頭部' if direction == 'top' else '觀察止跌'}", CANDIDATE
+
+
+def chart_callouts(data, candles, week):
+    """Pick the most recent episode of each direction, up to two visible labels."""
+    events = data.loc[
+        data.phase.isin(["candidate", "confirmed", "invalid", "expired"]) & data.candidate_at.notna()
+    ]
+    if events.empty:
+        return []
+    episodes = []
+    for _, episode in events.groupby("candidate_at", sort=False):
+        final = episode.iloc[-1]
+        mark = episode.iloc[-2] if final.phase == "expired" and len(episode) >= 2 else final
+        terminal = None
+        if final.phase == "expired":
+            terminal = "已到期"
+        elif final.phase != "invalid" and data.iloc[-1].candidate_at != final.candidate_at:
+            terminal = "已停止追蹤"
+        if mark.phase not in EVENT_MARKERS:
+            continue
+        direction = next(
+            (row.code for row in episode.itertuples() if row.code in ("top", "bottom")),
+            event_direction(final),
+        )
+        if direction is None:
+            continue
+        when = mark.name
+        candle = when.to_period("W-THU").end_time.normalize() if week else when
+        if candle not in candles.index:
+            continue
+        price = candles.at[candle, "High" if direction == "top" else "Low"]
+        if not np.isfinite(price):
+            continue
+        title, color = event_callout(direction, mark.phase, terminal)
+        stage = {"candidate": "候選", "confirmed": "兩日確認", "invalid": "失效"}[mark.phase]
+        detail = f"{when:%m/%d} · {stage}"
+        if terminal:
+            detail += f" · {terminal}"
+        episodes.append((when, candle, price, direction, title, color, detail))
+    episodes.sort(key=lambda event: event[0], reverse=True)
+    if len(episodes) < 2:
+        return episodes
+    lead = episodes[0]
+    second = next((event for event in episodes[1:] if event[3] != lead[3]), episodes[1])
+    return [lead, second]
+
+
+def add_callouts(fig, candles, week, daily=None):
+    if candles.empty:
+        return
+    data = daily if daily is not None else candles
+    if week:
+        start = candles.index[0] - pd.Timedelta(days=6)
+        data = data.loc[start : candles.index[-1]]
+    callouts = chart_callouts(data, candles, week)
+    if not callouts:
+        return
+
+    lo, hi = candles.Low.min(), candles.High.max()
+    span = max(hi - lo, abs(hi) * 0.04)
+    first, last = candles.index[[0, -1]]
+    extent = last - first
+    x_left, x_right = first + extent * 0.30, first + extent * 0.70
+    positions = {"top": [], "bottom": []}
+    for _, candle, price, direction, title, color, detail in callouts:
+        tx = min(max(candle, x_left), x_right)
+        side = 1 if direction == "top" else -1
+        lane = int(any(abs(tx - seen) < extent * 0.63 for seen in positions[direction]))
+        positions[direction].append(tx)
+        extreme = hi if side > 0 else lo
+        ty = extreme + side * span * (0.16 + 0.22 * lane)
+        # Reserve space for annotations with an invisible y-range anchor.
+        fig.add_trace(
+            go.Scatter(
+                x=[tx],
+                y=[ty + side * span * 0.12],
+                mode="markers",
+                marker={"size": 1, "opacity": 0},
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_annotation(
+            x=candle,
+            y=price,
+            ax=tx,
+            ay=ty,
+            axref="x",
+            ayref="y",
+            text=f"<b>{title}</b><br><span style='font-size:11px'>{detail}</span>",
+            align="center",
+            xanchor="center",
+            showarrow=True,
+            arrowhead=2,
+            arrowsize=0.85,
+            arrowwidth=1.35,
+            arrowcolor=color,
+            bgcolor="#192438",
+            bordercolor=color,
+            borderwidth=1,
+            borderpad=5,
+            font={"color": color, "size": 13},
+            row=1,
+            col=1,
+        )
+
+
+def add_price(fig, v, week, daily=None):
     custom = [label(a, b) for a, b in zip(v.code, v.phase)]
     fig.add_trace(
         go.Candlestick(
@@ -420,6 +554,65 @@ def add_price(fig, v, week):
     )
     add_period_bands(fig, v, week)
     add_event_markers(fig, v)
+    add_callouts(fig, v, week, daily)
+
+
+def reaction_map(frame):
+    """Highlight the selected session's position and only qualified weak reactions."""
+    r = frame.iloc[-1]
+    band = None if pd.isna(r.score) else "高檔" if r.score >= 1 else "低檔" if r.score <= -1 else "中段"
+    usable = (r.code != "missing" and r.quality == "ok" and pd.notna(r.n1)
+              and r.n1 >= READY and pd.notna(r.pct1) and r.side in (-1, 1))
+    weak = usable and r.pct1 <= ENTRY
+    rows = [
+        ("高檔", "看高檔能否守穩", "看漲勢是否停滯"),
+        ("中段", "觀察承接力道", "觀察上漲動能"),
+        ("低檔", "看低點能否守住", "觀察反彈力道"),
+    ]
+    body = []
+    for zone, bad, good in rows:
+        here = zone == band
+        cells = []
+        for side, wording in [(-1, bad), (1, good)]:
+            match = here and weak and r.side == side
+            cells.append(f'<td class="{"hit" if match else ""}">{wording}'
+                         + ('<small>◆ 當日反應落點</small>' if match else '') + '</td>')
+        body.append(f'<tr><th scope="row" class="{"pos" if here else ""}">{zone}'
+                    + ('<small>◀ 當日位階</small>' if here else '') + '</th>' + ''.join(cells) + '</tr>')
+    if usable:
+        side_text = "利多" if r.side > 0 else "利空"
+        detail = (f'{side_text}反應排名第 {r.pct1:.0f} 百分位（同類 {int(r.n1)} 日）。'
+                  + ('落入反應偏弱區，再看收盤是否符合候選條件。' if weak else '高於弱反應門檻，當日沒有新的弱反應落點。'))
+    else:
+        detail = {
+            "missing": "行情或對照報酬缺漏，等資料補齊。",
+            "none": "當日沒有合格盤前新聞。",
+            "mixed": "多空新聞並存，無法比較單一方向。",
+            "weak": "新聞重要性未達比較門檻。",
+        }.get(r.code if r.code == "missing" else r.quality, "同類有效樣本或反應資料不足。")
+    title = label(r.code, r.phase)
+    if r.code in ("top", "bottom"):
+        headline, _ = event_callout(r.code, "confirmed" if r.phase == "held" else r.phase)
+        title = headline + " · " + label(r.code, r.phase).split(" · ")[-1]
+    return f"""<section class="nrs-map"><div class="map-title"><b>波段與新聞對照圖</b><span>{r.name:%Y/%m/%d} 收盤判讀</span></div>
+<p>先找當日位階，再看哪一種消息推不動價格。</p>
+<table><thead><tr><th>波段位置</th><th>利空反應偏弱</th><th>利多反應偏弱</th></tr></thead>
+<tbody>{''.join(body)}</tbody></table><div class="map-result"><b>{escape(title)}</b>
+<span>{escape(detail)}{' 位階資料不足。' if band is None else ''}</span></div></section>"""
+
+
+MAP_STYLE = """<style>
+.nrs-map{background:#172132;color:#ecf2ff;padding:clamp(12px,2vw,24px);border:1px solid #43526c;border-radius:14px;margin:12px 0}
+.nrs-map .map-title{position:static;background:none;height:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.nrs-map .map-title b{font-size:1.35rem}.nrs-map .map-title span,.nrs-map p{color:#becce0}
+.nrs-map p{margin:6px 0 14px}.nrs-map table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:4px}
+.nrs-map td,.nrs-map th{border:0;text-align:center;padding:9px 3px;overflow-wrap:anywhere}
+.nrs-map thead th{font-size:.9rem;color:#c8d8f3}.nrs-map tbody th,.nrs-map td{background:#222e42;border-radius:6px}
+.nrs-map th.pos{background:#294b73;color:white;box-shadow:inset 0 0 0 2px #8bc6ff}
+.nrs-map td.hit{background:#48365c;color:white;box-shadow:inset 0 0 0 2px #c7a6ff;font-weight:bold}
+.nrs-map small,.map-result span{display:block}.nrs-map small{font-size:.78rem}
+.map-result{border-left:4px solid #b2c8e8;padding:8px 12px;margin-top:12px}.map-result span{font-size:.92rem;color:#cad5e7}
+</style>"""
 
 
 def chart(f, week, show):
@@ -428,7 +621,7 @@ def chart(f, week, show):
         st.info("尚無完整週四快照，可切回日線。")
         return
     fig = make_subplots(rows=1, cols=1)
-    add_price(fig, view, week)
+    add_price(fig, view, week, daily=f)
     if len(view) > 1:
         fig.add_vline(x=view.index[-1], line_width=1, line_dash="dot", line_color="#8F9FB8")
     fig.update_layout(
@@ -444,11 +637,13 @@ def chart(f, week, show):
     fig.update_yaxes(gridcolor="rgba(140,155,182,.15)")
     fig.update_xaxes(showgrid=False)
     st.subheader("在哪一根 K 棒出現訊號？")
-    st.caption("金色圓環是候選，紫色菱形是兩日確認，銀灰叉號是失效。連線指向對應 K 棒。")
+    st.caption("文字框標出近期案例與當時狀態。金色圓環為候選，紫色菱形為兩日確認，銀灰叉號為失效。")
     show(fig, mobile_height=400)
     if week:
-        st.caption("週四收束顯示每週最後一筆狀態。切回日線可查看精確的觸發日期與確認過程。")
-    with st.expander("查看波段位階與新聞反應排名走勢"):
+        st.caption("週四收束的文字框保留事件日期，箭頭對應該週 K 棒。切回日線可查看確認過程。")
+    st.markdown(MAP_STYLE + reaction_map(f), unsafe_allow_html=True)
+    st.caption("藍框標出所選交易日的位階。紫框表示當日同類樣本達門檻、新聞反應落在最低 15%。頭部或止跌候選仍須通過價格條件。")
+    with st.expander("研究明細 · 查看原始分數與百分位走勢"):
         score = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.12)
         score.add_trace(
             go.Scatter(x=view.index, y=view.score, name="位階 S", mode="lines", line_color=BLUE),
