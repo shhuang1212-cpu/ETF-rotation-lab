@@ -1596,18 +1596,18 @@ TICKERS = {
 # ==========================================
 # 3. 導覽系統
 # ==========================================
-PAGES = ["🏠 今日決策總覽", "🏦 個人金流與負債", "📓 個人投資日誌", "🤖 AI 財務顧問中樞", "📊 策略與回測", "📰 NRS 情緒觀測", "🌡️ 市場氛圍與訊號"]
+PAGES = ["🏠 今日決策總覽", "🏦 個人金流與負債", "📓 個人投資日誌", "🤖 AI 財務顧問中樞", "📊 策略與回測", "📰 NRS 情緒觀測"]
 
 EDIT, BACKUP = "建立與編輯資料", "備份與還原"
-HOME, FLOW, JOURNAL, ADVISOR, TEST, NEWS, MARKET = PAGES
+HOME, FLOW, JOURNAL, ADVISOR, TEST, NEWS = PAGES
 PAGE_NAMES = dict(zip(PAGES, ["今日決策總覽","個人金流與負債","投資日誌","AI 財務顧問",
-                              "策略與回測","NRS 情緒觀測","市場氛圍與訊號"]))
+                              "策略與回測","NRS 情緒觀測"]))
 PLAN, RETIRE = "每月存股與輪動", "退休現金流"
 PAGE_NAMES = {HOME: PAGE_NAMES[HOME], PLAN: PLAN, RETIRE: RETIRE, **PAGE_NAMES}
 PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP})
 NAV_GROUPS = [
     ("我的財務", [(HOME,"space_dashboard"), (PLAN,"event_repeat"), (RETIRE,"savings"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
-    ("投資研究", [(MARKET,"candlestick_chart"), (NEWS,"newspaper"), (TEST,"query_stats"), (ADVISOR,"auto_awesome")]),
+    ("投資研究", [(NEWS,"newspaper"), (TEST,"query_stats"), (ADVISOR,"auto_awesome")]),
     ("資料管理", [(EDIT,"tune"), (BACKUP,"folder_open")]),
 ]
 
@@ -1653,6 +1653,11 @@ def secret(key):
 
 
 nav_page = state.setdefault("nav_page_state", HOME)
+if nav_page == "🌡️ 市場氛圍與訊號":
+    go_to(NEWS)
+    nav_page = NEWS
+elif state.get("mobile_picker") not in PAGE_NAMES:
+    state.mobile_picker = nav_page
 # 切換頁面時回到標題，輸入與試算時保留捲動位置。僅使用固定腳本，不插入使用者資料。
 if state.get("_previous_view", nav_page) != nav_page and "unsafe_allow_javascript" in signature(st.html).parameters:
     st.html("""<script>/* view-%d */requestAnimationFrame(() => {
@@ -3156,18 +3161,18 @@ def get_vix_leverage_light(vix_s):
 # ==========================================
 # 5. 核心計算管線
 
-def nrs_controls(market=False):
+def nrs_controls():
     import nrs_ui
-    available = nrs_ui.SYMBOLS[:2] if market else nrs_ui.SYMBOLS
+    available = nrs_ui.SYMBOLS
     a,b,c = st.columns([1.15,1,1])
     chosen = state.get("nrs_symbol", available[0])
     symbol = a.radio("觀察標的", available, index=available.index(chosen) if chosen in available else 0,
-                     horizontal=True, key="nrs_market_ticker" if market else "nrs_news_ticker")
+                     horizontal=True, key="nrs_news_ticker")
     state.nrs_symbol = symbol
     months = b.selectbox("顯示區間", [6,3,12,0], format_func=lambda m:f"近 {m} 個月" if m else "全部歷史",
                          key="nrs_months")
     week = c.radio("圖表週期", ["日線","週四收束"], horizontal=True, key="nrs_week")=="週四收束"
-    daily, event_meta = nrs_ui.panel(symbol, show_chart, months, week, news=not market)
+    daily, event_meta = nrs_ui.panel(symbol, show_chart, months, week)
     return symbol, daily, event_meta, months, week
 
 
@@ -4243,15 +4248,6 @@ opt_params = {
     "dca_2x_low": dca_2x_low, "dca_2x_disc": dca_2x_disc,
     "dca_boost": dca_boost_th, "dca_boost_disc": dca_boost_disc
 }
-
-if data.empty and nav_page == MARKET:
-    header("市場氛圍與訊號", "策略即時行情未齊，以下保留排程留下的研究紀錄。", "2.0 研究版", "blue")
-    tk, nrs_rows, _, months, week = nrs_controls(market=True)
-    if not nrs_rows.empty:
-        import nrs_ui
-        view = nrs_rows.loc[nrs_rows.index[-1]-pd.DateOffset(months=months):] if months else nrs_rows
-        nrs_ui.chart(view,week,show_chart)
-    st.stop()
 
 if data.empty:
     topbar("暫停計算市場訊號與資產估值")
@@ -5339,9 +5335,7 @@ if nav_page == HOME:
             raw = latest[p+"_vix_raw"]
             _, badge, _ = get_vix_leverage_light(latest[p+"_vix_S"])
             st.write(f"{name}　{raw:.1f}　{badge}" if pd.notna(raw) else f"{name}　暫無資料")
-        left_n, right_n = st.columns(2)
-        left_n.button("開啟市場氛圍與訊號", on_click=go_to, args=(MARKET,), key="home_market")
-        right_n.button("查看 NRS 新聞反應", on_click=go_to, args=(NEWS,), key="home_news")
+        st.button("查看 NRS 新聞反應與溫度", on_click=go_to, args=(NEWS,), key="home_news")
     html('<div class="ff-head">三層資金檢查<span class="ff-small">目前金額 / 試算目標</span></div>'
          '<div class="ff-tile ff-funding" style="margin-top:12px">' +
          funding("生活預備金",tier0_cash_wan,tier0_req_6m_wan,"生活費與還款支出 × 6 個月") +
@@ -5373,165 +5367,12 @@ if nav_page == HOME:
     st.caption("週線以週四為期末，兩地行情完整後才更新。持股依各自報價估算。所有結果僅為試算，不會自動下單。")
 
 # ==========================================
-# 6C. 工作區 1C：🌡️ 市場氛圍 vs 訊號（NRS 底色 × 策略訊號專屬視圖）
+# 每月存股與退休現金流
 # ==========================================
 elif nav_page == PLAN:
     render_monthly()
 elif nav_page == RETIRE:
     render_retirement(plan, timeline_10y_df, tier0_cash_wan, monthly_div_totals)
-elif nav_page == MARKET:
-    import nrs_ui
-    header("市場氛圍與訊號", "以相同 NRS 紀錄對照原有的 ETF 轉換及存股模擬。研究底色不會觸發交易。", "2.0 研究版", "blue")
-    if signal_pause or protect_reason:
-        st.warning("個人風險條件優先。"+str(signal_pause or protect_reason)+" 以下只顯示研究及歷史模擬。")
-    av_tk, nrs_rows, _, months, is_week = nrs_controls(market=True)
-    if nrs_rows.empty:
-        st.button("查看 NRS 資料狀態", key="nrs_jump", on_click=go_to, args=(NEWS,))
-    else:
-        prefix_av, price_col_av, y_title_av = ("tw","tw_1x","TWD") if av_tk=="0050.TW" else ("us","qqq","USD")
-        av_view = st.radio("原策略模擬", ["周_ETF轉換策略","月_存股策略"], horizontal=True, key="av_sel_view")
-        av_end = min(nrs_rows.index.max(),data.index.max())
-        av_start = av_end-pd.DateOffset(months=months) if months else min(nrs_rows.index.min(),pd.Timestamp("2025-01-01"))
-        sub_px_w = data.loc[av_start:av_end].copy()
-        sub_ev_w = res_opt.reindex(sub_px_w.index)
-        if sub_px_w.empty:
-            st.info("這段期間沒有可對照的完整策略週線。可切換歷史重算查看先前的結果。")
-        else:
-            nrs_w = nrs_ui.weekly(nrs_rows)
-            atmo_label_s = pd.Series([nrs_ui.label(a,b) for a,b in zip(nrs_w.code,nrs_w.phase)],
-                                     index=nrs_w.index,dtype="object").reindex(sub_px_w.index).fillna("無可用紀錄")
-            st.caption("下圖只畫到策略已完成的共同週四。金色圓環為 NRS 候選、紫色菱形為兩日確認、銀灰叉號為失效。背景藍色為低檔觀察、琥珀色為高檔觀察、紫色為利空反應強。策略 S 與研究 S 的取樣截止日可能不同。")
-            s_col_av = f"{prefix_av}_S"
-            ma_col_av = f"{prefix_av}_ma20w"
-            harv_th_av = opt_params["harvest_tw"] if prefix_av == "tw" else opt_params["harvest_us"]
-            dates_av = sub_px_w.index
-
-            fig_av = make_subplots(rows=2,cols=1,shared_xaxes=True,vertical_spacing=.08,row_heights=[.66,.34])
-            overlay_n = (nrs_w if is_week else nrs_rows).loc[av_start:av_end]
-            if overlay_n.empty or overlay_n.index.min() > av_start+pd.Timedelta(days=7):
-                fig_av.add_trace(go.Scatter(x=dates_av,y=sub_px_w[price_col_av],name="策略週收盤",
-                                            line=dict(color="#a5b4c4",width=1.1)),row=1,col=1)
-            if not overlay_n.empty:
-                nrs_ui.add_price(fig_av,overlay_n,is_week,daily=nrs_rows.loc[:av_end])
-            fig_av.add_trace(
-                go.Scatter(
-                    x=dates_av, y=sub_px_w[ma_col_av],
-                    name="20W MA", line=dict(color="#94a3b8", width=1.2, dash="dash"),
-                    hovertemplate="20W MA: %{y:.2f}<extra></extra>",
-                ),
-                row=1, col=1
-            )
-
-            # 疊加原策略買賣點，與 NRS 圖標分開辨識
-            if av_view == "周_ETF轉換策略":
-                av_sig_defs = [
-                    ("up",      "提升正二 (+5%)",      "triangle-up",   9, "#93c5fd"),
-                    ("down",    "調降正二 (-5%)",      "triangle-down", 9, "#faad53"),
-                    ("harvest", "00865B 收割 (+5%入債)", "diamond",       9, "#60a5fa"),
-                    ("rescue",  "00865B 賣債買正二",    "diamond",       9, "#facc15"),
-                ]
-                for yv, dash_t, col_hex in [
-                    (harv_th_av, "dash", "#f43f5e"),
-                    (opt_params["delev"], "dot", "#fb923c"),
-                    (opt_params["relev"], "dot", "#34d399"),
-                    (opt_params["rescue1"], "dash", "#eab308"),
-                    (opt_params["rescue2"], "dash", "#3b82f6"),
-                ]:
-                    fig_av.add_hline(y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.1, row=2, col=1)
-            else:
-                dca_w_av = st.session_state.get("perf_dca_tw_wan" if prefix_av == "tw" else "perf_dca_us_wan", 2.0)
-                dca_lbl_av = f"{dca_w_av:g}萬"
-                boost_lbl_av = f"{dca_w_av * 1.5:g}萬"
-                av_sig_defs = [
-                    ("dca_1x",    f"月存 {dca_lbl_av}原型",    "circle-open", 8,  "#cbd5e1"),
-                    ("dca_2x",    f"月存 {dca_lbl_av}正二",    "circle",      7,  "#a78bfa"),
-                    ("dca_bond",  f"月存 {dca_lbl_av}短債",    "square",      7,  "#93c5fd"),
-                    ("dca_boost", f"★ 加碼存 {boost_lbl_av}正二", "star",      13, "#f97316"),
-                ]
-                for yv, dash_t, col_hex in [
-                    (opt_params["dca_bond"], "dash", "#93c5fd"),
-                    (opt_params["dca_1x"], "dot", "#cbd5e1"),
-                    (opt_params["dca_boost"], "dash", "#f97316"),
-                ]:
-                    fig_av.add_hline(y=yv, line_dash=dash_t, line_color=col_hex, line_width=1.2, row=2, col=1)
-
-            for mk, lbl, sym_t, sz_t, col_hex in av_sig_defs:
-                m_mask = sub_ev_w[f"{prefix_av}_{mk}"].fillna(False)
-                if m_mask.any():
-                    fig_av.add_trace(
-                        go.Scatter(
-                            x=dates_av[m_mask],
-                            y=sub_px_w.loc[m_mask, price_col_av],
-                            mode="markers",
-                            name=lbl,
-                            marker=dict(symbol=sym_t, size=sz_t, color=col_hex, line=dict(color="#ffffff", width=0.6)),
-                            customdata=atmo_label_s.loc[m_mask],
-                            hovertemplate=f"<b>{lbl}</b><br>價格: %{{y:.2f}}<br>NRS 對照狀態: %{{customdata}}<extra></extra>",
-                        ),
-                        row=1, col=1
-                    )
-
-            fig_av.add_trace(
-                go.Scatter(
-                    x=dates_av, y=sub_px_w[s_col_av],
-                    name="綜合積分 S", line=dict(color="#60a5fa", width=1.6),
-                    hovertemplate="S 值: %{y:+.2f}<extra></extra>",
-                ),
-                row=2, col=1
-            )
-
-            fig_av.update_layout(
-                height=640, template="plotly_dark",
-                paper_bgcolor="#0f172a", plot_bgcolor="#111827",
-                hovermode="x unified",
-                xaxis_rangeslider_visible=False,
-                legend=dict(orientation="h", yanchor="bottom", y=1.045, xanchor="center", x=0.5, font=dict(size=11)),
-                margin=dict(l=55, r=25, t=95, b=35),
-            )
-            fig_av.update_xaxes(rangeslider_visible=False, row=1, col=1)
-            fig_av.update_yaxes(title_text=y_title_av, gridcolor="rgba(148, 163, 184, 0.12)", row=1, col=1)
-            fig_av.update_yaxes(title_text="S 值", gridcolor="rgba(148, 163, 184, 0.12)", row=2, col=1)
-            show_chart(fig_av, mobile_height=520)
-            # 6) 底部收合驗證表：「歷史訊號 × 氛圍」後 4 週／12 週表現
-            st.divider()
-            full_px_w_s = data[price_col_av]
-            verif_rows = []
-            for mk, lbl, _, _, _ in av_sig_defs:
-                m_mask = sub_ev_w[f"{prefix_av}_{mk}"].fillna(False)
-                for dt_hit in dates_av[m_mask]:
-                    px_now = float(sub_px_w.loc[dt_hit, price_col_av])
-                    loc_full = full_px_w_s.index.get_loc(dt_hit)
-                    r4 = round(((float(full_px_w_s.iloc[loc_full + 4]) / px_now) - 1.0) * 100.0, 2) if (loc_full + 4) < len(full_px_w_s) else np.nan
-                    r12 = round(((float(full_px_w_s.iloc[loc_full + 12]) / px_now) - 1.0) * 100.0, 2) if (loc_full + 12) < len(full_px_w_s) else np.nan
-                    verif_rows.append({
-                        "觸發週四": dt_hit.strftime("%Y-%m-%d"),
-                        "策略訊號": lbl,
-                        "NRS 對照狀態": atmo_label_s.loc[dt_hit],
-                        "觸發價": round(px_now, 2),
-                        "策略 S 值": round(float(sub_px_w.loc[dt_hit, s_col_av]), 2),
-                        "後 4 週報酬(%)": r4,
-                        "後 12 週報酬(%)": r12,
-                    })
-
-            with st.expander(f"📋 展開：歷史「訊號 × 氛圍」後 4W／12W 驗證表（預設收合｜共 {len(verif_rows)} 次觸發）", expanded=False):
-                if verif_rows:
-                    v_df = pd.DataFrame(verif_rows).sort_values("觸發週四", ascending=False)
-                    sum_df = (
-                        v_df.groupby(["策略訊號", "NRS 對照狀態"], as_index=False)
-                        .agg(
-                            觸發次數=("觸發價", "count"),
-                            平均後4W報酬=("後 4 週報酬(%)", lambda s: round(s.dropna().mean(), 2) if s.notna().any() else np.nan),
-                            平均後12W報酬=("後 12 週報酬(%)", lambda s: round(s.dropna().mean(), 2) if s.notna().any() else np.nan),
-                        )
-                        .rename(columns={"平均後4W報酬": "平均後4W(%)", "平均後12W報酬": "平均後12W(%)"})
-                    )
-                    st.markdown("**📊 訊號 × 氛圍分組統計**")
-                    st.dataframe(sum_df, **STRETCH, hide_index=True)
-                    st.markdown("**🔎 逐筆觸發明細**")
-                    st.dataframe(v_df, **STRETCH, hide_index=True)
-                else:
-                    st.info("此顯示區間內無策略訊號觸發紀錄。")
-
 # ==========================================
 # 7. 工作區 2：🤖 AI 財務顧問中樞
 # ==========================================
