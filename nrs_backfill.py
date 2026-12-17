@@ -378,10 +378,13 @@ def main():
     scored_events = score_historical_news_strict(hist_candidates, cfg)
     base_job.persist_new_events(conn, scored_events, cfg)
 
-    prices = base_job.download_price_history(cfg, lookback_days=950)
+    research_bars = {}
+    prices = base_job.download_price_history(cfg, lookback_days=950, research_bars=research_bars)
     base_job.update_pending_cars(conn, cfg, prices, force_realign=True)
     latest_summaries = compute_historical_daily_metrics(conn, cfg, prices, start_date_str)
     base_job.export_artifacts(conn, latest_summaries, cfg)
+    from nrs_research import run_shadow
+    run_shadow(conn, cfg, research_bars, record=False)
 
     # 輸出各月與各標的回補覆蓋率摘要，方便於 GitHub Actions 日誌直接確認
     m_check = pd.read_sql_query(

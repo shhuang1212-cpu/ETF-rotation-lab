@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0-research",
+  "updated_at": "2026-12-17T00:30:00+00:00",
+  "formal_signal_allowed": false,
+  "record": false,
+  "capture_ok": false,
+  "targets": {
+    "0050.TW": {
+      "ok": true,
+      "benchmark": "^TWII",
+      "last_session": "2026-12-16",
+      "last_price": "2026-12-15",
+      "pre": 555,
+      "intraday": 1,
+      "timely": 0,
+      "pending": 17
+    },
+    "QQQ": {
+      "ok": true,
+      "benchmark": "SPY",
+      "last_session": "2026-12-16",
+      "last_price": "2026-12-16",
+      "pre": 1145,
+      "intraday": 46,
+      "timely": 0,
+      "pending": 16
+    },
+    "SOXX": {
+      "ok": true,
+      "benchmark": "QQQ",
+      "last_session": "2026-12-16",
+      "last_price": "2026-12-16",
+      "pre": 1038,
+      "intraday": 37,
+      "timely": 0,
+      "pending": 14
+    }
+  }
+}
