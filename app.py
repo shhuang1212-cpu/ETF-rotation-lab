@@ -3177,7 +3177,7 @@ def nrs_controls():
 
 
 if nav_page == NEWS:
-    header("NRS 情緒觀測", "先看新聞方向，再看 ETF 實際漲跌與兩日確認。研究結果不會改動輪動、月存或借貸設定。", "2.0 研究版", "blue")
+    header("NRS 情緒觀測", "對照盤前新聞、K 線與多日築底觀察。可回看當時的前低，以及後續是否再跌破。", "2.0 研究版", "blue")
     tk, nrs_rows, nrs_meta, _, _ = nrs_controls()
     status_n, err_s, metrics_n, err_m, events_n, err_e = load_nrs_read_only_data()
     if err_s or err_m or err_e:
@@ -3207,7 +3207,11 @@ if nav_page == NEWS:
                 seed_date = nrs_rows.iloc[-1].candidate_at
                 if pd.notna(seed_date) and seed_date != focus_date:
                     focus_days.append(str(seed_date.date()))
-                if st.checkbox("只看判讀日及候選日的新聞",value=True,key="nrs_filter_date"):
+                watch_date = nrs_rows.iloc[-1].get("bottom_watch_at", pd.NaT)
+                if pd.notna(watch_date):
+                    focus_days.extend(d.strftime("%Y-%m-%d") for d in nrs_rows.loc[:watch_date].tail(5).index)
+                    focus_days = sorted(set(focus_days))
+                if st.checkbox("只看判讀日及訊號涉及的新聞日期",value=True,key="nrs_filter_date"):
                     raw_n = raw_n.loc[raw_n.session.isin(focus_days)]
                     st.caption("、".join(focus_days)+"　·　包含未採計的盤中與重複報導。逐日紀錄另要求開盤前已完成分類。")
             keyword = st.text_input("搜尋公司或新聞標題", placeholder="例如 台積電、NVIDIA、HBM")
