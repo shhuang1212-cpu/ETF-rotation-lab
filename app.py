@@ -5412,7 +5412,7 @@ elif nav_page == MARKET:
                 fig_av.add_trace(go.Scatter(x=dates_av,y=sub_px_w[price_col_av],name="策略週收盤",
                                             line=dict(color="#a5b4c4",width=1.1)),row=1,col=1)
             if not overlay_n.empty:
-                nrs_ui.add_price(fig_av,overlay_n,is_week)
+                nrs_ui.add_price(fig_av,overlay_n,is_week,daily=nrs_rows.loc[:av_end])
             fig_av.add_trace(
                 go.Scatter(
                     x=dates_av, y=sub_px_w[ma_col_av],
