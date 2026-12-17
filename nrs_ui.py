@@ -615,19 +615,72 @@ MAP_STYLE = """<style>
 </style>"""
 
 
-def chart(f, week, show):
+# The thresholds describe news composition and have no trading interpretation.
+HEAT_LEVELS = [
+    ("資料不足", "#566174"), ("冷", "#496BCD"), ("偏冷", "#8CBFFF"),
+    ("持平", "#C9CBD5"), ("偏熱", "#F4CA75"), ("熱", "#F39843"),
+]
+
+
+def news_temperature(history):
+    counts = history[["pos", "neg"]].apply(pd.to_numeric, errors="coerce")
+    valid = counts.notna().all(axis=1) & counts.ge(0).all(axis=1)
+    if "capture_ok" in history:
+        valid &= history.capture_ok.eq(True)
+    counts = counts.where(valid, np.nan, axis=0)
+    recent = counts.rolling(5).sum()
+    baseline = counts.shift(5).rolling(60).sum()
+    recent_total = recent.pos + recent.neg
+    baseline_total = baseline.pos + baseline.neg
+    shift = 100 * (recent.pos / recent_total - baseline.pos / baseline_total)
+    # Round before inclusive comparisons at an exact percentage-point boundary.
+    shift = shift.round(8)
+    enough = recent_total.ge(5) & baseline_total.ge(20)
+    level = np.select(
+        [~enough, shift.le(-15), shift.le(-5), shift.ge(15), shift.ge(5)],
+        [0, 1, 2, 5, 4], default=3,
+    )
+    result = pd.DataFrame({"level": level}, index=history.index)
+    result["detail"] = [
+        f"近 5 日：利多 {p:.0f} 組、利空 {n:.0f} 組<br>利多占比 {100*p/(p+n):.0f}% · 較基準 {d:+.1f} 個百分點"
+        if ok else "近 5 日或前 60 日的有效紀錄或事件數不足"
+        for p, n, d, ok in zip(recent.pos, recent.neg, shift, enough)
+    ]
+    return result
+
+
+def add_temperature(fig, history, dates, week):
+    temp = news_temperature(history)
+    if week:
+        temp = temp.groupby(pd.Grouper(freq="W-THU")).tail(1).copy()
+        temp.index = temp.index.to_period("W-THU").end_time.normalize()
+    temp = temp.loc[dates]
+    labels = [HEAT_LEVELS[i][0] for i in temp.level]
+    colors = [color for _, color in HEAT_LEVELS]
+    scale = [(edge / len(colors), color) for i, color in enumerate(colors) for edge in (i, i+1)]
+    fig.add_trace(go.Heatmap(
+        x=dates, y=["新聞溫度"], z=[temp.level.tolist()], zmin=-0.5, zmax=5.5,
+        colorscale=scale, showscale=False, text=[[f"{name}<br>{detail}" for name, detail in zip(labels, temp.detail)]],
+        hovertemplate="%{x|%Y/%m/%d}　%{text}<extra></extra>", name="新聞溫度",
+    ), row=2, col=1)
+    fig.update_yaxes(showgrid=False, fixedrange=True, row=2, col=1)
+    return labels[-1]
+
+
+def chart(f, week, show, history=None):
     view = weekly(f) if week else f
     if view.empty:
         st.info("尚無完整週四快照，可切回日線。")
         return
-    fig = make_subplots(rows=1, cols=1)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.92, 0.08], vertical_spacing=0.035)
     add_price(fig, view, week, daily=f)
+    latest_temp = add_temperature(fig, history if history is not None else f, view.index, week)
     if len(view) > 1:
         fig.add_vline(x=view.index[-1], line_width=1, line_dash="dot", line_color="#8F9FB8")
     fig.update_layout(
         hovermode="x unified",
         xaxis_rangeslider_visible=False,
-        height=455,
+        height=490,
         margin={"l": 36, "r": 14, "t": 42, "b": 23},
         legend={"orientation": "h", "y": 1.03, "yanchor": "bottom", "itemsizing": "trace"},
         paper_bgcolor="rgba(0,0,0,0)",
@@ -638,7 +691,13 @@ def chart(f, week, show):
     fig.update_xaxes(showgrid=False)
     st.subheader("在哪一根 K 棒出現訊號？")
     st.caption("文字框標出近期案例與當時狀態。金色圓環為候選，紫色菱形為兩日確認，銀灰叉號為失效。")
-    show(fig, mobile_height=400)
+    show(fig, mobile_height=445)
+    legend = "　".join(f'<span style="white-space:nowrap"><b style="color:{color}">■</b> {name}</span>'
+                       for name, color in HEAT_LEVELS[1:] + HEAT_LEVELS[:1])
+    st.markdown(f"**{view.index[-1]:%m/%d} 新聞溫度 · {latest_temp}**　 {legend}", unsafe_allow_html=True)
+    st.caption("下方色帶讀的是這檔 ETF 的新聞風向。橘色代表利多占比較平常高，藍色代表較低。移到色帶可看件數。")
+    with st.expander("新聞溫度怎麼算？"):
+        st.write("同一天的利多與利空都計入，使用已去重的盤前事件群。比較最近 5 個交易日與此前 60 個交易日的利多占比。增加 5／15 個百分點為偏熱／熱，減少相同幅度為偏冷／冷，其餘持平。兩段至少要有 5／20 組事件且紀錄完整，否則顯示灰色。週線取週四收束時的溫度。這是研究用分級，升降溫也可能來自另一側新聞變少。")
     if week:
         st.caption("週四收束的文字框保留事件日期，箭頭對應該週 K 棒。切回日線可查看確認過程。")
     st.markdown(MAP_STYLE + reaction_map(f), unsafe_allow_html=True)
@@ -830,7 +889,7 @@ def panel(symbol, show, months, week, news=True):
                     ].iloc[::-1],
                     **WIDTH,
                 )
-        chart(view, week, show)
+        chart(view, week, show, history=f.loc[:dt])
         if mode == "歷史重算":
             study_takeaway(study)
         observation_details(f, dt, info)
