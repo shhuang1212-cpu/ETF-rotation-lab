@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+import nrs_bottom
 from nrs_engine import ENTRY, LABEL, OHLC, READY, VERSION, WARMUP, label, weekly
 
 ROOT = Path("data/nrs_v2")
@@ -622,20 +623,10 @@ HEAT_LEVELS = [
 ]
 
 
-def news_temperature(history):
-    counts = history[["pos", "neg"]].apply(pd.to_numeric, errors="coerce")
-    valid = counts.notna().all(axis=1) & counts.ge(0).all(axis=1)
-    if "capture_ok" in history:
-        valid &= history.capture_ok.eq(True)
-    counts = counts.where(valid, np.nan, axis=0)
-    recent = counts.rolling(5).sum()
-    baseline = counts.shift(5).rolling(60).sum()
-    recent_total = recent.pos + recent.neg
-    baseline_total = baseline.pos + baseline.neg
-    shift = 100 * (recent.pos / recent_total - baseline.pos / baseline_total)
-    # Round before inclusive comparisons at an exact percentage-point boundary.
-    shift = shift.round(8)
-    enough = recent_total.ge(5) & baseline_total.ge(20)
+def news_temperature(history, windows=None):
+    stats = nrs_bottom.news_windows(history) if windows is None else windows
+    shift = stats.share_delta
+    enough = stats.news_ready
     level = np.select(
         [~enough, shift.le(-15), shift.le(-5), shift.ge(15), shift.ge(5)],
         [0, 1, 2, 5, 4], default=3,
@@ -644,13 +635,13 @@ def news_temperature(history):
     result["detail"] = [
         f"近 5 日：利多 {p:.0f} 組、利空 {n:.0f} 組<br>利多占比 {100*p/(p+n):.0f}% · 較基準 {d:+.1f} 個百分點"
         if ok else "近 5 日或前 60 日的有效紀錄或事件數不足"
-        for p, n, d, ok in zip(recent.pos, recent.neg, shift, enough)
+        for p, n, d, ok in zip(stats.pos5, stats.neg5, shift, enough)
     ]
     return result
 
 
-def add_temperature(fig, history, dates, week):
-    temp = news_temperature(history)
+def add_temperature(fig, history, dates, week, windows=None):
+    temp = news_temperature(history, windows)
     if week:
         temp = temp.groupby(pd.Grouper(freq="W-THU")).tail(1).copy()
         temp.index = temp.index.to_period("W-THU").end_time.normalize()
@@ -663,24 +654,333 @@ def add_temperature(fig, history, dates, week):
         colorscale=scale, showscale=False, text=[[f"{name}<br>{detail}" for name, detail in zip(labels, temp.detail)]],
         hovertemplate="%{x|%Y/%m/%d}　%{text}<extra></extra>", name="新聞溫度",
     ), row=2, col=1)
-    fig.update_yaxes(showgrid=False, fixedrange=True, row=2, col=1)
+    fig.update_yaxes(showgrid=False, fixedrange=True, automargin=True, row=2, col=1)
     return labels[-1]
 
 
-def chart(f, week, show, history=None):
-    view = weekly(f) if week else f
+BASE_STAGES = {
+    "watch": "利空增加，收盤守底",
+    "waiting": "築底觀察中",
+    "rebound": "收盤突破，短線轉強",
+    "holding": "短線已反彈，續看前低",
+    "broken": "收盤破前低，觀察失效",
+    "timeout": "五日未見轉強，觀察到期",
+    "finished": "已走滿 20 日，結束追蹤",
+    "gap": "紀錄中斷，停止追蹤",
+    "price": "價格守底，等待新聞證據",
+    "seen": "同一前低已列入過觀察",
+}
+
+
+def bottom_marks(inputs, states):
+    stages = states.stage.copy()
+    first_hold = inputs.loc[inputs.price_hold].drop_duplicates(["floor_date", "pattern"]).index
+    price_only = first_hold[stages.loc[first_hold].eq("idle")]
+    stages.loc[price_only] = "price"
+    return stages
+
+
+def idle_bottom_note(r):
+    if not r.price_ok:
+        return "行情不足，暫停觀察", "等待完整的收盤與對照行情。"
+    if not r.day_recorded:
+        return "盤前新聞紀錄中斷", "等可比較的紀錄累積後再觀察。"
+    if pd.notna(r.floor_age) and r.floor_age < 2:
+        return (
+            "出現下跌段前低，等待守穩",
+            f"從 {r.floor_date:%m/%d} 收盤 {r.floor:,.2f} 起算，至少再觀察兩個收盤。",
+        )
+    if not r.news_ready:
+        title = "價格守底，新聞樣本不足" if r.price_hold else "新聞樣本不足"
+        return title, "近 5 日和此前 60 日都需要足夠的盤前事件，才能比較增減。"
+    if r.price_hold:
+        if r.pressure and r.bad_during_test < 1:
+            return "價格守底，等新的利空考驗", "這次測試前低的期間，尚待至少一日再出現利空。"
+        if r.neg5 > r.base_neg5 and r.pos5 >= r.base_pos5:
+            return "價格守底，多空消息都增加", "利多尚未退潮。可繼續觀察下一個收盤。"
+        return (
+            "價格守底，新聞條件尚未齊備",
+            "檢查利多是否減少、利空是否分布在不同交易日，以及利空占比是否升高。",
+        )
+    if pd.notna(r.floor_age) and r.close > 1.05 * r.floor:
+        return "價格已彈離前低", f"收盤距 {r.floor:,.2f} 已超過 5%，已離開這次守底的觀察區。"
+    if r.pressure:
+        return "新聞轉弱，等待價格守底", "等下跌段出現收盤前低，再看初次守穩或反彈後回測的價格反應。"
+    if r.neg5 > r.base_neg5 and r.pos5 >= r.base_pos5:
+        return "利空增加，利多也在增加", "消息量一起放大。這一天未出現利多退潮、利空增加的組合。"
+    return "尚未出現築底觀察", "等下跌段的收盤前低守住，再看盤前新聞是否持續轉弱。"
+
+
+def bottom_card(inputs, states, symbol, mode):
+    day = inputs.index[-1]
+    now = inputs.iloc[-1]
+    state = states.iloc[-1]
+    seed = state.watch_date
+    evidence = now if pd.isna(seed) else inputs.loc[seed]
+    support = now.floor if pd.isna(seed) else state.support
+    if state.stage == "idle":
+        title, note = idle_bottom_note(now)
+    else:
+        title = BASE_STAGES[state.stage]
+        if state.stage in ("watch", "waiting"):
+            note = f"觀察日後第 2 至 5 個交易日，若收盤高於 {state.hurdle:,.2f}，再標記短線轉強。"
+        elif state.stage in ("rebound", "holding"):
+            note = f"已收過觀察日高點 {state.hurdle:,.2f}。繼續追蹤是否收破前低 {support:,.2f}，最多 20 個交易日。"
+        elif state.stage == "broken":
+            note = f"當日收盤 {now.close:,.2f} 低於原定前低 {support:,.2f}。等待下一個獨立的守底過程。"
+        elif state.stage == "timeout":
+            note = f"追蹤期內未能按條件收過 {state.hurdle:,.2f}。"
+        elif state.stage == "seen":
+            note = "這個參考前低已啟動過一次追蹤。每個前低只列一次築底觀察。"
+        elif state.stage == "gap":
+            note = "缺行情或逐日紀錄，無法連續核對這次守底過程。"
+        else:
+            note = f"本次追蹤期間收盤守住 {support:,.2f}。"
+    origin = evidence.name
+    pattern = f" · {evidence.pattern}" if evidence.pattern else ""
+    reference_day = now.floor_date if pd.isna(seed) else state.ref_date
+    ref_note = f"{reference_day:%m/%d} 的收盤前低" if pd.notna(reference_day) else "等待下跌段的前低"
+    blocks = []
+    for name, val, old in [
+        ("利多", evidence.pos5, evidence.base_pos5),
+        ("利空", evidence.neg5, evidence.base_neg5),
+    ]:
+        blocks.append(
+            f'<article><div class="nrs-kicker">{origin:%m/%d} 止 · 近 5 日{name}</div>'
+            f"<b>{fmt(val, '.0f')} 組</b><p>此前 60 日平均每 5 日 {fmt(old, '.2f')} 組</p></article>"
+        )
+    blocks.append(
+        f'<article><div class="nrs-kicker">{ref_note}</div><b>{fmt(support, ",.2f")}</b>'
+        f"<p>{day:%m/%d} 收盤 {fmt(now.close, ',.2f')}</p></article>"
+    )
+    news_note = ""
+    if pd.notna(seed):
+        increase = evidence.neg5 - evidence.base_neg5
+        news_note = (
+            f'<p class="nrs-copy">觀察日的利空占比較基準增加 {-evidence.share_delta:.1f} 個百分點，'
+            f"利空分布在 {int(evidence.neg_days)} 個交易日，比平常每 5 日多 {increase:.2f} 組。</p>"
+        )
+    st.markdown(
+        NRS_STYLE + f'<section class="nrs-focus" style="--nrs-accent:{BLUE}" aria-label="多日築底觀察">'
+        f'<div class="nrs-kicker">{escape(symbol)}　·　{day:%Y/%m/%d}　·　多日築底觀察{pattern}　·　{escape(mode)}</div>'
+        f'<h2>{title}</h2><p class="nrs-copy">{note}</p>{news_note}</section>'
+        '<div class="nrs-evidence">' + "".join(blocks) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def add_bottom_marks(fig, candles, inputs, states, week):
+    marks = bottom_marks(inputs, states)
+    period = marks.index.to_period("W-THU").end_time.normalize() if week else marks.index
+    events = pd.DataFrame({"stage": marks, "candle": period}, index=marks.index)
+    events = events.loc[events.candle.isin(candles.index)]
+    lo, hi = candles.Low.min(), candles.High.max()
+    if not np.isfinite(lo) or not np.isfinite(hi):
+        return
+    span = max(hi - lo, abs(hi) * 0.04)
+    # Keep each event's trading date when several stages share a weekly candle.
+    for stage, symbol, color, gap, size in [
+        ("price", "triangle-up-open", INACTIVE, 0.04, 14),
+        ("watch", "triangle-up", BLUE, 0.09, 20),
+        ("rebound", "star", "#C7ACFF", 0.15, 19),
+        ("broken", "triangle-down", "#B4BDCC", 0.19, 18),
+    ]:
+        selected = events.loc[events.stage.eq(stage)].copy()
+        wick = selected.candle.map(candles.Low)
+        selected = selected.loc[wick.notna()]
+        if selected.empty:
+            continue
+        date = selected.index
+        support = inputs.loc[date, "floor"] if stage == "price" else states.loc[date, "support"]
+        text = [
+            f"{d:%Y/%m/%d} · {BASE_STAGES[stage]}<br>參考前低 {v:,.2f}" for d, v in zip(date, support)
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=selected.candle,
+                y=wick.loc[date] - gap * span,
+                mode="markers",
+                showlegend=False,
+                marker=dict(symbol=symbol, size=size, color=color, line=dict(width=1, color=color)),
+                name=BASE_STAGES[stage],
+                text=text,
+                hovertemplate="%{text}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+    # Draw the fixed support only from the actual observation date onward.
+    path = states.loc[states.watch_date.notna()].copy()
+    path["candle"] = path.index.to_period("W-THU").end_time.normalize() if week else path.index
+    path = path.loc[path.candle.isin(candles.index)]
+    x, y = [], []
+    for _, episode in path.groupby("watch_date", sort=False):
+        x.extend([episode.candle.iloc[0], episode.candle.iloc[-1], None])
+        y.extend([episode.support.iloc[0], episode.support.iloc[0], None])
+    if x:
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=y,
+                mode="lines",
+                line=dict(color=BLUE, dash="dot", width=1.8),
+                showlegend=False,
+                hoverinfo="skip",
+                name="觀察時固定的前低",
+            ),
+            row=1,
+            col=1,
+        )
+    watches = events.loc[events.stage.eq("watch") & events.candle.map(candles.Low).notna()]
+    if not watches.empty:
+        dt, candle = watches.index[-1], watches.candle.iloc[-1]
+        first, last = candles.index[[0, -1]]
+        tx = min(max(candle, first + (last - first) * 0.34), first + (last - first) * 0.66)
+        ty = lo - 0.29 * span
+        fig.add_trace(
+            go.Scatter(
+                x=[tx],
+                y=[ty - 0.10 * span],
+                mode="markers",
+                marker=dict(opacity=0, size=1),
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_annotation(
+            x=candle,
+            y=candles.at[candle, "Low"] - 0.09 * span,
+            ax=tx,
+            ay=ty,
+            axref="x",
+            ayref="y",
+            text=f"<b>利空增加・收盤守底</b><br>{dt:%m/%d} 築底觀察",
+            showarrow=True,
+            arrowhead=2,
+            arrowcolor=BLUE,
+            arrowwidth=1.4,
+            bordercolor=BLUE,
+            borderwidth=1,
+            bgcolor="#182A40",
+            borderpad=4,
+            font=dict(color="#B7DCFF", size=13),
+            row=1,
+            col=1,
+        )
+
+
+def bottom_review(inputs, states, symbol, mode, availability=None):
+    with st.expander("築底觀察怎麼判定？查看破底紀錄與價格對照"):
+        st.write(
+            "前低採收盤價。收盤跌破此前 20 日最低收盤，且自近 60 日高收盤回落至少 10%，或同時符合 S ≤ −1 與 20 日報酬為負，才建立參考低點。守底區從該前低到其上方 5%。第 2 至 5 日在區內算初次守底。若曾收在區外上方，第 6 至 20 日回到區內算回測。兩者都以收盤守住原前低為準。"
+        )
+        st.write(
+            "盤前事件去重後保留混雜日的多、空票。近 5 日利多少於此前 60 日的每 5 日平均，利空則增加，利空占比至少增加 5 個百分點。利空分布在至少 2 日，初次守底至少 1 日利空發生在前低之後。回測則至少 1 日在最近一次回到守底區後（含當日）。兩段至少各有 5 與 20 組多空事件。"
+        )
+        st.write(
+            "觀察後第 2 至 5 日收過觀察日高點，記為短線轉強。收盤跌破固定前低即失效。五日內未轉強或紀錄中斷即結束觀察。已轉強的案例追蹤至第 20 日。"
+        )
+        cases = nrs_bottom.audit(inputs, states)
+        comparisons = []
+        for name, records in [
+            ("只看價格", nrs_bottom.audit(inputs, nrs_bottom.track(inputs, with_news=False))),
+            ("價格＋新聞", cases),
+        ]:
+            independent = records.loc[records.retained.eq(True)]
+            mature = independent.breach20.dropna()
+            comparisons.append(
+                {
+                    "條件": name,
+                    "觀察次數": len(records),
+                    "20 日去重後": len(independent),
+                    "滿 20 日且行情齊全": len(mature),
+                    "其中再收破前低": int(mature.sum()) if len(mature) else None,
+                }
+            )
+        st.dataframe(comparisons, hide_index=True, **WIDTH)
+        st.caption(
+            "兩組均限新聞涵蓋足夠的日期，各自取第一次符合條件的觀察日。逐檔排除相距不足 20 個交易日的後續提醒。兩組日期可能不同。上表只計到所選日，樣本數用來核對篩選效果。"
+        )
+        if mode == "歷史重算":
+            st.caption("歷史新聞可能在觀察日後才入庫。評估用於存股前，請另外核對逐日留存的盤前事件。")
+        if len(cases):
+            detail = cases.copy()
+            for col in ("watch", "floor_date", "below", "rebound"):
+                detail[col] = pd.to_datetime(detail[col]).dt.strftime("%Y/%m/%d").fillna("—")
+            detail["worst20"] = detail.worst20.map(lambda x: fmt(x))
+            detail["result"] = np.where(
+                cases.mature, np.where(cases.breach20.eq(1), "再破前低", "守住前低"), "觀察期未滿或缺價"
+            )
+            st.dataframe(
+                detail.rename(
+                    columns={
+                        "watch": "觀察日",
+                        "pattern": "型態",
+                        "floor_date": "前低日",
+                        "support": "前低",
+                        "rebound": "短線轉強日",
+                        "below": "20 日內首見收破",
+                        "worst20": "20 日最深收盤跌幅",
+                        "result": "截至所選日",
+                    }
+                )[
+                    [
+                        "觀察日",
+                        "型態",
+                        "前低日",
+                        "前低",
+                        "短線轉強日",
+                        "20 日內首見收破",
+                        "20 日最深收盤跌幅",
+                        "截至所選日",
+                    ]
+                ],
+                hide_index=True,
+                **WIDTH,
+            )
+        else:
+            st.caption("截至所選日，這檔 ETF 尚無價格與多日新聞同時符合的觀察。")
+        export = pd.concat([inputs, states], axis=1)
+        export["rule_version"] = "bottom-watch-1.0-research"
+        export["source"] = mode
+        if availability is not None:
+            export["available_at"] = availability.reindex(export.index)
+        export["formal_signal_allowed"] = False
+        st.download_button(
+            "下載逐日築底觀察",
+            export.rename_axis("session").to_csv().encode("utf-8-sig"),
+            f"{symbol}_bottom_watch.csv",
+            mime="text/csv",
+        )
+
+
+def chart(f, week, show, history=None, bottom=None):
+    if f.empty:
+        st.info("所選區間尚無可顯示的交易資料。")
+        return
+    history = f if history is None else history.loc[:f.index[-1]]
+    view = (weekly(history) if week else history).loc[f.index[0]:]
     if view.empty:
         st.info("尚無完整週四快照，可切回日線。")
         return
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.92, 0.08], vertical_spacing=0.035)
-    add_price(fig, view, week, daily=f)
-    latest_temp = add_temperature(fig, history if history is not None else f, view.index, week)
+    start = view.index[0] - pd.Timedelta(days=6) if week else view.index[0]
+    add_price(fig, view, week, daily=history.loc[start:view.index[-1]])
+    if bottom is None:
+        inputs = nrs_bottom.bottom_inputs(history)
+        states = nrs_bottom.track(inputs)
+    else:
+        inputs, states = bottom
+    add_bottom_marks(fig, view, inputs, states, week)
+    latest_temp = add_temperature(fig, history, view.index, week, inputs)
     if len(view) > 1:
         fig.add_vline(x=view.index[-1], line_width=1, line_dash="dot", line_color="#8F9FB8")
     fig.update_layout(
         hovermode="x unified",
         xaxis_rangeslider_visible=False,
-        height=490,
+        height=545,
         margin={"l": 36, "r": 14, "t": 42, "b": 23},
         legend={"orientation": "h", "y": 1.03, "yanchor": "bottom", "itemsizing": "trace"},
         paper_bgcolor="rgba(0,0,0,0)",
@@ -691,7 +991,8 @@ def chart(f, week, show, history=None):
     fig.update_xaxes(showgrid=False)
     st.subheader("在哪一根 K 棒出現訊號？")
     st.caption("文字框標出近期案例與當時狀態。金色圓環為候選，紫色菱形為兩日確認，銀灰叉號為失效。")
-    show(fig, mobile_height=445)
+    st.caption("多日觀察以 △ 表示價格守底、藍色 ▲ 表示利空增加仍守住、★ 表示短線轉強、▼ 表示收盤破底。藍色虛線是觀察當時固定的前低。")
+    show(fig, mobile_height=485)
     legend = "　".join(f'<span style="white-space:nowrap"><b style="color:{color}">■</b> {name}</span>'
                        for name, color in HEAT_LEVELS[1:] + HEAT_LEVELS[:1])
     st.markdown(f"**{view.index[-1]:%m/%d} 新聞溫度 · {latest_temp}**　 {legend}", unsafe_allow_html=True)
@@ -844,39 +1145,50 @@ def panel(symbol, show, months, week, news=True):
         st.caption(
             f"最新紀錄產生於台北時間 {available:%m/%d %H:%M}。只採開盤前已取得且分類完成的事件。查看早期資料可切換至歷史重算。"
         )
+    # Use only session dates from the exchange-aligned replay to expose skipped ledger runs.
+    sessions = replay.loc[f.index[0]:f.index[-1]].index.union(f.index)
+    history = f.reindex(sessions)
+    inputs = nrs_bottom.bottom_inputs(history)
+    states = nrs_bottom.track(inputs)
+    stages = bottom_marks(inputs, states).reindex(f.index)
     latest = f.index[-1]
     dt = latest
     if len(f) > 1:
         key = f"nrs_date_{symbol}_{mode}_{dt.date()}"
         options = f.index[::-1]
-        markers = f.index[f.phase.isin(["candidate", "confirmed", "invalid"])][::-1]
-        if len(markers) > 0 and st.checkbox("只看候選、確認與失效日", key=key + "_filter"):
+        marked = f.phase.isin(["candidate", "confirmed", "invalid"]) | stages.isin(["price", "watch", "rebound", "broken"])
+        markers = f.index[marked][::-1]
+        if len(markers) > 0 and st.checkbox("只看訊號與守底觀察日", key=key + "_filter"):
             options = markers
             key += "_events"
         dt = st.selectbox(
             "判讀交易日",
             list(options),
-            format_func=lambda d: f"{d:%Y-%m-%d}　{label(f.loc[d, 'code'], f.loc[d, 'phase'])}",
+            format_func=lambda d: f"{d:%Y-%m-%d}　{BASE_STAGES.get(stages.at[d], label(f.at[d, 'code'], f.at[d, 'phase']))}",
             key=key,
         )
         if news:
+            watches = f.index[stages.eq("watch")]
+            if len(watches) and dt != watches[-1]:
+                case = watches[-1]
+                st.button(f"看最近的築底觀察 · {case:%Y/%m/%d}", key=key + "_bottom_jump",
+                          on_click=st.session_state.update, kwargs={key: case})
             confirmations = f.index[f.phase.eq("confirmed")]
             if len(confirmations) and confirmations[-1] != dt:
                 case = confirmations[-1]
-                st.button(
-                    f"看最近的兩日確認案例 · {case:%Y/%m/%d}",
-                    key=key + "_jump",
-                    on_click=st.session_state.update,
-                    kwargs={key: case},
-                )
-            elif dt != latest and latest in options:
-                st.button(
-                    "回到最新交易日",
-                    key=key + "_latest",
-                    on_click=st.session_state.update,
-                    kwargs={key: latest},
-                )
-    summary(f, symbol, mode, dt)
+                st.button(f"看最近的兩日確認案例 · {case:%Y/%m/%d}", key=key + "_jump",
+                          on_click=st.session_state.update, kwargs={key: case})
+            if dt != latest and latest in options:
+                st.button("回到最新交易日", key=key + "_latest", on_click=st.session_state.update, kwargs={key: latest})
+    inputs, states = inputs.loc[:dt], states.loc[:dt]
+    if news and (stages.at[dt] != "idle" or pd.notna(inputs.at[dt, "floor_age"])):
+        bottom_card(inputs, states, symbol, mode)
+        with st.expander("對照當天的單日 NRS 事件"):
+            summary(f, symbol, mode, dt)
+    else:
+        summary(f, symbol, mode, dt)
+        if news:
+            bottom_card(inputs, states, symbol, mode)
     view = f.loc[:dt]
     if months:
         view = view.loc[dt - pd.DateOffset(months=months) :]
@@ -889,7 +1201,8 @@ def panel(symbol, show, months, week, news=True):
                     ].iloc[::-1],
                     **WIDTH,
                 )
-        chart(view, week, show, history=f.loc[:dt])
+        chart(view, week, show, history=history.loc[:dt], bottom=(inputs, states))
+        bottom_review(inputs, states, symbol, mode, history.get("available_at"))
         if mode == "歷史重算":
             study_takeaway(study)
         observation_details(f, dt, info)
@@ -910,4 +1223,4 @@ def panel(symbol, show, months, week, news=True):
             st.write(
                 "研究 S 取當地已完成的週四與月底，20 週占 65%，20 月占 35%。原輪動策略沿用既有月線延遲，兩者可能不同。成交量與收盤位置僅供參考。"
             )
-    return f.loc[:dt], events
+    return f.loc[:dt].assign(bottom_watch_at=states.watch_date), events
