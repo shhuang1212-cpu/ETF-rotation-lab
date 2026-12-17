@@ -1,15 +1,16 @@
 """Streamlit read-only views. A chart, a card and a weekly overlay consume the same stored state."""
 
-from pathlib import Path
-from html import escape
 import json
+from html import escape
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
-from nrs_engine import VERSION, LABEL, COLORS, READY, WARMUP, label, weekly, OHLC
+from plotly.subplots import make_subplots
+
+from nrs_engine import LABEL, OHLC, READY, VERSION, WARMUP, label, weekly
 
 ROOT = Path("data/nrs_v2")
 SYMBOLS = ("0050.TW", "QQQ", "SOXX")
@@ -93,89 +94,244 @@ def fmt(x, spec="+.2%"):
     return format(x, spec) if pd.notna(x) and np.isfinite(x) else "—"
 
 
-def tiles(items):
-    blocks = []
-    for name, val, note in items:
-        blocks.append(
-            f'<div class="ff-tile"><div class="ff-khead">{escape(name)}</div>'
-            f'<div class="ff-value">{escape(val)}</div><div class="ff-small">{escape(note)}</div></div>'
-        )
-    st.markdown('<div class="ff-grid">' + "".join(blocks) + "</div>", unsafe_allow_html=True)
+# Use color and shape together. K-line colors remain independent.
+CANDIDATE = "#FFC85C"
+CONFIRMED = "#C6A5FF"
+INACTIVE = "#C1CBD9"
+BLUE = "#82BAFF"
+INK = "#111A2A"
+BOTTOM = "#75A7F2"
+TOP = "#D9A445"
+RISK = "#BA91F4"
+EVENT_MARKERS = {
+    "candidate": ("NRS 候選", "circle", CANDIDATE, 19),
+    "confirmed": ("NRS 兩日確認", "diamond", CONFIRMED, 24),
+    "invalid": ("NRS 失效", "x", INACTIVE, 19),
+}
+
+NRS_STYLE = """
+<style>
+.nrs-focus{background:linear-gradient(115deg,#18273d 4%,#212540 100%);border:1px solid #374560;
+ border-left:4px solid var(--nrs-accent);padding:clamp(16px,2.4vw,30px);border-radius:16px;color:#f2f6ff}
+.nrs-focus .nrs-kicker{color:#b4c7df;font-size:.86rem;letter-spacing:.025em}
+.nrs-focus h2{color:#f5f7ff;font-size:clamp(1.45rem,2.35vw,2.08rem);padding:0;margin:.4em 0 .3em;line-height:1.28}
+.nrs-focus .nrs-eyebrow{color:var(--nrs-accent);font-weight:750;font-size:.91rem}
+.nrs-focus p,.nrs-evidence p{margin:.33em 0 0;line-height:1.6}
+.nrs-focus .nrs-copy{color:#d9e4f4}
+.nrs-focus .nrs-next{margin-top:16px;border-radius:9px;padding:11px 14px;background:#101a2c99;color:#e8effb;line-height:1.65}
+.nrs-focus .nrs-next strong{color:var(--nrs-accent);margin-right:.65em}
+.nrs-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:14px}
+.nrs-step{border:1px solid #4a5870;border-radius:9px;padding:8px 11px;color:#d1dbec;font-size:.9rem;min-width:0}
+.nrs-step.nrs-current{color:var(--nrs-accent);border-color:var(--nrs-accent);font-weight:750;background:#172134}
+.nrs-step span{display:block;font-size:.76rem;font-weight:500;color:#bdcce0}
+.nrs-evidence{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px;color:#f2f6ff}
+.nrs-evidence article{min-width:0;background:#192438;border:1px solid #35435b;border-radius:12px;padding:12px 14px}
+.nrs-evidence .nrs-kicker{font-size:.79rem;color:#b4c7df}
+.nrs-evidence b{font-size:1.05rem;display:block;margin-top:4px}
+.nrs-evidence p{font-size:.83rem;color:#bfcde0;line-height:1.45}
+.nrs-rank{position:relative;height:5px;margin:10px 3px 4px;border-radius:8px;background:linear-gradient(to right,#a7762d 15%,#3e4f69 15%)}
+.nrs-rank i{position:absolute;top:-3px;width:4px;height:11px;border-radius:3px;background:#fff;transform:translateX(-50%)}
+.nrs-study{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.nrs-study article{min-width:0;background:#192438;color:#edf3ff;border:1px solid #35435b;border-radius:12px;padding:14px}
+.nrs-study b{display:block;font-size:1.4rem;margin:3px 0;color:#d5c2ff}
+.nrs-study span{color:#c4d1e4;font-size:.87rem}
+@media(max-width:640px){
+ .nrs-evidence,.nrs-study{grid-template-columns:1fr}
+ .nrs-evidence article{padding:9px 12px}
+ .nrs-step{padding:8px 6px}
+}
+</style>
+"""
 
 
 def reason(r):
-    if r.code in ("bottom", "top"):
-        side = "低" if r.code == "bottom" else "高"
-        action = "跌破" if side == "低" else "突破"
-        end = "高" if side == "低" else "低"
-        if r.phase in ("confirmed", "held"):
-            return f"{r.confirmed_at:%m/%d} 已通過兩日價格條件。只確認短線走勢，仍可能反轉。"
-        return f"觀察兩日收盤能否守住候選日{side}點 {r.boundary:.2f}。若{action}即失效，第二日須收得比 {r.anchor:.2f} 更{end}。"
     return {
-        "missing": "行情、基準或資料品質未通過檢查。等待補齊，不延用前一筆提示。",
-        "mixed": "沒有一方達到主導門檻。這一天不增加任何一側的樣本。",
-        "none": "這一天沒有符合條件的盤前新聞。缺少新證據時不推測轉折。",
-        "weak": "主導方向的最高重要性低於 3 級，當日未計入反應分布。",
-        "risk": "利空反應位於同類事件較強的一端，暫停低檔候選追蹤。",
-        "warm": f"同方向、同強度的參考日少於 {WARMUP} 天，暫不顯示排名。",
-        "thin": f"已有初步排名，需先累積 {READY} 個同類參考日才會篩選候選。",
-        "invalid": "價格未守住界線、第二日未通過確認或出現反向條件，原候選停止追蹤。",
-        "expired": "追蹤期已結束，或同方向反應回到解除門檻以上。等待新事件。",
-        "rising": "相對基準偏弱，但 ETF 當天仍上漲，不能列為高檔利多不漲。",
-        "falling": "相對基準偏強，但 ETF 當天仍下跌，不能列為低檔利空不跌。",
-    }.get(r.code, "未同時符合新聞、波段位階及價格條件。維持原有資金與風險檢查。")
+        "missing": (
+            "先等報價補齊",
+            "行情或對照報酬缺漏，這一日的漲跌無法可靠比較。",
+            "等行情補齊後再核對。先依原有風險條件檢視部位。",
+        ),
+        "none": (
+            "今天維持原計畫",
+            "當天沒有符合條件的盤前新聞，股價漲跌缺少可比較的新聞反應。",
+            "沿用原有輪動與月存規則。等下一筆合格事件，再看股價對消息的反應。",
+        ),
+        "mixed": (
+            "先看價格，等消息方向明朗",
+            "利多與利空並存，當天無法歸入單一方向比較。",
+            "維持原有規則，等方向較一致的盤前事件。",
+        ),
+        "weak": (
+            "消息力道不足，先觀察",
+            "主導消息的影響分級未達門檻。",
+            "先看原策略位階。等重大性足夠的事件再檢查反應。",
+        ),
+        "warm": (
+            "樣本還在累積",
+            f"同類歷史事件不足 {WARMUP} 個交易日，今天先保留價格與新聞紀錄。",
+            "等同類樣本增加，再比較這一次反應的強弱。",
+        ),
+        "thin": (
+            "已有排名，先累積案例",
+            f"可比較的同類事件日尚未達 {READY} 日，暫時只看反應強弱。",
+            "每次只和同方向、同重要性的事件比較。",
+        ),
+        "risk": (
+            "利空衝擊較強，先檢查曝險",
+            "市場對利空的反應落在相對強的一端。",
+            "優先檢查既有部位風險與資金緩衝，等待新的止跌證據。",
+        ),
+        "invalid": (
+            "追蹤結束，等待新候選",
+            "這組候選未通過價格條件，或遇到方向相反的條件。",
+            "若要研究這次失效，對照候選日界線與後續收盤。",
+        ),
+        "expired": (
+            "觀察期限已結束",
+            "這組候選已到期，或同方向的新反應超過解除門檻。",
+            "從下一個符合條件的新事件重新追蹤。",
+        ),
+        "falling": (
+            "價格仍在下跌，先觀察",
+            "利空反應相對偏弱，但 ETF 當天仍收跌。",
+            "留意未來是否收平或回升，以及新事件的反應。",
+        ),
+        "rising": (
+            "價格仍在上漲，先觀察",
+            "利多反應相對偏弱，但 ETF 當天仍收漲。",
+            "留意是否出現高檔滯漲，以及新事件的反應。",
+        ),
+    }.get(
+        r.code,
+        (
+            "維持原計畫",
+            "新聞反應、波段位置與價格尚未同時符合候選條件。",
+            "依原有風險條件檢視部位，等下一次價格與新聞出現背離。",
+        ),
+    )
 
 
-def summary(f, symbol, mode, date, item):
+def confirmation_path(phase):
+    if phase in ("candidate", "wait", "confirmed", "held"):
+        current = {"candidate": 0, "wait": 1, "confirmed": 2, "held": 2}[phase]
+        steps = ["候選已出現", "第一日守住", "兩日價格確認"]
+    elif phase in ("invalid", "expired"):
+        current, steps = 2, ["候選已出現", "價格追蹤", "失效" if phase == "invalid" else "到期"]
+    else:
+        return ""
+    return (
+        '<div class="nrs-steps" aria-label="確認進度">'
+        + "".join(
+            f'<div class="nrs-step{" nrs-current" if i == current else ""}">'
+            f"<span>{('已通過' if phase in ('candidate', 'wait', 'confirmed', 'held') else '已走過') if i < current else '目前' if i == current else '待觀察'}</span>"
+            f"{step}</div>"
+            for i, step in enumerate(steps)
+        )
+        + "</div>"
+    )
+
+
+def summary(f, symbol, mode, date):
     r = f.loc[date]
-    counts = f.loc[:date].dropna(subset=["car1"]).groupby(["side", "tier"]).size()
-    note = {"major": "重大", "standard": "一般"}.get(r.tier, "")
-    side = "利多" if r.side == 1 else "利空" if r.side == -1 else "無單邊"
-    day = r.score_date
-    badge = "warn" if r.code in ("missing", "top", "risk", "invalid") else "blue"
+    seed = f.loc[r.candidate_at] if pd.notna(r.candidate_at) and r.candidate_at in f.index else r
+    phase = r.phase
+    active = r.code in ("top", "bottom") and phase in ("candidate", "wait", "confirmed", "held")
+    tone = INACTIVE
+    headline, why, step = reason(r)
+    state = label(r.code, phase)
+    if active:
+        high = r.code == "top"
+        boundary_name = "候選高點" if high else "候選低點"
+        breach = "收過" if high else "收破"
+        direction = "低於" if high else "高於"
+        bound, anchor = fmt(r.boundary, ",.2f"), fmt(r.anchor, ",.2f")
+        if phase in ("candidate", "wait"):
+            tone = CANDIDATE
+            headline = "高檔先觀察轉弱" if high else "低檔先觀察止跌"
+            why = (
+                f"收盤仍守住 {bound}，還要等下一個交易日收盤。"
+                if phase == "wait"
+                else "這次利多沒推升價格，且位置偏高。"
+                if high
+                else "這次利空沒壓低價格，且位置偏低。"
+            )
+            step = f"觀察收盤有沒有{breach}{boundary_name} {bound}。第二日收盤還須{direction}候選日收盤 {anchor}。"
+        else:
+            tone = CONFIRMED
+            headline = "短線轉弱已確認" if high else "短線止跌已確認"
+            why = f"兩日收盤都守住{boundary_name} {bound}，第二日收盤{direction}候選日收盤。"
+            step = (
+                "檢查持股比重是否超過原計畫，再對照既有輪動條件。"
+                if high
+                else "把這段行情列入配置觀察，對照既有資金與風險條件。"
+            ) + f"後續留意收盤是否{breach} {bound}。"
+    elif r.code == "risk":
+        tone = RISK
+
+    position = "波段偏高" if r.score >= 1 else "波段偏低" if r.score <= -1 else "波段中段"
+    if pd.isna(r.score):
+        position = "等待週月線"
+    position_note = (
+        f"S {fmt(r.score, '+.2f')} · {r.score_date:%m/%d} 週四"
+        if pd.notna(r.score) and pd.notna(r.score_date)
+        else "等待足夠的週線與月線資料"
+    )
+    rank = seed if active else r
+    rank_value = fmt(rank.pct1, ".1f")
+    rank_side = "利多" if rank.side > 0 else "利空"
+    rank_day = f"候選日 {rank.name:%m/%d} · " if active and rank.name != date else ""
+    if pd.notna(rank.pct1):
+        news_title = f"{rank_side}反應排名 {rank_value}%"
+        news_note = rank_day + f"同類 {fmt(rank.n1, '.0f')} 日 · 15% 以下才檢查背離"
+        meter = f'<div class="nrs-rank" aria-hidden="true"><i style="left:{max(0, min(100, rank.pct1)):.2f}%"></i></div>'
+    else:
+        news_title = "沒有單邊盤前證據" if r.side == 0 else "等待可比較的排名"
+        news_note = f"{int(r.pos)} 群利多 · {int(r.neg)} 群利空"
+        meter = ""
+    price_title = "收盤 " + fmt(r.Close, ",.2f") if pd.notna(r.Close) else "等待完整行情"
+    price_note = f"當日 {fmt(r.raw)} · 模型預期 {fmt(r.expected)}"
+    evidence = [
+        ("市場位置", position, position_note, ""),
+        ("新聞反應", news_title, news_note, meter),
+        ("日線收盤", price_title, price_note, ""),
+    ]
+    blocks = "".join(
+        f'<article><div class="nrs-kicker">{escape(title)}</div><b>{escape(value)}</b>'
+        f"{graphic}<p>{escape(note)}</p></article>"
+        for title, value, note, graphic in evidence
+    )
     st.markdown(
-        f"""<section class="ff-hero" aria-label="反應判讀">
-    <div><span class="ff-pill {badge}">{mode}</span>　{symbol}　·　{date:%Y/%m/%d}
-    <div class="ff-priority">{escape(label(r.code, r.phase))}</div>
-    <div class="ff-small">{escape(reason(r))}</div></div>
-    <div class="ff-goal"><div style="width:100%"><div class="ff-small">同類參考日　／　候選門檻 {READY} 日</div>
-    {"".join(f'<div style="margin-top:9px"><b>{title}</b>　一般 {counts.get((s, "standard"), 0)}　·　重大 {counts.get((s, "major"), 0)}</div>' for title, s in [("利多", 1), ("利空", -1)])}
-    <div class="ff-small" style="margin-top:9px">四組分開累積，當日排名排除當筆</div></div></div></section>""",
+        NRS_STYLE
+        + f"""<section class="nrs-focus" style="--nrs-accent:{tone}" aria-label="觀察結論">
+<div class="nrs-kicker">{escape(symbol)}　·　{date:%Y/%m/%d}　·　{escape(mode)}</div>
+<h2>{escape(headline)}</h2><div class="nrs-eyebrow">{escape(state)}</div>
+<p class="nrs-copy">{escape(why)}</p><div class="nrs-next"><strong>接下來看</strong>{escape(step)}</div>
+{confirmation_path(phase)}</section><div class="nrs-evidence">{blocks}</div>""",
         unsafe_allow_html=True,
     )
-    tiles(
-        [
-            (
-                "波段位階 S",
-                fmt(r.score, "+.2f"),
-                f"截至 {day:%m/%d} 週四" if pd.notna(day) else "待完整週、月線",
-            ),
-            ("盤前事件群", f"{int(r.pos)} 多 · {int(r.neg)} 空", "主導度 " + fmt(r.dominance, "+.0%")),
-            ("ETF 當日報酬", fmt(r.raw), "模型預期 " + fmt(r.expected)),
-            (
-                "反應百分位",
-                fmt(r.pct1, ".1f") + (" %" if pd.notna(r.pct1) else ""),
-                f"{note}{side} · 先前 {fmt(r.n1, '.0f')} 日" if r.side else "無可比較方向",
-            ),
-        ]
-    )
-    st.caption(
-        f"異常報酬 {fmt(r.ar)}　·　相對量 {fmt(r.vol_ratio, '.2f')} 倍　·　收盤位置 {fmt(r.location, '.0%')}　·　基準 {item['benchmark']}。百分位越低代表同類消息推動力越弱，不能當作轉折機率。"
-    )
-    if r.phase in ("wait", "confirmed", "held") and r.candidate_at in f.index:
-        seed = f.loc[r.candidate_at]
-        st.info(
-            f"候選日 {r.candidate_at:%m/%d} 的 ETF 報酬為 {fmt(seed.raw)}，反應排名在第 {fmt(seed.pct1, '.1f')} 百分位。"
-            f"觀察界線為 {r.boundary:.2f}。今日消息為「{label(r.observation)}」，上方狀態延續自候選日。"
+
+
+def observation_details(f, date, item):
+    r = f.loc[date]
+    with st.expander("查看當日數據與樣本數"):
+        counts = f.loc[:date].dropna(subset=["car1"]).groupby(["side", "tier"]).size()
+        st.write(
+            f"同類有效事件日截至 {date:%Y/%m/%d}。"
+            f"一般利多 {counts.get((1, 'standard'), 0)}、重大利多 {counts.get((1, 'major'), 0)}、"
+            f"一般利空 {counts.get((-1, 'standard'), 0)}、重大利空 {counts.get((-1, 'major'), 0)}。"
+            f"各組獨立達到 {READY} 日才篩選候選。"
         )
+        st.write(
+            f"異常報酬 {fmt(r.ar)}　·　相對量 {fmt(r.vol_ratio, '.2f')} 倍　·　"
+            f"收盤位置 {fmt(r.location, '.0%')}　·　對照基準 {item['benchmark']}。"
+        )
+        st.caption("反應百分位用來比較同方向、同重要性事件的價格反應強弱。轉折機率需另以後續結果驗證。")
 
 
-def bands(fig, frame, week=False, show_strong=False):
-    for k, color in COLORS.items():
-        if k == "strong" and not show_strong:
-            continue
-        mask = frame.code.eq(k)
-        delta = pd.Timedelta(hours=84 if week else 12)
+def add_period_bands(fig, frame, week):
+    delta = pd.Timedelta(hours=84 if week else 12)
+    for code, color in (("bottom", BOTTOM), ("top", TOP), ("risk", RISK)):
+        mask = frame.code.eq(code)
         for _, seg in frame.loc[mask].groupby((~mask).cumsum()[mask]):
             fig.add_vrect(
                 x0=seg.index.min() - delta,
@@ -188,6 +344,61 @@ def bands(fig, frame, week=False, show_strong=False):
                 col=1,
                 exclude_empty_subplots=False,
             )
+
+
+def add_event_markers(fig, frame):
+    span = frame.High.max() - frame.Low.min()
+    if not np.isfinite(span):
+        return
+    price_scale = frame.Close.abs().max()
+    offsets = {"candidate": 0.055, "confirmed": 0.105, "invalid": 0.15}
+    for phase, (title, shape, color, size) in EVENT_MARKERS.items():
+        points = frame.loc[frame.phase.eq(phase)].dropna(subset=["High", "Low", "Close"])
+        if points.empty:
+            continue
+        below = points.code.eq("bottom") | (points.code.eq("invalid") & (points.boundary < points.anchor))
+        price = points.High.where(~below, points.Low)
+        # Stagger signal types so consecutive sessions stay distinguishable on narrow screens.
+        gap = max(span * offsets[phase], price_scale * 0.003)
+        marker_price = price + gap * np.where(below, -1, 1)
+        dates, levels = [], []
+        for dt, base, y in zip(points.index, price, marker_price):
+            dates.extend((dt, dt, None))
+            levels.extend((base, y, None))
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=levels,
+                mode="lines",
+                line={"color": color, "width": 1},
+                opacity=0.62,
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=points.index,
+                y=marker_price,
+                mode="markers",
+                name=title,
+                marker={
+                    "size": size,
+                    "color": INK if phase == "candidate" else color,
+                    "symbol": shape,
+                    "line": {"color": color if phase == "candidate" else INK, "width": 3},
+                },
+                customdata=[
+                    [label(c, p), fmt(v, ",.2f"), fmt(b, ",.2f")]
+                    for c, p, v, b in zip(points.code, points.phase, points.Close, points.boundary)
+                ],
+                hovertemplate="<b>%{customdata[0]}</b><br>收盤 %{customdata[1]}<br>候選界線 %{customdata[2]}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
 
 
 def add_price(fig, v, week):
@@ -207,20 +418,8 @@ def add_price(fig, v, week):
         row=1,
         col=1,
     )
-    fig.add_trace(
-        go.Scatter(
-            x=v.index,
-            y=v.Close,
-            customdata=custom,
-            showlegend=False,
-            mode="lines",
-            line=dict(width=0),
-            hovertemplate="%{customdata}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
-    bands(fig, v, week)
+    add_period_bands(fig, v, week)
+    add_event_markers(fig, v)
 
 
 def chart(f, week, show):
@@ -228,66 +427,84 @@ def chart(f, week, show):
     if view.empty:
         st.info("尚無完整週四快照，可切回日線。")
         return
-    fig = make_subplots(
-        rows=3, cols=1, shared_xaxes=True, row_heights=[0.51, 0.24, 0.25], vertical_spacing=0.06
-    )
+    fig = make_subplots(rows=1, cols=1)
     add_price(fig, view, week)
-    for phase, name, shape, color in [
-        ("candidate", "候選", "circle-open", "#e8a13c"),
-        ("confirmed", "兩日確認", "diamond", "#48bfaf"),
-        ("invalid", "失效", "x", "#9ba5bc"),
-    ]:
-        pts = view[view.phase.eq(phase)]
-        if not pts.empty:
-            fig.add_trace(
-                go.Scatter(
-                    x=pts.index,
-                    y=pts.Close,
-                    mode="markers",
-                    name=name,
-                    marker=dict(size=10, color=color, symbol=shape, line_width=2),
-                ),
-                row=1,
-                col=1,
-            )
-    fig.add_trace(
-        go.Scatter(x=view.index, y=view.score, name="位階 S", mode="lines", line_color="#669BEA"),
-        row=2,
-        col=1,
-    )
-    for val in (1, -1):
-        fig.add_hline(y=val, line_color="#8193a9", line_dash="dot", row=2, col=1)
-    for sign, color, title in [(1, "#da9a3d", "利多排名"), (-1, "#508ade", "利空排名")]:
-        pts = view[view.side.eq(sign) & view.pct1.notna()]
-        fig.add_trace(
-            go.Scatter(
-                x=pts.index,
-                y=pts.pct1,
-                mode="markers",
-                name=title,
-                marker=dict(size=7, color=color),
-                hovertemplate="%{y:.1f}%<extra></extra>",
-            ),
-            row=3,
-            col=1,
-        )
-    fig.add_hrect(y0=0, y1=15, fillcolor="#39a799", opacity=0.12, line_width=0, row=3, col=1)
-    fig.update_yaxes(range=[-3, 103], ticksuffix="%", row=3, col=1)
+    if len(view) > 1:
+        fig.add_vline(x=view.index[-1], line_width=1, line_dash="dot", line_color="#8F9FB8")
     fig.update_layout(
         hovermode="x unified",
         xaxis_rangeslider_visible=False,
-        height=565,
-        margin=dict(l=28, r=15, t=55, b=20),
-        legend=dict(orientation="h", y=1.13),
+        height=455,
+        margin={"l": 36, "r": 14, "t": 42, "b": 23},
+        legend={"orientation": "h", "y": 1.03, "yanchor": "bottom", "itemsizing": "trace"},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font_color="#8999af",
+        font_color="#B4C2D8",
     )
     fig.update_yaxes(gridcolor="rgba(140,155,182,.15)")
     fig.update_xaxes(showgrid=False)
-    show(fig, mobile_height=480)
+    st.subheader("在哪一根 K 棒出現訊號？")
+    st.caption("金色圓環是候選，紫色菱形是兩日確認，銀灰叉號是失效。連線指向對應 K 棒。")
+    show(fig, mobile_height=400)
+    if week:
+        st.caption("週四收束顯示每週最後一筆狀態。切回日線可查看精確的觸發日期與確認過程。")
+    with st.expander("查看波段位階與新聞反應排名走勢"):
+        score = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.12)
+        score.add_trace(
+            go.Scatter(x=view.index, y=view.score, name="位階 S", mode="lines", line_color=BLUE),
+            row=1,
+            col=1,
+        )
+        for val in (1, -1):
+            score.add_hline(y=val, line_color="#8A9CB6", line_dash="dot", row=1, col=1)
+        for sign, color, title, symbol in [
+            (1, CANDIDATE, "利多排名", "circle"),
+            (-1, BLUE, "利空排名", "square"),
+        ]:
+            pts = view[view.side.eq(sign) & view.pct1.notna()]
+            if not pts.empty:
+                score.add_trace(
+                    go.Scatter(
+                        x=pts.index,
+                        y=pts.pct1,
+                        mode="markers",
+                        name=title,
+                        marker={"size": 9, "color": color, "symbol": symbol},
+                        hovertemplate="第 %{y:.1f} 百分位<extra></extra>",
+                    ),
+                    row=2,
+                    col=1,
+                )
+        score.add_hrect(y0=0, y1=15, fillcolor=CONFIRMED, opacity=0.16, line_width=0, row=2, col=1)
+        score.update_yaxes(range=[-3, 103], ticksuffix="%", row=2, col=1)
+        score.update_layout(
+            height=360,
+            margin={"l": 34, "r": 14, "t": 35, "b": 20},
+            legend={"orientation": "h", "y": 1.02},
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font_color="#B4C2D8",
+        )
+        score.update_yaxes(gridcolor="rgba(140,155,182,.15)")
+        score.update_xaxes(showgrid=False)
+        show(score, mobile_height=370)
+
+
+def study_takeaway(study):
+    st.subheader("加入新聞後，少了多少次高檔提醒？")
+    cards = []
+    for group, name in (("B", "只看價格"), ("D", "價格加上新聞")):
+        top = study.loc[study.group.eq(group) & study.kind.eq("top")]
+        mature = top.breach20.dropna()
+        outcome = (
+            f"20 日內再收過候選高點 {int(mature.sum())} / {len(mature)} 次"
+            if len(mature)
+            else "尚無滿 20 日且可比較的案例"
+        )
+        cards.append(f"<article>{name}<b>{len(top)} 次兩日確認</b><span>{outcome}</span></article>")
+    st.markdown('<div class="nrs-study">' + "".join(cards) + "</div>", unsafe_allow_html=True)
     st.caption(
-        "藍底為低檔候選追蹤，橘底為高檔候選追蹤，紅底為利空強烈。週線只顯示週四收束時的最後一筆狀態，週內變化請看日線。"
+        "全段歷史重算，同方向 20 個交易日內的提醒合併。這組數字用來衡量篩選效果與重新突破的情形。判斷是否值得輪動，還需驗證交易成本、替代 ETF 的表現及樣本外結果。"
     )
 
 
@@ -373,7 +590,8 @@ def panel(symbol, show, months, week, news=True):
         st.caption(
             f"最新紀錄產生於台北時間 {available:%m/%d %H:%M}。只採開盤前已取得且分類完成的事件。查看早期資料可切換至歷史重算。"
         )
-    dt = f.index[-1]
+    latest = f.index[-1]
+    dt = latest
     if len(f) > 1:
         key = f"nrs_date_{symbol}_{mode}_{dt.date()}"
         options = f.index[::-1]
@@ -387,7 +605,24 @@ def panel(symbol, show, months, week, news=True):
             format_func=lambda d: f"{d:%Y-%m-%d}　{label(f.loc[d, 'code'], f.loc[d, 'phase'])}",
             key=key,
         )
-    summary(f, symbol, mode, dt, info)
+        if news:
+            confirmations = f.index[f.phase.eq("confirmed")]
+            if len(confirmations) and confirmations[-1] != dt:
+                case = confirmations[-1]
+                st.button(
+                    f"看最近的兩日確認案例 · {case:%Y/%m/%d}",
+                    key=key + "_jump",
+                    on_click=st.session_state.update,
+                    kwargs={key: case},
+                )
+            elif dt != latest and latest in options:
+                st.button(
+                    "回到最新交易日",
+                    key=key + "_latest",
+                    on_click=st.session_state.update,
+                    kwargs={key: latest},
+                )
+    summary(f, symbol, mode, dt)
     view = f.loc[:dt]
     if months:
         view = view.loc[dt - pd.DateOffset(months=months) :]
@@ -401,6 +636,9 @@ def panel(symbol, show, months, week, news=True):
                     **WIDTH,
                 )
         chart(view, week, show)
+        if mode == "歷史重算":
+            study_takeaway(study)
+        observation_details(f, dt, info)
         studies(study, replay)
         with st.expander("查看資料品質與判讀方法"):
             st.write(
