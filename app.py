@@ -3178,6 +3178,11 @@ def nrs_controls():
 
 if nav_page == NEWS:
     header("NRS 情緒觀測", "對照盤前新聞、K 線與多日築底觀察。可回看當時的前低，以及後續是否再跌破。", "2.0 研究版", "blue")
+    nrs_view = st.radio("觀察內容", ["ETF 新聞反應", "三大指數價量"], horizontal=True, key="nrs_view_kind")
+    if nrs_view == "三大指數價量":
+        import nrs_market
+        nrs_market.render(show_chart)
+        st.stop()
     tk, nrs_rows, nrs_meta, _, _ = nrs_controls()
     status_n, err_s, metrics_n, err_m, events_n, err_e = load_nrs_read_only_data()
     if err_s or err_m or err_e:
