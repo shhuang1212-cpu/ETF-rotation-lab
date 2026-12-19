@@ -108,7 +108,9 @@ def baseline(data, name, events, now):
     schedule = cal.schedule.loc[data.index.min().to_period("M").start_time-pd.Timedelta(days=7):stop]
     if exchange=="XTAI":
         config=json.loads((ROOT/"nrs_config.json").read_text(encoding="utf-8"))
-        schedule=schedule.drop(pd.to_datetime(config["targets"]["0050.TW"].get("closed_sessions",[])),errors="ignore")
+        # 2022-02-04 is a TWSE-verified Lunar New Year closure absent from older calendars.
+        closures = config["targets"]["0050.TW"].get("closed_sessions", []) + ["2022-02-04"]
+        schedule=schedule.drop(pd.to_datetime(closures),errors="ignore")
     closed = schedule.loc[(schedule["close"]<=now)&(schedule.index<=end)]
     cutoff = closed.index[-1]
     d=data.reindex(schedule.index).copy()
@@ -156,6 +158,9 @@ def ret_color(r):
     return "rgb(%d,%d,%d)"%tuple((low+(high-low)*k).astype(int))
 
 
+from nrs_charts import sync_crosshair
+
+
 def visualize(view,daily,freq):
     fig=make_subplots(rows=5,cols=1,shared_xaxes=True,vertical_spacing=.038,
                       row_heights=[.40,.16,.16,.07,.21])
@@ -172,6 +177,10 @@ def visualize(view,daily,freq):
     scale=[(edge/6,c) for i,c in enumerate(HEAT) for edge in (i,i+1)]
     fig.add_trace(go.Heatmap(x=dates,y=["新聞溫度"],z=[levels],zmin=-.5,zmax=5.5,colorscale=scale,
                              showscale=False,text=[[LABELS[i] for i in levels]],
+                             hoverinfo="skip"),4,1)
+    fig.add_trace(go.Scatter(x=dates,y=["新聞溫度"]*len(dates),mode="markers",name="新聞溫度",
+                             marker=dict(size=10,opacity=.001),
+                             text=[LABELS[tone(value)] + (f" {value:+.1f} pp" if pd.notna(value) else "") for value in view.news],
                              hovertemplate="%{text}<extra>新聞溫度</extra>"),4,1)
     fig.add_trace(go.Bar(x=dates,y=view.delta/1e8,marker_color=[ret_color(r) for r in view.ret],
                          name="量差",customdata=view.ret,hovertemplate="量差 %{y:+.3f} 億股<br>報酬 %{customdata:+.2%}<extra></extra>"),5,1)
@@ -194,8 +203,9 @@ def visualize(view,daily,freq):
                       line=dict(color="#8bcfff",dash="dot"),row=1,col=1)
         break
     fig.update_layout(template="plotly_dark",paper_bgcolor="#111820",plot_bgcolor="#111820",height=715,showlegend=False,xaxis_rangeslider_visible=False,
-                      hovermode="x unified",margin=dict(l=28,r=14,t=25,b=25))
+                      hovermode="x unified",hoversubplots="axis",margin=dict(l=28,r=14,t=25,b=25))
     fig.update_yaxes(automargin=True)
+    sync_crosshair(fig)
     return fig
 
 
@@ -212,6 +222,14 @@ def render(show):
             events=pd.DataFrame(columns=["pos","neg"],index=pd.DatetimeIndex([]))
         w,m,d=baseline(bars,name,events,pd.Timestamp.now(tz="UTC"))
     for msg in dict.fromkeys(warnings):st.caption(msg)
+    from nrs_stock_research import add_archive_news, FIVE_YEARS_START
+    news_kind = st.radio("新聞來源", ["五年歷史抽樣", "原 NRS 每日事件"],
+                         horizontal=True, key="index_news_kind")
+    if news_kind == "五年歷史抽樣":
+        w, m = add_archive_news(w, m, ticker)
+        st.caption("新聞溫度：近 4 個完成週的利多占比，減此前 12 週利多占比，並對小樣本收縮。Google News 歷史搜尋抽樣、標題規則分類、延遲 24 小時；近四週至少 6 則、此前 12 週至少 18 則方向明確標題，資料不足為灰色。月線採期末前最新完成週。")
+    period = st.radio("顯示區間", ["近 1 年", "近 3 年", "近 5 年"], index=2,
+                      horizontal=True,key="index_span")
     table=w if freq=="週線" else m
     valid=table.index[table.Close.notna()]
     if not len(valid):
@@ -227,11 +245,21 @@ def render(show):
     position="資料不足" if pd.isna(r.price_s) else "偏低檔" if r.price_s<=-1 else "偏高檔" if r.price_s>=1 else "中段"
     level="待排名" if pd.isna(r["rank"]) else "高量" if r["rank"]>=85 else "低量" if r["rank"]<=15 else "常態量"
     st.write(f"價格{position}　｜　{level} · 歷史排名 {num(r['rank'],'.0f')}　｜　日均量較前期 {num(r.speed,'+.1%')}　｜　新聞{LABELS[tone(r.news)]}")
-    st.caption(f"{name} {ticker} · {source} · 新聞採用 {proxy} 盤前事件的歷史重算。已取得日行情至 {d.Close.last_valid_index():%Y/%m/%d}。")
-    show(visualize(table.loc[:date].tail(52 if freq=="週線" else 36),d,"W-THU" if freq=="週線" else "M"),mobile_height=650)
+    st.caption(f"{name} {ticker} · {source} · 已取得日行情至 {d.Close.last_valid_index():%Y/%m/%d}。")
+    years = {"近 1 年":1,"近 3 年":3,"近 5 年":5}[period]
+    view=table.loc[date-pd.DateOffset(years=years):date]
+    show(visualize(view,d,"W-THU" if freq=="週線" else "M"),mobile_height=650)
+    download=table.loc[FIVE_YEARS_START:].copy()
+    st.download_button("下載五年指標 CSV", download.to_csv().encode("utf-8-sig"),
+                       file_name=f"{ticker[1:]}_{freq}_5years.csv",mime="text/csv",
+                       key="index_history_csv")
+    if news_kind == "五年歷史抽樣" and "news_samples" in table:
+        coverage=download.news.notna().sum()
+        st.caption(f"五年區間有效溫度 {coverage}/{len(download)} 個週期；選定週期最近四週方向明確的標題樣本：{num(r.news_samples,'.0f')} 則。")
     st.markdown("　".join(f'<span style="color:{c}">■</span> {label}' for c,label in zip(HEAT,LABELS)),unsafe_allow_html=True)
+    st.caption("游標移到任一圖層即可貫穿五圖；點擊固定日期，再點同日或雙擊解除。")
     st.caption("零軸上方為量增，下方為量縮。紅色表示指數上漲，綠色表示下跌，灰色表示持平或缺報酬。漲跌幅越大顏色越深，8% 達最深色。")
     with st.expander("讀懂分數與 A／B 標記"):
         st.write("價格與量能各自取 65% 的 20 週 Z 加 35% 的 20 月 Z，使用此前 20 個完整週期作基準。價格取收盤，量能取每期日均成交股數的對數，美股半日市日量按交易時長換算。週線以週四收束，月線取最後交易日。")
-        st.write("量能排名與此前最近 156 個有效週分數比較。底部每期只有一根柱，顯示實際成交總股數減上期總股數，短週可能自然量縮。新聞溫度比較近 5 日與此前 60 日利多占比，深灰代表資料不足。")
+        st.write("量能排名與此前最近 156 個有效週分數比較。底部每期只有一根柱，顯示實際成交總股數減上期總股數，短週可能自然量縮。原 NRS 每日事件新聞溫度比較近 5 日與此前 60 日利多占比；歷史抽樣使用上方說明的週窗，深灰代表資料不足。")
         st.write("A 為下跌段參考收盤前低，B 為反彈後回測守住且三日平均成交股數低於 A 的日期。圖上顯示截至選定期末最新一組可分辨的 A／B。兩點同屬一根 K 棒時可切換較短週期查看。")

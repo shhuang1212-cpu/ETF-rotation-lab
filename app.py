@@ -227,6 +227,8 @@ def show_chart(fig, mobile_height=None):
     # 全站時間軸圖表統一啟用「貫穿所有上下子圖的同一時間軸虛線 (Spike Line)」
     has_x_axis = any(k.startswith("xaxis") for k in fig.layout.to_plotly_json().keys())
     if has_x_axis:
+        from nrs_charts import sync_crosshair
+        sync_crosshair(fig)
         fig.update_xaxes(
             showspikes=True,
             spikemode="across+toaxis",
@@ -247,9 +249,13 @@ def show_chart(fig, mobile_height=None):
         if mobile_height:
             upd["height"] = mobile_height
         fig.update_layout(**upd)
-        st.plotly_chart(fig, **STRETCH, theme=None, config={"displayModeBar": False,"scrollZoom":False})
-    else:
-        st.plotly_chart(fig, **STRETCH, theme=None, config={"displaylogo":False,"scrollZoom":False})
+    chart_config = {"displayModeBar": False, "scrollZoom":False} if is_mobile else {"displaylogo":False,"scrollZoom":False}
+    if has_x_axis:
+        from nrs_charts import root_axis, render_linked
+        if root_axis(fig):
+            render_linked(fig,chart_config)
+            return
+    st.plotly_chart(fig, **STRETCH, theme=None, config=chart_config)
 
 # ==========================================
 # 2. 固定策略常數與設定檔管理
@@ -3178,7 +3184,11 @@ def nrs_controls():
 
 if nav_page == NEWS:
     header("NRS 情緒觀測", "對照盤前新聞、K 線與多日築底觀察。可回看當時的前低，以及後續是否再跌破。", "2.0 研究版", "blue")
-    nrs_view = st.radio("觀察內容", ["ETF 新聞反應", "三大指數價量"], horizontal=True, key="nrs_view_kind")
+    nrs_view = st.radio("觀察內容", ["ETF 新聞反應", "三大指數價量", "五年存股策略研究"], horizontal=True, key="nrs_view_kind")
+    if nrs_view == "五年存股策略研究":
+        import nrs_stock_research
+        nrs_stock_research.render(show_chart)
+        st.stop()
     if nrs_view == "三大指數價量":
         import nrs_market
         nrs_market.render(show_chart)
@@ -5931,6 +5941,13 @@ elif nav_page == "🏦 個人金流與負債":
 elif nav_page == "📊 策略與回測":
 
     header("策略與回測", f"完整週線 {data.index[0]:%Y-%m-%d} 至 {latest_date}。歷史模擬含代理標的回補，績效不代表未來結果。", source_tag, tag_tone)
+
+    choice = st.radio("回測內容", ["既有策略比較", "五年價量新聞研究"],
+                      horizontal=True, key="strategy_research_view")
+    if choice == "五年價量新聞研究":
+        import nrs_stock_research
+        nrs_stock_research.render(show_chart)
+        st.stop()
 
     t_perf, t_tw, t_us, t_val = st.tabs(["績效比較", "台股 0050", "美股 QQQ", "金額與質押"])
 

@@ -2,7 +2,7 @@ streamlit
 yfinance
 pandas
 numpy
-plotly
+plotly>=5.21,<8
 google-genai
 gspread
 google-auth
