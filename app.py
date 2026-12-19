@@ -5008,9 +5008,151 @@ def stress_test():
         st.warning(f"另有非白名單擔保品 {non_wl_pledged_wan:,.1f} 萬元。若併入模型的重跌情境，帳面維持率為 {book_crash40_mr:.1f}%。")
 
 
+def _extract_pledge_summary_from_screenshots(api_key: str, model_name: str, uploaded_files):
+    """專門辨識券商『股票質押／借貸擔保品明細』截圖：質押張數＋總借款金額(萬)＋年利率(%)"""
+    if not HAS_GENAI or genai_types is None:
+        return [], None, None, "尚未安裝 `google-genai` 套件！"
+    if not api_key:
+        return [], None, None, "尚未設定 Gemini API Key（請於左側欄「顯示與連線設定」輸入）。"
+    if not uploaded_files:
+        return [], None, None, "請先上傳至少一張質押明細截圖。"
+
+    client = genai.Client(api_key=api_key)
+    prompt = """你是精準的台灣券商「股票質押／不限用途款項借貸」截圖 OCR 辨識專家。
+請仔細閱讀截圖，回傳合法 JSON 物件（不要任何額外說明文字）：
+
+【欄位規則】
+1. `total_loan_wan`：截圖上的質押總借款／已借本金金額，統一換算為「萬元」（例如 600,000 元填 60.0；若未顯示填 null）。
+2. `pledge_rate`：質押年利率百分比數值（例如 2.65 代表 2.65%；若未顯示填 null）。
+3. `items`：所有有標示「質押／設質／擔保品」的股票或 ETF 陣列：
+   - `代號`：純代號（如 "0050"、"00662"、"2330"），去除 .TW 與中文名。
+   - `質押張數`：台灣 1 張 = 1,000 股，若截圖寫股數（如 5,000 股）請除以 1000 換算為 5.0。
+
+【回傳範例】
+{
+  "total_loan_wan": 60.0,
+  "pledge_rate": 2.65,
+  "items": [
+    {"代號": "0050", "質押張數": 15.0},
+    {"代號": "00662", "質押張數": 20.0}
+  ]
+}"""
+
+    merged_lots = {}
+    total_loan_sum = 0.0
+    found_loan = False
+    found_rate = None
+    errors = []
+
+    for uf in uploaded_files:
+        try:
+            part = genai_types.Part.from_bytes(data=uf.getvalue(), mime_type=uf.type or "image/png")
+            resp, _ = call_gemini_with_retry(client, model_name, [prompt, part])
+            raw_txt = (resp.text or "").strip()
+            cleaned = raw_txt
+            if "```" in cleaned:
+                for seg in cleaned.split("```"):
+                    s = seg.strip()
+                    if s.startswith("json"):
+                        s = s[4:].strip()
+                    if s.startswith("{") and s.endswith("}"):
+                        cleaned = s
+                        break
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                tl = parsed.get("total_loan_wan")
+                if tl is not None and tl != "":
+                    try:
+                        total_loan_sum += max(0.0, float(str(tl).replace(",", "").strip()))
+                        found_loan = True
+                    except Exception:
+                        pass
+                pr = parsed.get("pledge_rate")
+                if pr is not None and pr != "" and found_rate is None:
+                    try:
+                        rv = float(str(pr).replace("%", "").strip())
+                        if 0 < rv < 15:
+                            found_rate = round(rv, 2)
+                    except Exception:
+                        pass
+                for it in (parsed.get("items") or []):
+                    if not isinstance(it, dict):
+                        continue
+                    sym = str(it.get("代號") or "").strip().upper().replace(".TW", "").replace(".TWO", "")
+                    if not sym:
+                        continue
+                    try:
+                        lots = max(0.0, float(str(it.get("質押張數") or 0).replace(",", "").strip()))
+                    except Exception:
+                        lots = 0.0
+                    if lots > 0:
+                        merged_lots[sym] = round(merged_lots.get(sym, 0.0) + lots, 3)
+        except Exception as e:
+            errors.append(f"{uf.name}: {e}")
+
+    items_out = [{"代號": k, "質押張數": v} for k, v in sorted(merged_lots.items())]
+    err_msg = "；".join(errors) if errors else None
+    return items_out, (round(total_loan_sum, 2) if found_loan else None), found_rate, err_msg
+
+
 def pledge_check():
-    with st.expander("核對質押張數與借款餘額", expanded=False):
-        st.caption("依券商設質明細填寫，1 張為 1,000 股。模型只計入清單內的原型 ETF，券商維持率請以對帳單為準。")
+    with st.expander("核對質押張數與借款餘額（支援截圖自動辨識）", expanded=True):
+        st.caption("上傳券商質押／擔保品明細截圖自動帶入，或直接於下方手動微調（1 張 = 1,000 股）。請先遮住姓名與帳號。")
+
+        # ── 區塊 A：截圖自動辨識 ──
+        plg_files = st.file_uploader(
+            "📷 上傳質押明細截圖（支援多張 PNG / JPG / WEBP）",
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            key=f"pledge_quick_ocr_files_{state.edit_rev}",
+        )
+        if plg_files and st.button("🤖 AI 辨識質押截圖並自動填入", type="primary", key=f"btn_plg_ocr_{state.edit_rev}", **STRETCH):
+            with st.spinner(f"正在使用 {ai_model_name} 辨識 {len(plg_files)} 張質押截圖..."):
+                ocr_items, ocr_loan_wan, ocr_rate, ocr_err = _extract_pledge_summary_from_screenshots(
+                    active_api_key, ai_model_name, plg_files
+                )
+            if ocr_err:
+                st.error(f"辨識過程發生錯誤：{ocr_err}")
+            elif not ocr_items and ocr_loan_wan is None:
+                st.warning("截圖中未辨識到質押張數或借款金額，請確認畫面清晰。")
+            else:
+                rows = deepcopy(cfg["holdings"])
+                row_map = {str(h.get("代號") or "").strip().upper(): h for h in rows}
+                matched_cnt = 0
+                missing_list = []
+
+                for it in ocr_items:
+                    sym = it["代號"]
+                    lots = float(it["質押張數"])
+                    if sym in row_map:
+                        max_lots = float(row_map[sym].get("持有張數") or 0.0)
+                        row_map[sym]["質押張數"] = round(min(max_lots, lots), 3)
+                        matched_cnt += 1
+                    else:
+                        missing_list.append(f"{sym} ({lots:g}張)")
+
+                new_debt = float(ocr_loan_wan) if ocr_loan_wan is not None else float(cfg["pledge_used"])
+                new_rate = float(ocr_rate) if ocr_rate is not None else float(cfg["pledge_rate"])
+                try:
+                    updated = validate_profile({**cfg, "holdings": rows, "pledge_used": new_debt, "pledge_rate": new_rate})
+                except (TypeError, ValueError, OverflowError) as exc:
+                    st.error(f"自動填入失敗，請核對欄位：{exc}")
+                else:
+                    save_finance_config(updated)
+                    state.edit_rev += 1
+                    msg = f"已自動更新 {matched_cnt} 檔質押張數"
+                    if ocr_loan_wan is not None:
+                        msg += f"、借款餘額 {new_debt:,.2f} 萬"
+                    if ocr_rate is not None:
+                        msg += f"、利率 {new_rate:.2f}%"
+                    if missing_list:
+                        state.storage_error = f"以下質押股票尚未在持股清單中，請至「編輯財務資料」補建：{'、'.join(missing_list)}"
+                    state.saved_note = msg + "！請核對下方維持率是否與券商一致。"
+                    st.rerun()
+
+        st.divider()
+
+        # ── 區塊 B：手動確認與微調表單 ──
         with st.form(f"pledge_fix_{state.edit_rev}"):
             debt = st.number_input("質押借款餘額（萬）", 0., 5000., float(cfg["pledge_used"]), .1,
                                    key=f"fix_debt_{state.edit_rev}")
