@@ -1611,9 +1611,10 @@ PAGE_NAMES = dict(zip(PAGES, ["今日決策總覽","個人金流與負債","投�
 PLAN, RETIRE = "每月存股與輪動", "退休現金流"
 PAGE_NAMES = {HOME: PAGE_NAMES[HOME], PLAN: PLAN, RETIRE: RETIRE, **PAGE_NAMES}
 V42 = "ETF V4.2 優選回測"
-PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP, V42: V42})
+V43 = "ETF V4.3 執行預演"
+PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP, V42: V42, V43: V43})
 NAV_GROUPS = [
-    ("我的財務", [(HOME,"space_dashboard"), (PLAN,"event_repeat"), (RETIRE,"savings"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
+    ("我的財務", [(HOME,"space_dashboard"), (PLAN,"event_repeat"), (V43,"playlist_play"), (RETIRE,"savings"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
     ("投資研究", [(NEWS,"newspaper"), (TEST,"query_stats"), (V42,"analytics"), (ADVISOR,"auto_awesome")]),
     ("資料管理", [(EDIT,"tune"), (BACKUP,"folder_open")]),
 ]
@@ -1717,6 +1718,12 @@ if state.get("storage_error"):
     st.warning(state.pop("storage_error"))
 if state.get("saved_note"):
     st.success(state.pop("saved_note"))
+
+# V4.3 historical rehearsal: no live API required.
+if nav_page == V43:
+    from v43_execution.ui import render as render_v43
+    render_v43()
+    st.stop()
 
 # Standalone historical research: intentionally before live quote pipeline.
 if nav_page == V42:
@@ -4933,11 +4940,11 @@ financial_snapshot = {
     "市場位階與訊號": {
         "台股0050_S值": round(float(latest["tw_S"]), 2),
         "台股距20W均線(%)": round(float(diff_tw), 1),
-        "台股系統指令": tw_sig_txt,
+        "台股原版對照訊號_非V43操作指令": tw_sig_txt,
         "台股VIX恐慌積分_風控參考": None if pd.isna(latest["tw_vix_S"]) else round(float(latest["tw_vix_S"]), 2),
         "美股QQQ_S值": round(float(latest["us_S"]), 2),
         "美股距20W均線(%)": round(float(diff_us), 1),
-        "美股系統指令": us_sig_txt,
+        "美股原版對照訊號_非V43操作指令": us_sig_txt,
         "美股VXN恐慌積分_風控參考": None if pd.isna(latest["us_vix_S"]) else round(float(latest["us_vix_S"]), 2),
     },
     "資產總覽_萬元": {
@@ -5046,12 +5053,7 @@ def priority():
         return "warn", "計畫暫停", "先確認本月資金條件", signal_pause
     if bull_withdraw_ready and bull_withdraw_now_wan >= .5:
         return "", "提領試算", "檢視高檔提領條件", f"依 {withdraw_alpha_pct:g}% 分流設定，試算金額 {bull_withdraw_now_wan:,.1f} 萬元。請到金流頁確認三項條件。"
-    active = [nm for nm,p in (("台股","tw"),("美股","us")) if "→" in reviews[p][0]]
-    if active:
-        return "blue", "輪動檢查", "檢視本週輪動條件", "、".join(active) + "有可複核的輪動方向。請確認可用部位和交易成本。"
-    if month_ready:
-        return "blue", "月底存股週", "核對本月投入預算", "本月最後一根完整週線已更新，請比對已買金額和可用餘額。"
-    return "", "本週觀察", "本週暫無輪動方向", "請到每月存股與輪動查看未達條件的原因，並核對本月預算。"
+    return "blue", "V4.3 決策複核", "到每月存股與輪動查看操作預案", "以 V4.3 獨立快照、真實可用部位與家庭風控為準。舊訊號不代表 V4.3 已通過。"
 
 
 def hero():
@@ -5353,8 +5355,10 @@ if nav_page == HOME:
         if not outdated and not issues:
             st.caption("原策略訊號只作試算。優先檢查上方風險，網站不會下單或提領。")
             if not signal_pause:
+                st.caption("以下為原版對照訊號，不作為 V4.3 操作指令。")
                 st.write("台股 · " + tw_sig_txt)
                 st.write("美股 · " + us_sig_txt)
+                st.button("前往 V4.3 存股操作預案", on_click=go_to, args=(PLAN,), key="home_v43")
             else:
                 st.info("資金或擔保條件還需確認，暫不顯示個人輪動提示。")
         for p, name in [("tw","台股 VIXTWN" if latest["tw_vix_is_twn"] else "美股 VIX（台股替代參考）"), ("us","美股 VXN")]:
@@ -5396,7 +5400,21 @@ if nav_page == HOME:
 # 每月存股與退休現金流
 # ==========================================
 elif nav_page == PLAN:
-    render_monthly()
+    current_mode = st.radio("存股決策版本", ["V4.3 影子運行", "原版月存與輪動（保留）"], horizontal=True, key="plan_strategy_mode")
+    if current_mode == "原版月存與輪動（保留）":
+        render_monthly()
+    else:
+        from v43_execution.ui import render as render_v43
+        if not plan["limit"]:
+            st.info("尚未設定月存上限，請從原版月存與輪動的設定區完成設定。")
+        render_v43({
+            "held": held_wan, "free": free_wan, "bond_free": bond_free_wan,
+            "budget": left_twd, "journal": cfg.get("investment_journal", []),
+            "blocks": budget_reasons, "personal": use_real and not is_demo,
+            "quote_dates": [q["date"] for q in market_info.values() if q.get("date")],
+            "stage_cap": stage_lev_cap, "net_equity": invest_net_equity_wan,
+            "global_exposure": invest_exposure_wan,
+        })
 elif nav_page == RETIRE:
     render_retirement(plan, timeline_10y_df, tier0_cash_wan, monthly_div_totals)
 # ==========================================
