@@ -7,6 +7,9 @@ import pandas as pd
 import streamlit as st
 from v42_lab.engine import load_snapshot, SNAPSHOT, ASSET_LABELS
 from .planner import *
+from .history import run as historical_run, metrics as historical_metrics, NAMES, TICKERS, INITIAL, MONTHLY
+from .rotation_charts import figure as historical_figure, allocation_figure
+
 
 @st.cache_data(show_spinner=False,ttl=300)
 def read_signals(fingerprint):
@@ -14,10 +17,69 @@ def read_signals(fingerprint):
     w,g,states=signal_targets(s,ma)
     return cl,s,ma,freeze,w,g,states
 
+def snapshot_fingerprint():
+    return tuple((str(p),p.stat().st_mtime_ns,p.stat().st_size) for p in sorted(SNAPSHOT.rglob('*.csv')))
+
 def inputs():
-    # Cache invalidates on any changes to the snapshot used by V4.2 refresh.
-    fp=tuple((str(p),p.stat().st_mtime_ns,p.stat().st_size) for p in sorted(SNAPSHOT.rglob('*.csv')))
-    return read_signals(fp)
+    return read_signals(snapshot_fingerprint())
+
+@st.cache_data(show_spinner=False,ttl=300)
+def read_history(fingerprint):
+    return historical_run()
+
+def show_allocation(mark,target,post=None):
+    # Display-only: cannot affect risk gate or planner results.
+    try:
+        import plotly.graph_objects as go
+        st.plotly_chart(go.Figure(allocation_figure(mark,target,post)),width='stretch',
+                        config={'displaylogo':False},key='v431_allocation')
+    except Exception as e:
+        st.caption(f'配置圖暫無法呈現，仍可使用下方數值：{e}')
+
+def show_history():
+    st.subheader('歷史輪轉與存股績效')
+    st.caption('V4.3.1 視覺化｜原 V4.3 策略參數不變｜所有標記均由原決策引擎重播，非個人實際成交。')
+    try:
+        import plotly.graph_objects as go
+        with st.spinner('重建歷史輪轉帳本與同本金比較…'):
+            history=read_history(snapshot_fingerprint())
+        curve=history['curves']['v43'];m=historical_metrics(curve)
+        st.caption(f"{curve.index[0].date()}～{curve.index[-1].date()} · 初始 {INITIAL:,.0f} 元 · 每月 {MONTHLY:,.0f} 元 · 累計投入 {m['principal']:,.0f} 元")
+        a,b,c,d,e=st.columns(5)
+        a.metric('累積含息 TWR',f"{m['cumulative']:+.2%}")
+        b.metric('年化 TWR',f"{m['cagr']:.2%}")
+        c.metric('最大回撤',f"{m['mdd']:.2%}")
+        d.metric('期末總資產',f"{m['nav']:,.0f} 元")
+        e.metric('輪轉日',f"{m['rotations']} 日",f"年均 {m['annual_rot']:.1f} 日",delta_color='off')
+        x,y,z=st.columns([2,1,1])
+        ticker=x.selectbox('價格圖參考標的',list(TICKERS),format_func=TICKERS.get,key='v431_ticker')
+        period=y.selectbox('圖表區間',['全部','近3年','近1年'],index=0,key='v431_period')
+        monthly=z.checkbox('顯示月存買入',value=False,key='v431_monthly')
+        st.caption('紅漲綠跌｜三角形＝正二進出、青色菱形＝一般輪轉｜所有標記代表六檔池輪轉，不代表參考K線標的成交價。')
+        if not history['prices'][ticker][1]:
+            st.caption('ETF快照只有還原開盤／收盤價，因此畫真實開收實體，不假造最高／最低影線。可切換指數查看完整OHLC。')
+        st.caption('週K及標記以 W-THU 首個台股實際交易日對齊；20週MA使用前20個已完成週，末週可能尚未完成。價格圖為事後呈現，訊號及成交仍依原決策時點。')
+        st.plotly_chart(go.Figure(historical_figure(history,ticker,period,monthly)),
+                        width='stretch',config={'displaylogo':False,'scrollZoom':True,
+                        'toImageButtonOptions':{'format':'png','filename':'V431_rotation_history','scale':2}},key='v431_history')
+        st.caption('第三圖：買入依ETF配色，賣出以該筆移動平均成本含費用ROI配色（紅獲利、綠虧損）。第四圖：實現損益扣賣出費用，並非輪轉相對不輪轉的超額報酬。月存比例與輪轉使用各自執行前資產作分母。')
+        compare=[]
+        for model,q in history['curves'].items():
+            k=historical_metrics(q)
+            compare.append({'策略':NAMES[model],'年化 TWR':k['cagr'],'最大回撤':k['mdd'],'累積 TWR':k['cumulative'],'期末資產':k['nav'],'輪轉日數':k['rotations'],'費用':k['fees']})
+        st.dataframe(pd.DataFrame(compare),hide_index=True,width='stretch',column_config={
+            c:st.column_config.NumberColumn(format='percent') for c in ['年化 TWR','最大回撤','累積 TWR']})
+        st.caption('完整期間固定本金與月存、相同交易費率及凍結日期比較；固定70/30為相同輪轉間隔與門檻、無正二的靜態配置。純0050不輪轉。TWR排除現金流，年化滿一年才顯示；圖表期間只縮放、不改起算點。NRS未作觸發。過往績效不保證未來。')
+        with st.expander('歷史輪轉成交帳本與下載'):
+            t=history['trades'].copy()
+            t=t[t.kind.isin(['一般輪轉','正二輪轉'])].sort_values('Date',ascending=False,kind='stable')
+            t=t.rename(columns={'Date':'模擬成交日期','kind':'類型','side':'動作','amount':'成交金額','fee':'費用','asset_pct':'占資產','adj_open':'還原開盤價','units':'還原單位','basis_released':'釋出成本','realized_pnl':'實現損益','realized_roi':'實現ROI','purpose':'來源／用途'})
+            st.dataframe(t.drop(columns=['還原單位','釋出成本']),hide_index=True,width='stretch',column_config={'占資產':st.column_config.NumberColumn(format='percent'),'實現ROI':st.column_config.NumberColumn(format='percent')})
+            st.download_button('下載歷史模擬輪轉帳本 CSV',t.to_csv(index=False).encode('utf-8-sig'),file_name='V431_歷史模擬輪轉帳本.csv',mime='text/csv',key='v431_history_export')
+            st.download_button('下載每日模擬績效 CSV',pd.concat(history['curves'],axis=1).to_csv().encode('utf-8-sig'),file_name='V431_每日模擬績效.csv',mime='text/csv',key='v431_curve_export')
+    except Exception as e:
+        st.warning(f'歷史圖表暫無法呈現；個人風控與預案功能不受圖表錯誤影響。原因：{e}')
+
 
 def metrics_panel(mark,target,post=None):
     total=mark.sum()
@@ -43,6 +105,7 @@ def show_result(res,period,mode):
     post=res['after'];mark=res['before'];q=res['target']
     metrics_panel(mark,q,post)
     st.subheader('持有 → 目標 → 預估操作後')
+    show_allocation(mark,q,post)
     df=pd.DataFrame({'ETF':[ASSET_LABELS[x] for x in A],'目前市值':mark,'目前權重':mark/max(mark.sum(),1),'有效目標':q,'操作後市值':post,'操作後權重':post/max(post.sum(),1)})
     st.dataframe(df,hide_index=True,width='stretch',column_config={'目前權重':st.column_config.NumberColumn(format='percent'),'有效目標':st.column_config.NumberColumn(format='percent'),'操作後權重':st.column_config.NumberColumn(format='percent'),'目前市值':st.column_config.NumberColumn(format='%.0f'),'操作後市值':st.column_config.NumberColumn(format='%.0f')})
     st.subheader('本次操作清單')
@@ -73,6 +136,8 @@ def render(context=None):
     else:
         mode='personal' if st.radio('操作模式',['個人持股影子運行','歷史情境練習'],horizontal=True,key='v43_mode')=='個人持股影子運行' else 'demo'
     st.caption(f'快照結構與時間檢核末日 {cl.index[-1].date()} · 最新週訊號 {s.index[-1].date()}')
+    show_history()
+    st.divider()
     if mode=='demo':
         st.warning('歷史情境練習：以下全部為假設金額和歷史訊號，不是今天的買賣指令。')
         eligible=s.index[(w.iloc[:,L].to_numpy()>0).any(1)&g.to_numpy().any(1)]
@@ -114,7 +179,8 @@ def render(context=None):
             st.error('個人操作預案暫停')
             for b in dict.fromkeys(blocks):st.write('• '+b)
             metrics_panel(mark,w.loc[when].to_numpy())
-            st.caption('未產生買賣金額。可切換歷史情境練習檢視策略。')
+            show_allocation(mark,adjusted(w.loc[when],g.loc[when],mark,mark.sum()))
+            st.caption('圖中策略目標僅為參考；風控暫停，未產生買賣金額或預估操作後配置。')
             return
         # Extra household overlay: reserve and actual free holdings, conservative
         # live protection. Symbol caps apply within this six-ETF investment pool.
