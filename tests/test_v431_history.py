@@ -46,6 +46,15 @@ class HistoryTests(unittest.TestCase):
                     json.dumps(fig,allow_nan=False)
                     assert all(fig['layout'][f'xaxis{i}']['matches']=='x' for i in range(2,8))
                     assert any(t['yaxis']=='y4' for t in fig['data'])
+                    # Regression: strict Plotly domain bounds and separated panels.
+                    axes=['yaxis']+[f'yaxis{i}' for i in range(2,8)]
+                    domains=[fig['layout'][axis]['domain'] for axis in axes]
+                    for lo,hi in domains:
+                        self.assertTrue(0. <= lo < hi <= 1.,domains)
+                    self.assertEqual(domains[0][1],1.)
+                    self.assertEqual(domains[-1][0],0.)
+                    for upper,lower in zip(domains,domains[1:]):
+                        self.assertLess(lower[1],upper[0])
         json.dumps(allocation_figure(np.arange(1,7),np.ones(6)/6,np.arange(2,8)),allow_nan=False)
 
     def test_exact_display_ma(self):
@@ -56,7 +65,10 @@ class HistoryTests(unittest.TestCase):
         try:import plotly.graph_objects as go
         except ImportError:self.skipTest('Plotly unavailable in offline validation runtime')
         for t in self.result['prices']:
-            go.Figure(figure(self.result,t))
+            for period in ['全部','近3年','近1年']:
+                for monthly in [False,True]:
+                    with self.subTest(ticker=t,period=period,monthly=monthly):
+                        go.Figure(figure(self.result,t,period,monthly))
         go.Figure(allocation_figure(np.ones(6),np.ones(6)/6))
 
 if __name__=='__main__':unittest.main()

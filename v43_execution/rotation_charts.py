@@ -40,23 +40,33 @@ def figure(result,ticker='0050',period='全部',include_monthly=False):
             ('年化 TWR｜投資滿一年起','年化報酬'),
             ('資產淨值回撤｜扣除新增本金影響','回撤')]
     heights=[.23,.12,.14,.10,.15,.12,.10];gap=.018
-    scale=(1-gap*6)/sum(heights);top=1.;domains=[]
+    # Domain boundaries are normalized to [0, 1]. Floating-point subtraction
+    # across seven panels used to leave the last lower edge at -1.39e-16,
+    # which Plotly rejects even though it is mathematically zero.
+    scale=(1-gap*(len(heights)-1))/sum(heights);top=1.;domains=[]
     layout=dict(template='plotly_dark',paper_bgcolor=BG,plot_bgcolor=PANEL,font=dict(color=FG,size=12),
                 height=1680,margin=dict(l=75,r=100,t=140,b=55),barmode='overlay',
                 hovermode='closest',legend=dict(orientation='h',x=0,y=1.025,yanchor='bottom',font=dict(size=11)),
-                uirevision=f'v431_{ticker}_{period}_{include_monthly}')
+                uirevision=f'v431_domainfix_{ticker}_{period}_{include_monthly}')
     for j,((title,unit),hgt) in enumerate(zip(titles,heights),1):
-        bottom=top-hgt*scale;domains.append((bottom,top))
+        bottom=top-hgt*scale
+        # Clean only the display domain; keep the raw accumulator for the
+        # intended layout and force the outer boundaries to exactly 0 and 1.
+        lo=0. if j==len(heights) else max(0.,min(1.,round(bottom,12)))
+        hi=1. if j==1 else max(0.,min(1.,round(top,12)))
+        if not (0. <= lo < hi <= 1.):
+            raise ValueError(f'圖表區域高度無效：第 {j} 圖')
+        domains.append((lo,hi))
         suffix='' if j==1 else str(j);x='x'+suffix;y='y'+suffix
         xa=dict(domain=[0,1],anchor=y,type='date',showgrid=True,gridcolor=GRID,showticklabels=j==7,
                 rangeslider=dict(visible=False),range=[str(start.date()),str((end+pd.Timedelta(days=3)).date())])
         if j!=1:xa['matches']='x'
         layout['xaxis'+suffix]=xa
-        ya=dict(domain=[bottom,top],anchor=x,title=dict(text=unit),gridcolor=GRID,zeroline=True,zerolinecolor='#758194')
+        ya=dict(domain=[lo,hi],anchor=x,title=dict(text=unit),gridcolor=GRID,zeroline=True,zerolinecolor='#758194')
         if j in (3,5,6,7):ya['tickformat']='.0%'
         if j==4:ya['tickformat']=',.0f'
         layout['yaxis'+suffix]=ya
-        annotations.append(dict(text=title,x=0,y=top+.003,xref='paper',yref='paper',xanchor='left',yanchor='bottom',showarrow=False,font=dict(size=14,color=FG)))
+        annotations.append(dict(text=title,x=0,y=hi+.003,xref='paper',yref='paper',xanchor='left',yanchor='bottom',showarrow=False,font=dict(size=14,color=FG)))
         top=bottom-gap
     def trace(j,**kw):
         suf='' if j==1 else str(j)
