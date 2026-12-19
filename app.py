@@ -1610,10 +1610,11 @@ PAGE_NAMES = dict(zip(PAGES, ["今日決策總覽","個人金流與負債","投�
                               "策略與回測","NRS 情緒觀測"]))
 PLAN, RETIRE = "每月存股與輪動", "退休現金流"
 PAGE_NAMES = {HOME: PAGE_NAMES[HOME], PLAN: PLAN, RETIRE: RETIRE, **PAGE_NAMES}
-PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP})
+V42 = "ETF V4.2 優選回測"
+PAGE_NAMES.update({EDIT: "編輯財務資料", BACKUP: BACKUP, V42: V42})
 NAV_GROUPS = [
     ("我的財務", [(HOME,"space_dashboard"), (PLAN,"event_repeat"), (RETIRE,"savings"), (FLOW,"account_balance_wallet"), (JOURNAL,"edit_note")]),
-    ("投資研究", [(NEWS,"newspaper"), (TEST,"query_stats"), (ADVISOR,"auto_awesome")]),
+    ("投資研究", [(NEWS,"newspaper"), (TEST,"query_stats"), (V42,"analytics"), (ADVISOR,"auto_awesome")]),
     ("資料管理", [(EDIT,"tune"), (BACKUP,"folder_open")]),
 ]
 
@@ -1716,6 +1717,12 @@ if state.get("storage_error"):
     st.warning(state.pop("storage_error"))
 if state.get("saved_note"):
     st.success(state.pop("saved_note"))
+
+# Standalone historical research: intentionally before live quote pipeline.
+if nav_page == V42:
+    from v42_lab.ui import render as render_v42
+    render_v42()
+    st.stop()
 
 
 def backup_page():

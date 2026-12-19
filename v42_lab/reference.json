@@ -1,0 +1,28 @@
+{
+  "name": "V4.1",
+  "config": {
+    "core": 0.8,
+    "cap": 0.1,
+    "funding": "bond",
+    "mode": "volume",
+    "exit": "weekly confirmation"
+  },
+  "metrics": {
+    "cagr": 0.2064642309614999,
+    "mdd": -0.22740840414517272,
+    "calmar": 0.9079006193179101,
+    "nav": 9537324.385484492,
+    "principal": 4600000.0,
+    "rotations": 15,
+    "rotations_per_year": 3.0037006578947367,
+    "cost": 17068.619957294504,
+    "turnover": 0.12609235524791015,
+    "lever_mean": 0.0041271053008166084,
+    "lever_peak": 0.05218833658640285,
+    "min_buffer": 0.13671234824474748,
+    "max_annual_rotations": 7
+  },
+  "unit": 2.55311343133305,
+  "trade_rows": 251,
+  "transfer_rows": 68
+}
