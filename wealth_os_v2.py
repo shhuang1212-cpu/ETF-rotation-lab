@@ -1,5 +1,5 @@
 """Separate Streamlit entry: streamlit run wealth_os_v2.py.
-Pilot only: fictional data, session isolation, no persistent server storage.
+Pilot only: fictional data. Optional isolated Supabase test storage.
 """
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
@@ -7,14 +7,20 @@ from copy import deepcopy
 import json
 import csv
 import io
+import html
+import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from wealth_os.ledger import (base_model,demo_model,replay,commit,add_account,add_event,upsert,
-    remove_event,export_model,import_model,budget_summary,digest,uid,num,symbol,EMOTIONS)
+    remove_event,export_model,import_model,migrate_model,budget_summary,digest,uid,num,symbol,EMOTIONS)
 from wealth_os.ocr import SCHEMAS, request_draft, apply_draft, parse_draft
-from wealth_os.legacy import preview_legacy
+from wealth_os.legacy import preview_legacy,migration_checklist
+from wealth_os.household import (ASSET_KINDS,CASH_KINDS,household_summary,cash_balances,
+    save_asset,remove_asset,add_cash_adjustment,actual_summary)
+from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
+from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
 
 st.set_page_config(page_title="AI 家庭財富管理中樞 V2",page_icon="◆",layout="wide")
 TODAY=datetime.now(timezone(timedelta(hours=8))).date()
@@ -41,11 +47,67 @@ st.markdown("""
 .wo-brand{font-size:1.1rem;font-weight:800;color:#f0f6fb;line-height:1.45}
 .wo-brand small{font-size:.68rem;color:#8ca2b7;letter-spacing:.12em}
 .wo-status{border-left:3px solid #52b69a;background:#1b302f;padding:9px 13px;color:#a9e8d5;font-size:.85rem;border-radius:0 8px 8px 0}
+.stApp [data-testid="stMarkdownContainer"] p,.stApp [data-testid="stMarkdownContainer"] li{color:#dbe6ef}
+.stApp button:not([kind="primary"]){color:#dceaf4;background:#243447;border-color:#456073}
+.stApp button:not([kind="primary"]):hover{color:#fff;border-color:#72cdbb;background:#30465b}
+.stApp button:disabled{opacity:.55}
+.stApp [data-testid="stNumberInput"] button{color:#e6f2fa;background:#233244}
+.stApp [role="tab"] p{color:#dceaf4}
+.wo-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:12px;margin:.5rem 0 1rem}
+.wo-kpi{min-width:0;background:#1b2938;border:1px solid #344557;border-radius:12px;padding:15px 18px}
+.wo-kpi-label{color:#b9c9d9;font-size:.84rem;font-weight:600}
+.wo-kpi-value{color:#f4f8fc;font-size:clamp(1.1rem,2vw,1.65rem);font-weight:700;line-height:1.3;margin-top:7px;overflow-wrap:anywhere}
+@media(max-width:700px){.wo-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wo-kpi{padding:12px}.wo-kpi-value{font-size:1.15rem}}
 @media(max-width:700px){.stApp .block-container{padding:2rem 1rem 3rem}.stApp h1{font-size:1.65rem}}
 </style>""",unsafe_allow_html=True)
 # Unique namespace independent from legacy app.py. Never read/write local finance_config.json.
-if "wo_model" not in st.session_state: st.session_state.wo_model=demo_model()
+# Cloud mode is enabled only by operator-configured secrets; public demo defaults to memory.
+cloud=None
+try:
+    cfg=st.secrets.get("wealth_os_cloud",{})
+except (FileNotFoundError,KeyError):
+    cfg={}
+if cfg.get("enabled",False) is True:
+    try:
+        cloud=CloudStore(cfg.get("url",""),cfg.get("publishable_key",""))
+    except (StoreError,TypeError,ValueError):
+        st.error("雲端測試設定不完整；已停止進入帳本。請核對 Streamlit Secrets。")
+        st.stop()
+    st.session_state.pop("wo_public_demo",None)
+    login=st.session_state.get("wo_login")
+    if login and time.time()>=login.expires_at:
+        st.session_state.clear();st.warning("測試登入已逾時，請重新登入。");st.stop()
+    if not login:
+        # Never carry an anonymous demonstration ledger into authenticated mode.
+        st.session_state.pop("wo_model",None)
+        st.title("家庭財富中樞｜雲端封測登入")
+        st.caption("僅限虛構資料。測試帳號由管理員建立，非公開註冊。")
+        with st.form("cloud_login",clear_on_submit=True):
+            email=st.text_input("測試帳號 Email")
+            pw=st.text_input("測試帳號密碼",type="password")
+            submitted=st.form_submit_button("登入測試帳本",type="primary")
+        if submitted:
+            try:
+                signed=cloud.signin(email,pw); result=cloud.load(signed)
+                st.session_state.clear()
+                st.session_state.wo_login=signed
+                st.session_state.wo_model=result[0] if result else demo_model()
+                st.session_state.wo_revision=result[1] if result else None
+                st.rerun()
+            except StoreError as ex: st.error(str(ex))
+        st.stop()
+else:
+    if "wo_login" in st.session_state: st.session_state.clear()
+    st.session_state.wo_public_demo=True
+if "wo_model" not in st.session_state:
+    if cloud:
+        st.error("測試帳本狀態缺失，請重新登入。")
+        st.session_state.clear();st.stop()
+    st.session_state.wo_model=demo_model()
+elif st.session_state.wo_model.get("schema_version")==1:
+    st.session_state.wo_model=migrate_model(st.session_state.wo_model)
 m=st.session_state.wo_model
+epoch=str(st.session_state.get("wo_epoch",0))
 A={a["id"]:a["name"] for a in m["accounts"]}
 def money(v):
     return "—" if v is None else f"NT$ {float(v):,.0f}"
@@ -63,7 +125,19 @@ def csv_safe(rows):
 def frame(rows):
     return pd.DataFrame([{k:fmt(v) for k,v in r.items()} for r in rows])
 def save(n,msg):
-    st.session_state.wo_model=n;st.session_state.wo_flash=msg;st.rerun()
+    # Validate then persist; errors must not update the displayed ledger.
+    export_model(n)
+    if cloud is not None:
+        try:
+            rev=cloud.save(st.session_state.wo_login,n,st.session_state.wo_revision)
+        except SessionExpired:
+            st.session_state.clear();st.error("登入失效；請重新整理並登入。");st.stop()
+        st.session_state.wo_revision=rev
+    st.session_state.wo_model=n;st.session_state.wo_flash=msg
+    st.session_state.wo_epoch=st.session_state.get("wo_epoch",0)+1
+    st.session_state.pop("wo_draft",None)
+    st.session_state.pop("wo_encrypted",None)
+    st.rerun()
 def attempt(fn,msg):
     try: save(fn(),msg)
     except (ValueError,TypeError,KeyError,ArithmeticError) as ex: st.error(str(ex))
@@ -72,8 +146,8 @@ def account_picker(label,key):
 def title(name,sub):
     st.title(name);st.caption(sub)
 def metrics(items):
-    cols=st.columns(len(items))
-    for c,(label,value) in zip(cols,items): c.metric(label,value)
+    cards="".join(f'<div class="wo-kpi"><div class="wo-kpi-label">{html.escape(str(label))}</div><div class="wo-kpi-value">{html.escape(str(value))}</div></div>' for label,value in items)
+    st.markdown('<div class="wo-kpi-grid">'+cards+'</div>',unsafe_allow_html=True)
 def dstr(d): return d.isoformat()
 def number(label,value=0,key=None,step=1000.0):
     return st.number_input(label,min_value=0.0,value=float(value),step=float(step),key=key,format="%.2f")
@@ -82,18 +156,34 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.1.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.2.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
     page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
-    st.caption("新入口獨立於原網站。此工作階段未連接雲端總帳，離開前請下載備份。")
+    if cloud:
+        rev=st.session_state.wo_revision
+        st.caption(f"雲端封測｜{'尚未首次儲存' if rev is None else '版本 '+str(rev)}")
+        if st.button("重新讀取雲端帳本",use_container_width=True):
+            try:
+                result=cloud.load(st.session_state.wo_login)
+                st.session_state.wo_model=result[0] if result else demo_model()
+                st.session_state.wo_revision=result[1] if result else None
+                st.session_state.wo_epoch=st.session_state.get("wo_epoch",0)+1
+                st.session_state.pop("wo_draft",None);st.session_state.pop("wo_encrypted",None)
+                st.rerun()
+            except SessionExpired:st.session_state.clear();st.rerun()
+            except StoreError as ex:st.error(str(ex))
+        if st.button("登出測試帳本",use_container_width=True):
+            st.session_state.clear();st.rerun()
+    else:
+        st.caption("工作階段資料暫存；未連接雲端總帳，離開前請下載備份。")
     st.download_button("下載 V2 JSON 備份",export_model(m),file_name="wealth_os_v2_demo.json",mime="application/json",use_container_width=True)
     st.caption("備份未加密，請勿上傳真實資料。")
-    if st.checkbox("確認清除本次工作階段",key="reset_accept"):
+    if st.checkbox("確認以示範資料取代目前帳本",key="reset_accept_"+epoch):
         if st.button("重新載入示範資料",use_container_width=True): 
-            st.session_state.pop("wo_draft",None);save(demo_model(),"已重新載入虛構示範資料")
+            attempt(demo_model,"已重新載入虛構示範資料")
 if "wo_flash" in st.session_state:st.success(st.session_state.pop("wo_flash"))
 
 def ocr_panel(kind,key):
@@ -106,7 +196,7 @@ def ocr_panel(kind,key):
         f=st.file_uploader("上傳虛構／脫敏截圖",type=["png","jpg","jpeg","webp"],key=key+"_file")
         consent=st.checkbox("我確認截圖已脫敏，並同意傳送給 Gemini API 解析",key=key+"_consent")
         # typed key remains session-only; not in JSON or logs
-        api_key=st.text_input("Gemini API Key（本次工作階段）",type="password",key=key+"_api")
+        api_key=st.text_input("Gemini API Key（僅專用測試金鑰，本次工作階段）",type="password",key=key+"_api")
         if st.button("開始辨識",key=key+"_run",disabled=not(f and consent and api_key)):
             raw=f.getvalue();sha=digest(raw)
             if any(d["sha256"]==sha for d in m["documents"]):st.warning("相同截圖已確認入帳。")
@@ -116,20 +206,32 @@ def ocr_panel(kind,key):
                         rows=request_draft(raw,f.type,kind,api_key)
                     st.session_state.wo_draft={"kind":kind,"sha":sha,"rows":rows,"account":account}
                     st.session_state.pop(key+"_draft_text",None);st.session_state.pop(key+"_confirm",None)
+                    st.session_state.wo_draft["editor_id"]=uid()
                 except Exception as ex:
                     st.error("辨識失敗，請檢查 API 設定、圖片格式及供應商服務；未寫入任何資料。")
         draft=st.session_state.get("wo_draft")
-        if draft and draft["kind"]==kind and draft["account"]==account:
+        if draft and draft["kind"]==kind and draft["account"]==account and f and digest(f.getvalue())==draft["sha"] and consent:
             st.info("待確認草稿：來源圖片雜湊 "+draft["sha"][:12]+"…。模型辨識結果不是已驗證資料。")
-            corrected=st.text_area("逐欄核對並修正 JSON（null 必須補上）",json.dumps(draft["rows"],ensure_ascii=False,indent=2),height=200,key=key+"_draft_text")
+            missing=sum(value is None or value=="" for row in draft["rows"] for k,value in row.items() if k!="ref")
+            st.caption(f"辨識 {len(draft['rows'])} 筆；原始結果 {missing} 個缺漏欄位（非機率信心分數）。")
+            labels={"date":"日期","kind":"類型／買賣","symbol":"標的代號（保留0）","quantity":"股數／單位","price":"每股價格",
+                "cost":"每股成本","fee":"手續費","tax":"交易稅","ref":"成交序號","month":"月份","salary":"主動收入","rent":"淨租金",
+                "other_income":"其他收入","living":"生活支出","other_expense":"其他支出","debt_service":"債務本息",
+                "annual_reserve":"預留（非支出）","name":"名稱","balance":"貸款餘額","rate":"年利率%","monthly":"月繳",
+                "collateral":"擔保品參考值","value":"資產毛額"}
+            cols=list(draft["rows"][0])
+            table=pd.DataFrame([{k:"" if row.get(k) is None else str(row[k]) for k in cols} for row in draft["rows"]],dtype="string")
+            st.caption("可直接點選表格修改；空欄需補齊。金額以 TWD 元、股數以股／基金單位。")
+            edited=st.data_editor(table,hide_index=True,num_rows="fixed",use_container_width=True,
+                column_config={k:st.column_config.TextColumn(labels.get(k,k)) for k in cols},
+                key=key+"_editor_"+draft.get("editor_id",draft["sha"]))
             check=st.checkbox("已核對日期、帳戶、股數／單位、金額與成交狀態",key=key+"_confirm")
             if st.button("確認入帳",type="primary",key=key+"_apply",disabled=not check):
                 try:
-                    rows=parse_draft(corrected,kind)
+                    corrected=[{k:(None if pd.isna(v) or not str(v).strip() else str(v).strip()) for k,v in row.items()} for row in edited.to_dict("records")]
+                    rows=parse_draft(json.dumps(corrected,ensure_ascii=False),kind)
                     new=apply_draft(m,kind,rows,draft["sha"],account)
-                    st.session_state.pop("wo_draft",None)
-                    # widgets must be reset on a following rerun, not mutated after instantiation
-                    save(new,"截圖資料已確認寫入本次帳本")
+                    save(new,"截圖資料已確認寫入帳本")
                 except (ValueError,TypeError,KeyError,ArithmeticError) as ex: st.error(str(ex))
 
 def chart(r):
@@ -159,50 +261,77 @@ def chart(r):
     st.caption("買進向上、賣出向下。紅色＝正、綠色＝負，灰色＝未知／零；買進為後續價格變化（非持倉已實現報酬），賣出為扣費稅後實現報酬。缺價則中斷淨值與回撤，不以未來價格補值。")
 
 if page=="家庭財富總覽":
-    title("家庭財富總覽","Phase 1.1｜投資帳戶與月度資金基礎")
-    r=replay(m)
-    metrics([("投資帳戶總淨值",money(r["nav"])),("帳戶現金",money(r["cash"])),("累計已實現損益",money(r["realized"])),("時間加權報酬（估計）",pct(r["twr"]))])
-    st.caption(f"投資歷史估值點：{r['as_of']}｜非即時行情、不是完整家庭淨資產")
-    if r["missing"]:st.warning("估值不完整，缺少："+", ".join(r["missing"]))
-    left,right=st.columns([1.3,1])
+    title("家庭財富總覽","Phase 1.2｜財務總帳、資產負債與資金連動")
+    h=household_summary(m);r=h["investment"]
+    metrics([("已登記資產毛額",money(h["registered_gross"])),("已登記負債",money(h["registered_debt"])),
+             ("已登記淨資產",money(h["registered_net"])),("金融資產毛額",money(h["financial_gross"]))])
+    st.caption(f"各項快照日期：{h['oldest'] or '未登記'} ～ {h['newest'] or '未登記'}｜盤點值非即時行情，不表示全戶資料已完整；金融資產含券商及銀行，未扣債務與專款。")
+    if r["missing"]:st.warning("券商估值缺漏，總資產／淨資產暫不計算："+", ".join(r["missing"]))
+    left,right=st.columns([1.2,1])
     with left:
         with st.container(border=True):
-            st.subheader("券商帳戶")
-            rows=[]
-            for aid,name in A.items():
-                a=replay(m,aid);rows.append({"帳戶":name,"現金(TWD)":a["cash"],"帳戶淨值(TWD)":a["nav"],"已實現損益(TWD)":a["realized"]})
+            st.subheader("資產與負債構成")
+            rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
+            for a in h["assets"]:
+                rows.append({"類別":a["kind"]+"｜"+a["name"],"金額(TWD)":a["marked_value"]})
+            for l in m["loans"]:
+                rows.append({"類別":"負債｜"+l["name"],"金額(TWD)":-num(l["balance"])})
             data(rows)
+            st.caption("房屋填家庭份額毛額；保單填未扣借款之解約價值。擔保品快照不另外加總，負債只扣一次。")
     with right:
         with st.container(border=True):
-            st.subheader("家庭收支")
-            if m["budgets"]:
-                b=max(m["budgets"],key=lambda x:x["month"]);s=budget_summary(b)
-                st.caption(b["month"]+" 月預算（非實際銀行對帳）")
-                metrics([("規劃總收入",money(s["income"])),("預留後餘裕",money(s["remaining"]))])
-                st.write("儲蓄率（預算）",pct(s["savings_rate"]))
+            st.subheader("家庭每月資金")
+            if m["budgets"] or m["actuals"]:
+                months=sorted({b["month"] for b in m["budgets"]+m["actuals"]},reverse=True)
+                month=st.selectbox("檢視月份",months,key="home_month")
+                b=next((b for b in m["budgets"] if b["month"]==month),None)
+                a=next((a for a in m["actuals"] if a["month"]==month),None)
+                if b:
+                    z=budget_summary(b)
+                    metrics([("預算總收入",money(z["income"])),("預算預留後餘裕",money(z["remaining"]))])
+                    st.write("預算儲蓄率（預留後）",pct(z["savings_rate"]))
+                if a:
+                    z=actual_summary(a)
+                    metrics([("實際現金流（預留前）",money(z["actual_cash_flow"])),("實際預留後餘裕",money(z["remaining"]))])
+                else:st.caption("尚無該月實際對帳資料；預算不視為已入帳。")
             else:st.info("尚未輸入每月收支。")
-    st.subheader("券商資產淨值、回撤與交易")
+            st.caption("最新貸款快照月繳總額："+money(h["monthly_debt"])+"；月預算可手動帶入，不會追溯改寫。")
+    st.subheader("券商資產與投資績效")
+    metrics([("含現金投資淨值",money(r["nav"])),("券商現金",money(r["cash"])),("累計已實現損益",money(r["realized"])),("估計時間加權報酬",pct(r["twr"]))])
+    st.caption(f"券商估值點：{r['as_of']}｜股數、現金及買賣全由已確認事件計算。")
+    data([{"帳戶":name,"券商現金(TWD)":replay(m,aid)["cash"],"帳戶淨值(TWD)":replay(m,aid)["nav"]} for aid,name in A.items()])
     chart(r)
 
 elif page=="編輯財務資料":
     title("編輯財務資料","所有金額以 TWD（元）、股數以股／基金單位計；目前不支援外幣。")
-    tabs=st.tabs(["01 每月收支","02 帳戶與持股","03 貸款與質押","04 套用與備份"])
+    tabs=st.tabs(["01 每月收支","02 帳戶與持股","03 家庭資產","04 貸款與質押","05 套用與備份"])
     with tabs[0]:
-        ocr_panel("每月收支","ocr_budget")
-        st.subheader("每月收支預算")
+        mode=st.radio("收支紀錄",["每月預算","實際月結"],horizontal=True,key="budget_mode")
+        is_actual=mode=="實際月結"
+        table="actuals" if is_actual else "budgets"
+        ocr_panel("實際收支" if is_actual else "每月收支","ocr_actual" if is_actual else "ocr_budget")
+        st.subheader("每月收支｜"+mode)
         mo=st.date_input("選擇月份",TODAY,key="budget_date").strftime("%Y-%m")
-        old=next((b for b in m["budgets"] if b["month"]==mo),{})
-        with st.form("budget_"+mo):
+        old=next((b for b in m[table] if b["month"]==mo),{})
+        debt_auto=st.checkbox("將目前貸款月繳快照帶入本次 "+mode,key="debt_import_"+table)
+        debt_default=sum(num(l["monthly"]) for l in m["loans"]) if debt_auto else old.get("debt_service",0)
+        st.caption("帶入後仍需確認，日後更新貸款不會更改過往月份；實際月結請核對真實扣款。")
+        with st.form("budget_"+table+mo+str(debt_auto)+epoch):
             c1,c2=st.columns(2)
             with c1:
                 salary=number("月薪／主動收入",old.get("salary",0));rent=number("淨租金收入",old.get("rent",0));otherincome=number("其他收入",old.get("other_income",0))
             with c2:
-                living=number("生活固定與變動支出",old.get("living",0));other=number("其他實際支出",old.get("other_expense",0));debt=number("每月債務本息",old.get("debt_service",0));reserve=number("年度大額支出預留",old.get("annual_reserve",0))
-            if st.form_submit_button("儲存本月預算",type="primary"):
+                living=number("生活固定與變動支出",old.get("living",0));other=number("其他實際支出",old.get("other_expense",0));debt=number("每月債務本息",debt_default);reserve=number("年度大額支出預留",old.get("annual_reserve",0))
+            if st.form_submit_button("儲存本月實際收支" if is_actual else "儲存本月預算",type="primary"):
                 row=dict(month=mo,salary=str(salary),rent=str(rent),other_income=str(otherincome),living=str(living),other_expense=str(other),debt_service=str(debt),annual_reserve=str(reserve))
-                attempt(lambda:upsert(m,"budgets",row,["month"]),"月度規劃已儲存")
-        data([dict(月份=b["month"],**{k:v for k,v in budget_summary(b).items()}) for b in m["budgets"]])
-        st.caption("年度預留不是實際支出；債務本息先手動填入，不會重複自動扣除。")
+                attempt(lambda:upsert(m,table,dict(row,source="手動核對"),["month"]),mode+"已儲存")
+        srows=[]
+        for b in sorted(m[table],key=lambda x:x["month"],reverse=True):
+            z=actual_summary(b)
+            srows.append({"月份":b["month"],"總收入":z["income"],"實際支出" if is_actual else "預算支出":z["expense"]-num(b["annual_reserve"]),
+                          "另保留":num(b["annual_reserve"]),"預留後餘裕":z["remaining"],"儲蓄率（預留後）":pct(z["savings_rate"])})
+        data(srows)
+        st.caption("年度攤提／預留是資金保留，不是已付款。實際月結不會自動改寫銀行餘額，請另對帳。")
     with tabs[1]:
         st.subheader("券商帳戶與期初庫存")
         st.caption(f"帳本起算日 {m['opening_date']}。期初現金、庫存只輸入起算日開盤前的餘額；實際買賣改由投資日誌記錄。")
@@ -256,23 +385,76 @@ elif page=="編輯財務資料":
             attempt(import_quotes,"CSV 行情已匯入")
         data(m["quotes"])
     with tabs[2]:
+        ocr_panel("家庭資產","ocr_assets")
+        h=household_summary(m)
+        st.subheader("銀行、不動產、保單及其他資產")
+        st.caption("以家庭實際持有份額的毛額登記。銀行快照是指定日入出金之前的期初餘額；房貸與質押請另在負債頁登記，保單應填未扣保單借款的解約價值（不是身故保額）。券商證券及券商現金不在此重複登記。")
+        ids=["new"]+[a["id"] for a in m["assets"]]
+        choice=st.selectbox("新增／更新外部資產",ids,format_func=lambda x:"新增資產" if x=="new" else next(a["name"] for a in m["assets"] if a["id"]==x),key="asset_choice")
+        old=next((a for a in m["assets"] if a["id"]==choice),{})
+        with st.form("asset_"+choice+epoch):
+            a,b=st.columns(2)
+            with a:
+                name=st.text_input("資產名稱",old.get("name",""))
+                kind=st.selectbox("資產類型",ASSET_KINDS,index=ASSET_KINDS.index(old.get("kind",ASSET_KINDS[0])))
+                val=number("毛額／銀行期初餘額(TWD)",old.get("value",0))
+            with b:
+                dt=st.date_input("快照基準日期",date.fromisoformat(old["date"]) if old else TODAY)
+                src=st.text_input("估值或對帳來源",old.get("source","手動對帳"))
+            if st.form_submit_button("儲存資產",type="primary"):
+                rec=dict(id=uid() if choice=="new" else choice,name=name,kind=kind,value=str(val),date=dstr(dt),source=src)
+                attempt(lambda:save_asset(m,rec),"家庭資產已儲存")
+        if old and st.checkbox("確認移除該資產",key="remove_asset_"+choice):
+            if st.button("移除資產",key="remove_asset_btn"):attempt(lambda:remove_asset(m,choice),"資產已移除")
+        data([{"類型":a["kind"],"名稱":a["name"],"登記毛額／期初餘額":num(a["value"]),"目前計算餘額／毛額":a["marked_value"],"資料日期":a["marked_date"],"來源":a["source"]} for a in h["assets"]])
+        st.subheader("銀行非券商資金異動")
+        banks={a["id"]:a["name"] for a in m["assets"] if a["kind"] in CASH_KINDS}
+        st.caption("銀行日常新增／支出用此表；銀行和券商之間真實轉帳請至投資日誌選擇入金／出金並連動銀行。月結不會再扣一次。")
+        if banks:
+            with st.form("cash_adjust"):
+                a,b=st.columns(2)
+                with a:
+                    bank=st.selectbox("銀行帳戶",list(banks),format_func=lambda k:banks[k])
+                    direction=st.radio("方向",["IN","OUT"],format_func=lambda d:"流入" if d=="IN" else "流出",horizontal=True)
+                with b:
+                    dt=st.date_input("實際異動日期",TODAY)
+                    amount=number("實際異動金額(TWD)")
+                source=st.text_input("對帳依據／更正理由（必填）")
+                if st.form_submit_button("確認銀行異動"):
+                    attempt(lambda:add_cash_adjustment(m,dict(asset_id=bank,date=dstr(dt),direction=direction,amount=str(amount),source=source)),"銀行餘額已更新")
+            data([{"日期":a["date"],"銀行":banks.get(a["asset_id"],"—"),"方向":a["direction"],"金額":a["amount"],"依據":a["source"]} for a in m["cash_adjustments"]])
+        else:st.info("先建立銀行活存或定存資產。")
+    with tabs[3]:
+
         ocr_panel("貸款／質押","ocr_loan")
         st.subheader("貸款及質押餘額快照")
         choice=st.selectbox("新增／更新",["new"]+[l["id"] for l in m["loans"]],format_func=lambda x:"新增合約" if x=="new" else next(l["name"] for l in m["loans"] if l["id"]==x))
         old=next((l for l in m["loans"] if l["id"]==choice),{})
         kinds=["房貸","信貸","股票質押","保單質押","其他"]
-        with st.form("loan_"+choice):
+        with st.form("loan_"+choice+epoch):
             a,b=st.columns(2)
             with a: name=st.text_input("貸款名稱",old.get("name",""));kind=st.selectbox("類型",kinds,index=kinds.index(old.get("kind","房貸")));balance=number("最新本金餘額",old.get("balance",0));coll=number("擔保品帳面市值（無則 0）",old.get("collateral",0))
             with b: rate=number("年利率 (%)",old.get("rate",0),step=.01);monthly=number("每月實繳本息",old.get("monthly",0));dt=st.date_input("餘額資料日期",date.fromisoformat(old["date"]) if old.get("date") else TODAY)
+            a,b,c=st.columns(3)
+            with a: institution=st.text_input("金融機構（選填）",old.get("institution",""))
+            with b: maturity=st.text_input("合約到期日 YYYY-MM-DD（未知留空）",old.get("maturity",""))
+            with c: source=st.text_input("快照來源",old.get("source","手動核對"))
             if st.form_submit_button("儲存合約快照",type="primary"):
-                row=dict(id=uid() if choice=="new" else choice,name=name,kind=kind,balance=str(balance),rate=str(rate),monthly=str(monthly),date=dstr(dt),collateral=str(coll))
-                attempt(lambda:upsert(m,"loans",row,["id"]),"貸款快照已儲存")
+                row=dict(id=uid() if choice=="new" else choice,name=name,kind=kind,balance=str(balance),rate=str(rate),monthly=str(monthly),date=dstr(dt),collateral=str(coll),institution=institution,maturity=maturity,source=source)
+                def update_loan():
+                    if any(l["id"]!=row["id"] and l["name"].strip()==name.strip() and l["kind"]==kind for l in m["loans"]):
+                        raise ValueError("已有同名同類貸款，請更新原合約或以不同名稱區分")
+                    return upsert(m,"loans",row,["id"])
+                attempt(update_loan,"貸款快照已儲存")
+        if old and st.checkbox("確認移除錯誤／已結清的貸款紀錄",key="remove_loan_"+choice):
+            if st.button("移除貸款",key="remove_loan_btn"):
+                attempt(lambda:commit(m,"移除貸款快照",lambda n:n.update(loans=[l for l in n["loans"] if l["id"]!=choice]),old),"已移除貸款快照")
+
         metrics([("已登記貸款餘額",money(sum(num(l["balance"]) for l in m["loans"]))),("登記月繳本息",money(sum(num(l["monthly"]) for l in m["loans"])))])
-        data(m["loans"]);st.caption("此頁不推定契約追繳線，也不判斷質押安全。完整合約風險模型將在 Phase 2 加入。")
-    with tabs[3]:
+        data([{"貸款":l["name"],"類型":l["kind"],"剩餘本金":l["balance"],"年利率 (%)":l["rate"],"實際月繳":l["monthly"],"資料日期":l["date"],"擔保品參考值":l["collateral"],"金融機構":l.get("institution",""),"到期日":l.get("maturity","")} for l in m["loans"]]);st.caption("此頁不推定契約追繳線，也不判斷質押安全。完整契約追繳規則與壓力測試將於槓桿風控階段開發。")
+    with tabs[4]:
         st.subheader("驗證與備份")
-        st.success("目前帳本通過庫存、金額、現金與重複 ID 檢查。每次確認操作已直接套用本工作階段。")
+        st.success("目前帳本通過庫存、金額、銀行現金與重複 ID 檢查。每次確認操作才正式套用。")
         st.download_button("下載完整 JSON 備份",export_model(m),"wealth_os_v2_demo.json","application/json",key="finance_backup")
         data(m["audit"][-20:][::-1])
 elif page=="投資日誌":
@@ -313,6 +495,13 @@ elif page=="投資日誌":
                 if kind in ("DEPOSIT","WITHDRAW","DIVIDEND","FEE","TRANSFER"):
                     row["amount"]=str(number("入出金／股息／費用金額"))
                     if kind=="TRANSFER":row["to"]=account_picker("轉入帳戶","to_account")
+                    if kind in ("DEPOSIT","WITHDRAW"):
+                        banks={a["id"]:a["name"] for a in m["assets"] if a["kind"]=="銀行活存"}
+                        selected_bank=st.selectbox("家庭銀行連動（選填）",["unlinked"]+list(banks),format_func=lambda x:"不連動／外部轉入轉出" if x=="unlinked" else banks[x],key="cash_link_"+kind)
+                        row["ref"]=st.text_input("轉帳對帳序號（選填；重複同額時需不同序號）")
+                        if selected_bank!="unlinked":
+                            row["cash_asset_id"]=selected_bank
+                        st.caption("選銀行表示家庭內部轉帳，同一筆金額反向更新銀行餘額；不要另外登記銀行異動。")
                     row["reason"]=st.text_input("備註")
                 if st.form_submit_button("確認新增紀錄",type="primary"):
                     if kind=="SPLIT" and not row["reason"].strip():st.error("需填寫分割官方資料來源")
@@ -330,7 +519,7 @@ elif page=="投資日誌":
         available=[e for e in m["events"] if scope=="all" or e["account"]==scope]
         if available:
             selection=st.selectbox("選擇紀錄",available,format_func=lambda e:f"{e['date']} · {A[e['account']]} · {e['kind']} · {e.get('symbol','')} · {e['id'][:8]}")
-            with st.form("journal_note_"+selection["id"]):
+            with st.form("journal_note_"+selection["id"]+epoch):
                 reason=st.text_area("買賣理由",selection.get("reason",""),max_chars=1000)
                 review=st.text_area("事後檢討",selection.get("review",""),max_chars=1000)
                 emotion=st.selectbox("心情",EMOTIONS,index=EMOTIONS.index(selection["emotion"]) if selection.get("emotion") in EMOTIONS else 0)
@@ -338,7 +527,7 @@ elif page=="投資日誌":
                     def edit():
                         return commit(m,"更新決策日誌",lambda n:next(e for e in n["events"] if e["id"]==selection["id"]).update(reason=reason,review=review,emotion=emotion),{"before":selection,"id":selection["id"]})
                     attempt(edit,"已更新筆記")
-            st.caption("如金額輸入錯誤，先刪除錯誤紀錄再重新登記；若破壞後續現金或庫存不允許刪除。")
+            st.caption("一般錯誤紀錄可刪除並重登；銀行連動紀錄不可直接刪除，請用反向入出金且備註更正理由。")
             confirm=st.checkbox("確認刪除所選紀錄",key="del_"+selection["id"])
             if st.button("刪除並重新驗證帳本",disabled=not confirm,key="del_btn"):
                 attempt(lambda:remove_event(m,selection["id"]),"紀錄已刪除，保留稽核軌跡")
@@ -350,10 +539,30 @@ else:
         try:
             restored=import_model(f.getvalue())
             st.info(f"已驗證：{len(restored['accounts'])} 個帳戶、{len(restored['events'])} 筆事件。尚未套用。")
-            if st.checkbox("確認還原會替換本次工作階段資料",key="restore_ok"):
-                if st.button("還原 V2 帳本",type="primary"):save(restored,"已還原 V2 帳本")
+            if st.checkbox("確認還原會替換本次工作階段資料",key="restore_ok_"+digest(f.getvalue())[:16]):
+                if st.button("還原 V2 帳本",type="primary"):attempt(lambda:restored,"已還原 V2 帳本")
         except (ValueError,KeyError,TypeError,ArithmeticError) as ex:st.error(str(ex))
     st.download_button("下載當前 V2 備份",export_model(m),"wealth_os_v2_demo.json","application/json",key="backup_dl")
+    st.divider();st.subheader("加密備份（選配）")
+    if available():
+        st.caption("使用 AES-GCM 與獨立密語，密語不會寫入帳本；遺忘則無法復原。僅限虛構資料。")
+        with st.form("encrypted_create",clear_on_submit=True):
+            secret=st.text_input("備份密語（至少 12 字元）",type="password")
+            secret2=st.text_input("再次輸入密語",type="password")
+            if st.form_submit_button("產生加密備份"):
+                try:
+                    if secret!=secret2:raise ValueError("兩次密語不一致")
+                    st.session_state.wo_encrypted=encrypt_backup(m,secret)
+                except ValueError as ex:st.error(str(ex))
+        if "wo_encrypted" in st.session_state:st.download_button("下載加密備份",st.session_state.wo_encrypted,"wealth_os_demo.wos","application/octet-stream")
+        ef=st.file_uploader("上傳加密備份",type=["wos"],key="backup_enc")
+        with st.form("encrypted_restore",clear_on_submit=True):
+            pw=st.text_input("解密密語",type="password")
+            ok=st.checkbox("確認以加密備份取代完整帳本")
+            if st.form_submit_button("解密、驗證並還原",disabled=not ef):
+                if ok:attempt(lambda:decrypt_backup(ef.getvalue(),pw),"已驗證並還原加密備份")
+                else:st.error("尚未確認還原")
+    else:st.info("目前部署未安裝選配 cryptography 元件；明文 JSON 僅限虛構資料。")
     st.divider();st.subheader("原網站備份相容性預覽")
     st.caption("僅上傳脫敏或示範 JSON。舊版持股沒有完整帳戶、期初現金及精確入出金，不能自動轉成正式帳本。")
     old=st.file_uploader("原版 JSON（唯讀）",type=["json"],key="legacy_view")
@@ -362,10 +571,16 @@ else:
             p=preview_legacy(old.getvalue());st.success("已辨識原版格式，未寫入新帳本")
             st.write("舊版金額欄位已轉為 TWD（元）供核對：");st.json(p["monthly"])
             st.write("持股明細");data(p["holdings"]);st.write("投資日誌");data(p["journal"]);st.write("貸款原始明細");st.json(p["loans"])
-            st.warning("下一版會建立可驗證遷移流程；此版請先用示範資料測試，勿直接匯入或重建真實財務。")
+            plan=migration_checklist(old.getvalue())
+            st.subheader("遷移試跑清單（0 筆已寫入）")
+            data(plan["holding_candidates"]);data(plan["loan_candidates"])
+            st.write("原始日誌筆數："+str(plan["journal_count"]))
+            for w in plan["warnings"]:st.warning(w)
+            st.download_button("匯出遷移核對清單",json.dumps(plan,ensure_ascii=False,indent=2).encode(),"legacy_migration_checklist.json","application/json")
+            st.caption("確認帳戶、日期、期初餘額、股數與來源後再另行建帳，不自動猜測或改寫舊版。")
         except (ValueError,KeyError,TypeError,ArithmeticError) as ex:st.error(str(ex))
     st.divider()
     st.subheader("建立全新模擬帳本")
     dt=st.date_input("期初日期",TODAY,key="new_open_date")
-    if st.checkbox("我確認清除目前模擬帳本，建立空白帳本",key="blank_ok"):
-        if st.button("建立空白模擬帳本"):save(base_model(dstr(dt)),"已建立空白模擬帳本")
+    if st.checkbox("我確認清除目前模擬帳本，建立空白帳本",key="blank_ok_"+epoch):
+        if st.button("建立空白模擬帳本"):attempt(lambda:base_model(dstr(dt)),"已建立空白模擬帳本")

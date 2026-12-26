@@ -3,17 +3,22 @@ import json
 import re
 from datetime import datetime, timezone
 from .ledger import digest, commit, num, day, symbol, uid, stringify
+from .household import ASSET_KINDS
 
 SCHEMAS={
  "交易": "date, kind (BUY/SELL), symbol (string), quantity (股數，不是張數), price (TWD/股), fee (TWD), tax (TWD), ref (成交識別碼，可空)",
  "期初持股": "symbol (string), quantity (股數), cost (每股含買進成本 TWD), price (期初每股市價 TWD)",
  "每月收支": "month (YYYY-MM), salary, rent, other_income, living, other_expense, debt_service, annual_reserve (全部 TWD)",
+ "實際收支": "month (YYYY-MM), salary, rent, other_income, living, other_expense, debt_service, annual_reserve (TWD；annual_reserve 為內部預留非支出)",
+ "家庭資產": "name, kind ("+"/".join(ASSET_KINDS)+"), value (家庭持有份額之毛額 TWD，保單須解約價值、非保額), date (YYYY-MM-DD)",
  "貸款／質押": "name, kind (房貸/信貸/股票質押/保單質押/其他), balance (餘額 TWD), rate (年利率百分比), monthly (月繳 TWD), date (餘額日期 YYYY-MM-DD), collateral (擔保品市值 TWD)"
 }
 FIELDS={
  "交易": ["date","kind","symbol","quantity","price","fee","tax"],
  "期初持股": ["symbol","quantity","cost","price"],
  "每月收支": ["month","salary","rent","other_income","living","other_expense","debt_service","annual_reserve"],
+ "實際收支": ["month","salary","rent","other_income","living","other_expense","debt_service","annual_reserve"],
+ "家庭資產":["name","kind","value","date"],
  "貸款／質押":["name","kind","balance","rate","monthly","date","collateral"]
 }
 def parse_draft(text, kind):
@@ -28,7 +33,10 @@ def parse_draft(text, kind):
     rows=[]
     for row in raw:
         x={k:row.get(k) for k in FIELDS[kind]}
-        if kind=="交易": x["ref"]=row.get("ref") or ""
+        # Never coerce a numeric ticker into a string after leading zero may be lost.
+        for k in ("symbol","name","kind","date","month"):
+            if k in x and x[k] is not None and not isinstance(x[k],str):x[k]=None
+        if kind=="交易": x["ref"]=row.get("ref") if isinstance(row.get("ref"),str) else ""
         rows.append(x)
     return rows
 def request_draft(image, mime, kind, key, model="gemini-2.5-flash"):
@@ -71,10 +79,15 @@ def apply_draft(m,kind,rows,sha,account=None):
                 if any(e["account"]==account and e["symbol"]==symbol(r["symbol"]) for e in n["opening_positions"]):
                     raise ValueError("已有同標的期初庫存；不可用截圖直接覆蓋")
                 n["opening_positions"].append(dict(r,account=account,symbol=symbol(r["symbol"])))
-        elif kind=="每月收支":
+        elif kind in ("每月收支","實際收支"):
+            table="budgets" if kind=="每月收支" else "actuals"
             for r in rows:
-                if any(b["month"]==r["month"] for b in n["budgets"]): raise ValueError("已有該月份預算，請使用手動編輯核對")
-                n["budgets"].append(r)
+                if any(b["month"]==r["month"] for b in n[table]): raise ValueError("已有該月份紀錄，請使用手動編輯核對")
+                n[table].append(dict(r,source="OCR:"+sha))
+        elif kind=="家庭資產":
+            for r in rows:
+                if any(a["name"]==r["name"] for a in n["assets"]): raise ValueError("已有同名資產；請先人工對帳，避免重複")
+                n["assets"].append(dict(r,id=uid(),source="OCR:"+sha))
         else:
             for r in rows:
                 if any(l["name"]==r["name"] and l["kind"]==r["kind"] for l in n["loans"]): raise ValueError("已有同名貸款，請在財務資料頁更新")

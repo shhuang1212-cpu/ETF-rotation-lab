@@ -9,7 +9,7 @@ import uuid
 
 D = Decimal
 ZERO = D("0")
-VERSION = 1
+VERSION = 2
 KINDS = {"BUY", "SELL", "DEPOSIT", "WITHDRAW", "DIVIDEND", "FEE", "TRANSFER", "SPLIT", "WATCH"}
 EMOTIONS = ["🙂 普通", "😄 樂觀", "😐 冷靜", "😟 擔心", "😨 恐慌", "🔥 FOMO", "😤 懊惱"]
 def num(value, name="數值", minimum=ZERO, positive=False):
@@ -37,13 +37,14 @@ def uid(): return uuid.uuid4().hex
 def stringify(n): return format(n,"f")
 def base_model(open_date):
     return {"schema_version":VERSION,"mode":"demo","opening_date":day(open_date),"accounts":[],
-        "opening_positions":[],"events":[],"quotes":[],"budgets":[],"loans":[],"documents":[],"audit":[]}
+        "opening_positions":[],"events":[],"quotes":[],"budgets":[],"loans":[],"documents":[],"audit":[],
+        "assets":[],"actuals":[],"cash_adjustments":[]}
 def audit(model, action, detail):
     model["audit"].append({"at":datetime.now(timezone.utc).isoformat(),"action":action,"detail":detail})
 def check_row(row, keys):
     if not isinstance(row,dict) or not set(keys)<=row.keys(): raise ValueError("資料欄位不完整")
 def validate_structure(m):
-    if not isinstance(m,dict) or m.get("schema_version")!=VERSION: raise ValueError("不支援的備份版本")
+    if not isinstance(m,dict) or type(m.get("schema_version")) is not int or m.get("schema_version")!=VERSION: raise ValueError("不支援的備份版本")
     if m.get("mode")!="demo": raise ValueError("此試用版僅允許模擬模式")
     day(m.get("opening_date"))
     for k in ("accounts","opening_positions","events","quotes","budgets","loans","documents","audit"):
@@ -84,11 +85,16 @@ def validate_structure(m):
         if l["kind"] not in ("房貸","信貸","股票質押","保單質押","其他"): raise ValueError("貸款類型無效")
         num(l["balance"],"本金餘額"); num(l["monthly"],"月繳金額"); num(l["collateral"],"擔保品帳面值")
         if num(l["rate"],"年利率")>100: raise ValueError("年利率不得大於 100%")
+        for k in ("institution","source"):
+            if k in l: clean_text(l[k],k,False)
+        if l.get("maturity"):day(l["maturity"])
     hashes=set()
     for doc in m["documents"]:
         check_row(doc,["sha256","kind","confirmed_at"])
         if not re.fullmatch(r"[a-f0-9]{64}",str(doc["sha256"])) or doc["sha256"] in hashes: raise ValueError("文件雜湊異常或重複")
         hashes.add(doc["sha256"])
+    from .household import validate_household
+    validate_household(m)
     return ids
 
 def replay(m, account=None):
@@ -240,24 +246,39 @@ def add_account(m,name,cash):
     if any(q["name"]==a["name"] for q in m["accounts"]): raise ValueError("帳戶名稱重複")
     return commit(m,"新增帳戶",lambda n:n["accounts"].append(a),a["name"])
 def upsert(m, table, row, key):
+    before=next((deepcopy(x) for x in m[table] if tuple(x[k] for k in key)==tuple(row[k] for k in key)),None)
     def apply(n):
         n[table]=[x for x in n[table] if tuple(x[k] for k in key)!=tuple(row[k] for k in key)]
         n[table].append(deepcopy(row))
-    return commit(m,"更新 "+table,apply,str([row[k] for k in key]))
+    return commit(m,"更新 "+table,apply,{"key":[row[k] for k in key],"before":before})
 def remove_event(m,eid):
     if not any(e["id"]==eid for e in m["events"]): raise ValueError("查無紀錄")
     old=next(e for e in m["events"] if e["id"]==eid)
+    if "cash_asset_id" in old: raise ValueError("銀行連動紀錄不可直接刪除；請新增反向異動並註明更正原因")
     return commit(m,"刪除紀錄",lambda n:n.update(events=[e for e in n["events"] if e["id"]!=eid]),deepcopy(old))
 def budget_summary(b):
     income=sum((num(b[k]) for k in ("salary","rent","other_income")),ZERO)
     expense=sum((num(b[k]) for k in ("living","other_expense","debt_service","annual_reserve")),ZERO)
     return {"income":income,"expense":expense,"remaining":income-expense,"savings_rate":(income-expense)/income if income else None}
 def export_model(m):
-    replay(m); return json.dumps(m,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8")
+    replay(m)
+    raw=json.dumps(m,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8")
+    if len(raw)>5_000_000:raise ValueError("帳本超過 5 MB，停止儲存以避免無法還原")
+    return raw
+def migrate_model(m):
+    if isinstance(m,dict) and type(m.get("schema_version")) is int and m.get("schema_version")==1:
+        # No inference: preserve all prior ledger records, new categories remain empty.
+        m=deepcopy(m)
+        if any(k in m for k in ("assets","actuals","cash_adjustments")):
+            raise ValueError("舊版備份包含未知新欄位")
+        m.update(schema_version=VERSION,assets=[],actuals=[],cash_adjustments=[])
+    replay(m)
+    return m
+
 def import_model(raw):
     if len(raw)>5_000_000: raise ValueError("備份超過 5 MB")
     m=json.loads(raw.decode("utf-8-sig"))
-    replay(m); return m
+    return migrate_model(m)
 def digest(b): return hashlib.sha256(b).hexdigest()
 
 def demo_model():
@@ -269,5 +290,7 @@ def demo_model():
       {"id":"demo-buy2","date":"2026-12-22","account":"B","kind":"BUY","symbol":"DEMO","quantity":"200","price":"95","fee":"0","tax":"0","emotion":"🙂 普通","reason":"示範分批","strategy":"系統訊號","source":"模擬"},
       {"id":"demo-sell","date":"2026-12-24","account":"A","kind":"SELL","symbol":"DEMO","quantity":"1000","price":"120","fee":"0","tax":"0","emotion":"😄 樂觀","reason":"示範全部賣出，現金保留券商","strategy":"再平衡","source":"模擬"}]
     m["budgets"]=[{"month":"2026-12","salary":"120000","rent":"15000","other_income":"0","living":"48000","other_expense":"8000","debt_service":"25000","annual_reserve":"6000"}]
+    m["assets"]=[{"id":"bank-demo","name":"示範活存","kind":"銀行活存","value":"500000","date":"2026-12-25","source":"虛構銀行快照"},
+        {"id":"home-demo","name":"示範自住房","kind":"自住房產","value":"5000000","date":"2026-12-25","source":"虛構估值"}]
     m["loans"]=[{"id":"loan-demo","name":"示範房貸","kind":"房貸","balance":"3000000","rate":"2.2","monthly":"25000","date":"2026-12-25","collateral":"5000000"}]
     replay(m); return m

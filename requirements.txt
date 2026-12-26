@@ -6,3 +6,5 @@ plotly
 google-genai
 gspread
 google-auth
+
+cryptography>=43
