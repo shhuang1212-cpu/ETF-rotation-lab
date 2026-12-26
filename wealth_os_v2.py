@@ -21,6 +21,8 @@ from wealth_os.household import (ASSET_KINDS,CASH_KINDS,household_summary,cash_b
     save_asset,remove_asset,add_cash_adjustment,actual_summary)
 from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
 from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
+from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
+    request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
 
 st.set_page_config(page_title="AI 家庭財富管理中樞 V2",page_icon="◆",layout="wide")
 TODAY=datetime.now(timezone(timedelta(hours=8))).date()
@@ -135,7 +137,7 @@ def save(n,msg):
         st.session_state.wo_revision=rev
     st.session_state.wo_model=n;st.session_state.wo_flash=msg
     st.session_state.wo_epoch=st.session_state.get("wo_epoch",0)+1
-    st.session_state.pop("wo_draft",None)
+    st.session_state.pop("wo_draft",None);st.session_state.pop("wo_trade_batch",None)
     st.session_state.pop("wo_encrypted",None)
     st.rerun()
 def attempt(fn,msg):
@@ -156,7 +158,7 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.2.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.3.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
     page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","匯入與備份"],label_visibility="collapsed")
@@ -171,7 +173,7 @@ with st.sidebar:
                 st.session_state.wo_model=result[0] if result else demo_model()
                 st.session_state.wo_revision=result[1] if result else None
                 st.session_state.wo_epoch=st.session_state.get("wo_epoch",0)+1
-                st.session_state.pop("wo_draft",None);st.session_state.pop("wo_encrypted",None)
+                st.session_state.pop("wo_draft",None);st.session_state.pop("wo_trade_batch",None);st.session_state.pop("wo_encrypted",None)
                 st.rerun()
             except SessionExpired:st.session_state.clear();st.rerun()
             except StoreError as ex:st.error(str(ex))
@@ -234,6 +236,103 @@ def ocr_panel(kind,key):
                     save(new,"截圖資料已確認寫入帳本")
                 except (ValueError,TypeError,KeyError,ArithmeticError) as ex: st.error(str(ex))
 
+def trade_batch_panel():
+    with st.expander("✦ 批次成交匯入｜AI 截圖／CSV",expanded=True):
+        st.caption("成交證據 → 欄位核對 → 帳本預演 → 人工確認。只限虛構資料；不送出委託、不自動改庫存。")
+        if not A:st.info("請先建立券商帳戶。");return
+        method=st.radio("匯入方式",["CSV 範本（免 AI 金鑰）","AI 成交截圖"],horizontal=True,key="batch_method")
+        is_ai=method=="AI 成交截圖"
+        acct=account_picker("本批預設券商帳戶（可逐列修改）","batch_account")
+        st.download_button("下載雙筆虛構成交 CSV",DEMO_CSV.encode("utf-8-sig"),"demo_trades_phase13.csv","text/csv",key="trade_template")
+        files=st.file_uploader("選擇最多 5 個檔案／合計 100 筆",type=["png","jpg","jpeg","webp"] if is_ai else ["csv"],accept_multiple_files=True,key="trade_files_"+str(is_ai))
+        consent=True;api_key=""
+        if is_ai:
+            consent=st.checkbox("截圖只含虛構／脫敏資料，同意傳給 Gemini API",key="trade_consent")
+            api_key=st.text_input("Gemini 專用測試 API Key（僅本工作階段）",type="password",key="trade_api")
+            st.caption("同一張圖可含多筆已成交買賣；未成交、委託或不明數量必須排除或核對。")
+        file_hashes=tuple(digest(f.getvalue()) for f in files)
+        signature=(method,acct,file_hashes,epoch)
+        if st.button("建立待核對草稿",type="primary",disabled=not(files and consent and (not is_ai or api_key)),key="batch_build"):
+            st.session_state.pop("wo_trade_batch",None)
+            try:
+                if len(files)>5 or len(set(file_hashes))!=len(files):raise ValueError("每批最多 5 個不重複檔案")
+                rows=[];skipped=[]
+                known={d["sha256"] for d in m["documents"]}
+                # Validate every input before OCR calls; no partial import on provider error.
+                for f in files:
+                    raw=f.getvalue()
+                    if is_ai:image_mime(raw)
+                    elif len(raw)>2_000_000:raise ValueError("CSV 超過 2 MB")
+                with st.spinner("辨識／驗證檔案，尚未入帳…"):
+                    for i,f in enumerate(files,1):
+                        raw=f.getvalue()
+                        if digest(raw) in known:
+                            skipped.append(f"檔案 {i} 已確認過，未再次辨識");continue
+                        extracted=request_trade_draft(raw,api_key) if is_ai else parse_trade_csv(raw)
+                        if not extracted:
+                            skipped.append(f"檔案 {i} 沒有可辨識成交");continue
+                        rows.extend(stage_rows(extracted,raw,"OCR" if is_ai else "CSV",acct))
+                        if len(rows)>100:raise ValueError("每批合計不可超過 100 筆")
+                if rows:
+                    for i,row in enumerate(rows,1):row["order"]=i
+                    st.session_state.wo_trade_batch={"sig":signature,"rows":rows,"id":uid(),"notices":skipped}
+                else:st.warning("；".join(skipped) or "無可核對紀錄")
+            except (ValueError,TypeError,ArithmeticError,UnicodeError,csv.Error) as ex:
+                st.error("未建立草稿：請核對檔案格式、筆數或辨識結果。未入帳。")
+            except Exception:
+                st.error("辨識服務未完成。請檢查金鑰、額度或供應商；本批未入帳。")
+        draft=st.session_state.get("wo_trade_batch")
+        if not draft or draft["sig"]!=signature or not consent:return
+        for note in draft["notices"]:st.warning(note)
+        st.info("以下是草稿，不是成交證明。空白費稅須核對後填 0 或實際金額，標的代號須保留前導零。")
+        st.caption("一張台股=1,000 股；UNIT 選 LOT 由程式換算。金額為每股／單位 TWD。請按同日實際成交先後調整順序；同日既有紀錄先處理。若與既有成交的順序有衝突，請先更正帳本。")
+        cols=["include","order","account","date","kind","symbol","quantity","unit","price","fee","tax","currency","status","ref","gross_reported","net_reported","distinct","emotion","strategy","funding","reason","review"]
+        labels={"date":"日期","symbol":"代號","quantity":"數量","price":"單價","fee":"手續費","tax":"證交稅","ref":"成交序號","gross_reported":"畫面成交額","net_reported":"畫面實收付","reason":"買賣理由","review":"事後檢討"}
+        account_labels={k:f"{v} · {k[:8]}" for k,v in A.items()}
+        table=pd.DataFrame([{k:(account_labels[r[k]] if k=="account" else r[k]) for k in cols} for r in draft["rows"]])
+        cc={k:st.column_config.TextColumn(v) for k,v in labels.items()}
+        cc.update(include=st.column_config.CheckboxColumn("納入"),order=st.column_config.NumberColumn("同日順序",min_value=1,max_value=10000,step=1,format="%d"),
+            account=st.column_config.SelectboxColumn("券商",options=list(account_labels.values())),
+            kind=st.column_config.SelectboxColumn("動作",options=["","BUY","SELL"]),
+            unit=st.column_config.SelectboxColumn("單位",options=["","SHARE","LOT","FUND_UNIT"]),
+            currency=st.column_config.SelectboxColumn("幣別",options=["","TWD"]),
+            status=st.column_config.SelectboxColumn("成交狀態",options=["","FILLED","UNFILLED"]),
+            distinct=st.column_config.CheckboxColumn("核對不同成交序號"),
+            emotion=st.column_config.SelectboxColumn("心情",options=[""]+EMOTIONS),
+            strategy=st.column_config.SelectboxColumn("交易類型",options=list(STRATEGIES)),
+            funding=st.column_config.SelectboxColumn("資金來源",options=list(FUNDING)))
+        # Normalize unknown OCR categorical outputs to blank in the editor.
+        for k,opts in {"kind":["","BUY","SELL"],"unit":["","SHARE","LOT","FUND_UNIT"],"currency":["","TWD"],"status":["","FILLED","UNFILLED"],"emotion":[""]+EMOTIONS,"strategy":STRATEGIES,"funding":FUNDING}.items():
+            table[k]=table[k].map(lambda x:x if x in opts else "")
+        edited=st.data_editor(table,hide_index=True,num_rows="fixed",column_config=cc,use_container_width=True,key="batch_editor_"+draft["id"])
+        accounts_by_name={v:k for k,v in account_labels.items()}
+        rows=[]
+        for original,edit in zip(draft["rows"],edited.to_dict("records")):
+            row=dict(original)
+            for k,v in edit.items():
+                if k=="account":row[k]=accounts_by_name.get(v,"")
+                elif k in ("include","distinct"):row[k]=False if pd.isna(v) else bool(v)
+                elif k=="order":row[k]=0 if pd.isna(v) else int(v)
+                else:row[k]="" if pd.isna(v) else str(v).strip()
+            rows.append(row)
+        p=preview_batch(m,rows,dstr(TODAY))
+        data(p["statuses"])
+        if p["errors"]:
+            for err in p["errors"]:st.error(err)
+        else:
+            before=replay(m);after=p["after"]
+            st.success("帳本預演通過，尚未寫入。")
+            metrics([("本批成交筆數",str(len(p["events"]))),("預演券商現金",money(after["cash"])),
+                ("預演投資淨值",money(after["nav"])),("新增已實現損益",money(after["realized"]-before["realized"]))])
+            if not after["linked"]:st.warning("部分歷史收盤價缺漏，請補行情；不會以成交價代替收盤價。")
+        if any(not row["include"] for row in rows):
+            st.warning("排除的列不會寫入。已採用的檔案會登記雜湊並禁止重複匯入，後續漏單請人工核對後手動新增。")
+        # Confirmation is bound to the exact reviewed payload, rather than stale checkbox.
+        fingerprint=digest(json.dumps(rows,sort_keys=True,ensure_ascii=False).encode())[:20]
+        confirmed=st.checkbox("已逐筆確認成交狀態、券商、日期、數量／單位、費稅及排除列",key="batch_confirm_"+draft["id"]+fingerprint)
+        if st.button("確認整批入帳並更新總覽",type="primary",disabled=bool(p["errors"]) or not confirmed,key="batch_apply"):
+            attempt(lambda:apply_batch(m,rows,dstr(TODAY)),"批次交易已入帳，持股、現金、淨值、損益與總覽已同步重算")
+
 def chart(r):
     curve=r["curve"]; tr=r["trades"]
     fig=make_subplots(rows=3,cols=1,shared_xaxes=True,vertical_spacing=.085,row_heights=[.43,.25,.32],
@@ -261,7 +360,7 @@ def chart(r):
     st.caption("買進向上、賣出向下。紅色＝正、綠色＝負，灰色＝未知／零；買進為後續價格變化（非持倉已實現報酬），賣出為扣費稅後實現報酬。缺價則中斷淨值與回撤，不以未來價格補值。")
 
 if page=="家庭財富總覽":
-    title("家庭財富總覽","Phase 1.2｜財務總帳、資產負債與資金連動")
+    title("家庭財富總覽","Phase 1.3｜投資日誌、批次成交匯入與財務總帳連動")
     h=household_summary(m);r=h["investment"]
     metrics([("已登記資產毛額",money(h["registered_gross"])),("已登記負債",money(h["registered_debt"])),
              ("已登記淨資產",money(h["registered_net"])),("金融資產毛額",money(h["financial_gross"]))])
@@ -506,18 +605,63 @@ elif page=="投資日誌":
                 if st.form_submit_button("確認新增紀錄",type="primary"):
                     if kind=="SPLIT" and not row["reason"].strip():st.error("需填寫分割官方資料來源")
                     else:attempt(lambda:add_event(m,row),"交易／資金異動成功，總帳已重新計算")
-    ocr_panel("交易","ocr_trade")
+    trade_batch_panel()
+    st.subheader("歷史淨值、回撤與買賣點")
     chart(r)
-    st.subheader("投資日誌表")
+    with st.expander("行情完整度｜缺價檢查"):
+        missing=[{"日期":v["date"],"缺少收盤價":", ".join(v["missing"])} for v in r["curve"] if v["missing"]]
+        st.caption(f"已有 {len(r['curve'])} 個帳本估值日，{len(missing)} 日存在持股缺價。非所有交易日，非即時行情。")
+        data(missing)
+        st.caption("請到「編輯財務資料 → 持股／行情」補入未還原收盤價 CSV；不得拿成交價或未來價格填補。")
+    st.subheader("投資日誌表與行為複盤")
+    st.caption("圖表顯示上方所選帳戶全部歷史；下列篩選僅影響明細、統計及匯出。")
+    trades=r["trades"]
+    a,b,c=st.columns(3)
+    with a:
+        period=st.selectbox("日期區間",["全部","近 30 日","近 90 日","近 180 日","自訂"])
+    with b:
+        syms=st.multiselect("標的（空白＝全部）",sorted({t["symbol"] for t in trades}))
+    with c:
+        actions=st.multiselect("動作（空白＝全部）",["BUY","SELL","WATCH"],format_func=lambda x:{"BUY":"買進","SELL":"賣出","WATCH":"觀望"}[x])
+    a,b=st.columns(2)
+    with a:
+        moods=st.multiselect("心情（空白＝全部）",EMOTIONS+["未填"])
+    with b:
+        note_filter=st.selectbox("筆記狀態",["全部","未填理由","未填事後檢討","未填心情"])
+    if period=="自訂":
+        a,b=st.columns(2)
+        with a: start=st.date_input("開始",date.fromisoformat(m["opening_date"]),key="journal_start")
+        with b: end=st.date_input("結束",TODAY,key="journal_end")
+    else:
+        end=TODAY
+        start=date.fromisoformat(m["opening_date"]) if period=="全部" else TODAY-timedelta(days={"近 30 日":29,"近 90 日":89,"近 180 日":179}[period])
+    if start>end:st.warning("開始日期不可晚於結束日期")
+    filtered=[t for t in trades if dstr(start)<=t["date"]<=dstr(end) and (not syms or t["symbol"] in syms)
+        and (not actions or t["kind"] in actions) and (not moods or (t.get("emotion") or "未填") in moods)
+        and (note_filter=="全部" or not t.get({"未填理由":"reason","未填事後檢討":"review","未填心情":"emotion"}[note_filter],"").strip())]
+    js=journal_summary(filtered)
+    rate="—" if not js["sells"] else f"{js['wins']}/{js['sells']}（{js['wins']/js['sells']:.0%}）"
+    metrics([("成交／觀望",f"{js['trades']} / {js['watch']}"),("區間已實現損益",money(js["realized"])),
+        ("區間交易費稅",money(js["fees"])),("賣出盈利筆數／總筆數",rate)])
+    a,b=st.columns(2)
+    with a:
+        st.write("心情分布")
+        data([{"心情":k,"筆數":v} for k,v in js["emotions"].items()])
+    with b:
+        st.write("待補決策記錄")
+        st.write(f"未填理由 {js['missing_reason']} 筆 · 未填事後檢討 {js['missing_review']} 筆 · 未填心情 {js['missing_emotion']} 筆")
+        st.caption("心情由本人紀錄；不是心理診斷、績效預測或真實策略紀律評分。")
+    
     entries=[{"日期":t["date"],"帳戶":A[t["account"]],"動作":{"BUY":"買","SELL":"賣","WATCH":"觀望"}[t["kind"]],"標的":t["symbol"],
         "股數":t["quantity"],"價格":t["price"],"金額":t["gross"],"手續費":t["fee"],"稅":t["tax"],"已實現損益":t["pnl"],"已實現ROI%":t["roi"],
-        "買後價格變化%":t["price_change"],"心情":t["emotion"],"交易類型":t["strategy"],"資金來源":t["funding"],"理由":t["reason"],"事後檢討":t["review"],"成交序號":t["ref"]} for t in reversed(r["trades"])]
+        "買後價格變化%":t["price_change"],"心情":t["emotion"],"交易類型":t["strategy"],"資金來源":t["funding"],"理由":t["reason"],"事後檢討":t["review"],"成交序號":t["ref"],"來源":t["source"]} for t in reversed(filtered)]
     data(entries)
-    if entries:st.download_button("匯出投資日誌 CSV",csv_safe(entries),"journal_v2.csv","text/csv")
+    if entries:st.download_button("匯出篩選後投資日誌 CSV",csv_safe(entries),"journal_v2.csv","text/csv")
     with st.expander("資金／交易帳本及事後檢討"):
         data(r["ledger"])
         available=[e for e in m["events"] if scope=="all" or e["account"]==scope]
         if available:
+            st.caption("在下方選擇紀錄補填心情、理由與事後檢討。")
             selection=st.selectbox("選擇紀錄",available,format_func=lambda e:f"{e['date']} · {A[e['account']]} · {e['kind']} · {e.get('symbol','')} · {e['id'][:8]}")
             with st.form("journal_note_"+selection["id"]+epoch):
                 reason=st.text_area("買賣理由",selection.get("reason",""),max_chars=1000)
