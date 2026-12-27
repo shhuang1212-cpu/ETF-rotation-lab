@@ -5,7 +5,7 @@ from pathlib import Path
 HAS_UI=all(importlib.util.find_spec(x) is not None for x in ('streamlit','plotly','pandas'))
 @unittest.skipUnless(HAS_UI,"Streamlit/Plotly not installed in offline environment")
 class StreamlitSmoke(unittest.TestCase):
-    def test_demo_six_pages(self):
+    def test_demo_seven_pages(self):
         from streamlit.testing.v1 import AppTest
         # Explicitly disable cloud configuration in this isolated test.
         root=Path(__file__).resolve().parents[1]
@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 

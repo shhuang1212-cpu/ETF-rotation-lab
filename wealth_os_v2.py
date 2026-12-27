@@ -25,6 +25,7 @@ from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,
     sample_goals,spend_scenario,committee_snapshot,GOAL_TYPES,GOAL_STATUS)
 from wealth_os.insurance import snapshot as insurance_snapshot, committee_facts as insurance_facts
 from wealth_os.insurance_ui import insurance_page
+from wealth_os.checkup_ui import checkup_page
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
     request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
 
@@ -162,10 +163,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.6.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.6.1</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -783,6 +784,8 @@ if page=="每月存股與 ETF 輪動":
     rotation_page()
 elif page=="家庭財富總覽":
     home_decision()
+elif page=="家庭財務健檢報告":
+    checkup_page(m,dstr(TODAY),metrics)
 
 elif page=="保險與家庭風險":
     insurance_page(m,dstr(TODAY),epoch,attempt,metrics,money)
