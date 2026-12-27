@@ -23,6 +23,8 @@ from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
 from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
 from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,remove_goal,mark_review,mark_handover,
     sample_goals,spend_scenario,committee_snapshot,GOAL_TYPES,GOAL_STATUS)
+from wealth_os.insurance import snapshot as insurance_snapshot, committee_facts as insurance_facts
+from wealth_os.insurance_ui import insurance_page
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
     request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
 
@@ -160,10 +162,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.4.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.5.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","保險與家庭風險","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -447,7 +449,7 @@ def goal_editor():
                 attempt(lambda:remove_goal(m,selection),"已移除規劃")
 
 def home_decision():
-    title("家庭財富與人生總覽","Phase 1.4｜財富階梯・家庭安全底線・人生目標")
+    title("家庭財富與人生總覽","Phase 1.5｜財富階梯・家庭安全底線・人生目標・保險風險")
     mode=st.radio("檢視方式",["專業量化視角","家庭白話視角"],horizontal=True,key="home_view")
     simple=mode=="家庭白話視角"
     st.caption("同一份帳本的兩種呈現方式；白話視角不是權限隔離，請勿用於公開個資。")
@@ -563,7 +565,7 @@ def home_decision():
                 else:st.info(msg)
             if not simple:
                 with st.expander("CFA Agent 未來串接資料"):
-                    st.json(committee_snapshot(s))
+                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY)))))
             st.caption("目前僅根據可重算規則列出缺口；不下單、不借款、不自動調整資產。")
     with right:
         with st.container(border=True):
@@ -584,6 +586,16 @@ def home_decision():
             st.caption("僅記錄人工檢核日期，不儲存帳密、不自動授權。加密交接 PDF 留待治理模組。")
             if st.button("標記今日已檢核交接清冊",key="handover_mark"):
                 attempt(lambda:mark_handover(m,dstr(TODAY)),"已記錄清冊人工檢核日期")
+    with st.container(border=True):
+        st.subheader("家庭保險風險摘要")
+        ins=insurance_snapshot(m,dstr(TODAY))
+        if not ins["policies"] and not ins["scenarios"]:
+            st.info("尚未建立保險規劃；請至「保險與家庭風險」建立虛構保單及保障情境。")
+        else:
+            metrics([("已登記保單",str(ins["policies"])+" 筆"),("已知年保費小計",money(ins["annual_known_premium"]) if ins["eligible"] else "待確認"),
+                     ("有試算缺口的情境",str(ins["positive_gaps"])+" 筆"),("待補資料情境",str(ins["pending_scenarios"])+" 筆")])
+            if ins["review_due"]:st.warning("保險規劃待人工檢視。")
+            st.caption("情境缺口不相加；未填資料不表示沒有風險。此摘要不改變淨資產或既有財務安全狀態。")
     decision_settings(s)
     with st.expander("資產負債原始構成與券商績效"):
         rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
@@ -599,6 +611,9 @@ def home_decision():
 
 if page=="家庭財富總覽":
     home_decision()
+
+elif page=="保險與家庭風險":
+    insurance_page(m,dstr(TODAY),epoch,attempt,metrics,money)
 
 elif page=="編輯財務資料":
     title("編輯財務資料","所有金額以 TWD（元）、股數以股／基金單位計；目前不支援外幣。")

@@ -97,6 +97,8 @@ def validate_structure(m):
     validate_household(m)
     from .decision import validate_plan
     validate_plan(m)
+    from .insurance import validate_insurance
+    validate_insurance(m)
     return ids
 
 def replay(m, account=None):
