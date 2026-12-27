@@ -93,8 +93,8 @@ def dwz_page(m,today,epoch,attempt,metrics):
                         st.markdown(f"**{a}–{a+9} 歲**")
                         for x in items:
                             st.write(("⚠️ " if x["urgent"] else "")+x["name"])
-                            st.caption(x["status"]+"｜"+money(x["actual"] if x["status"]=="已完成" else x["cost"]))
-            table([{"體驗":x["name"],"類型":x["kind"],"最佳窗口":x["open"]+" ～ "+x["close"],"排程":x["scheduled"] or "未排程","截至窗口(日)":x["days"],"急迫度":round(x["urgency"],2),"記憶效用估計(點)":round(x["memory"],1),"狀態":("窗口已過／" if x["expired"] else "排程偏離窗口／" if x["late"] else "排程已過／" if x["missed"] else "待優先安排／" if x["urgent"] else "")+x["status"],"預估花費":money(x["cost"])} for x in rows])
+                            st.caption(x["status"]+"｜"+money(d.amount(x["actual"] if x["status"]=="已完成" else x["cost"])))
+            table([{"體驗":x["name"],"類型":x["kind"],"最佳窗口":x["open"]+" ～ "+x["close"],"排程":x["scheduled"] or "未排程","截至窗口(日)":x["days"],"急迫度":round(x["urgency"],2),"記憶效用估計(點)":round(x["memory"],1),"狀態":("窗口已過／" if x["expired"] else "排程偏離窗口／" if x["late"] else "排程已過／" if x["missed"] else "待優先安排／" if x["urgent"] else "")+x["status"],"預估花費":money(d.amount(x["cost"]))} for x in rows])
         else:st.info("尚無體驗，請新增時間桶。")
         st.caption("急迫度 = 體能依賴 × 同行時間依賴 ÷ max(1, 距截止日年數)。高急迫未妥善排程才提醒，不把尚未排程的願望算成既定支出。")
         with st.expander("新增／編輯體驗",expanded=not rows):
@@ -193,8 +193,8 @@ def dwz_page(m,today,epoch,attempt,metrics):
         report=[f"# {year} 年虛構記憶股息回顧","只包含人工登記體驗；非銀行對帳、非金錢報酬。"]
         for x in done:
             with st.container(border=True):
-                st.markdown("**"+x["name"]+"**");st.caption(x["completed"]+"｜"+money(x["actual"]));st.write(x["note"] or "尚未填寫回憶")
-            report.append(f"## {x['name']}\n{x['completed']}｜{money(x['actual'])}｜主觀效用 {x['memory']:.1f} 點\n{x['note']}")
+                st.markdown("**"+x["name"]+"**");st.caption(x["completed"]+"｜"+money(d.amount(x["actual"])));st.write(x["note"] or "尚未填寫回憶")
+            report.append(f"## {x['name']}\n{x['completed']}｜{money(d.amount(x['actual']))}｜主觀效用 {x['memory']:.1f} 點\n{x['note']}")
         st.download_button("下載年度記憶回顧（Markdown）","\n\n".join(report),f"dwz_memory_{year}_demo.md","text/markdown",key=key+"memorydownload")
     with tabs[3]:
         st.subheader("暖手傳承｜以贈與人與年度分開核對")
