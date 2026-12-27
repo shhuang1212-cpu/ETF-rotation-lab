@@ -199,10 +199,13 @@ def deduct(b,need):
         paid=np.minimum(b[:,j],left);b[:,j]-=paid;left-=paid
     return need-left
 
-def run(p,capital,draws=None,*,dynamic=True,shock_years=(),paths=PATHS):
+def run(p,capital,draws=None,*,dynamic=True,shock_years=(),paths=PATHS,extra_outflows=None,stop_contributions_age=None):
     validate(p);capital=f(capital)
     if not 0<=capital<=1e12:raise ValueError("起始資產超出範圍")
     a,r,e=p["current_age"],p["retire_age"],p["end_age"];n=integer(paths,1,100000)
+    extra={} if extra_outflows is None else extra_outflows
+    if not isinstance(extra,dict) or any(type(k) is not int or not a<=k<=e or not 0<=f(v)<=1e12 for k,v in extra.items()):raise ValueError("額外支出情境超出範圍")
+    stop=r if stop_contributions_age is None else integer(stop_contributions_age,a,r)
     if any(type(x) is not int or not 1<=x<=e-r+1 for x in shock_years):raise ValueError("股災情境超過退休年限")
     g=returns(p,n) if draws is None else np.asarray(draws,dtype=float)
     if g.shape!=(e-a+1,n,3) or not np.isfinite(g).all() or (g<0).any():raise ValueError("退休模擬報酬矩陣無效")
@@ -211,13 +214,16 @@ def run(p,capital,draws=None,*,dynamic=True,shock_years=(),paths=PATHS):
     prior_negative=np.zeros(n,dtype=bool);rows=[];ret_start=None;success30=None
     total_spend=np.zeros(n);cut_ever=np.zeros(n,dtype=bool);shortfall=np.zeros(n)
     initial=f(p["withdraw_rate"])/100
+    extra_ok=np.ones(n,dtype=bool);extra_paid_total=np.zeros(n);extra_shortfall=np.zeros(n)
     for i,age in enumerate(range(a,e+1)):
         retired=age>=r;annual_gross=g[i].copy()
         if retired and age-r+1 in shock_years:annual_gross[:,2]=.65
         real_gross=annual_gross/(1+infl)
+        extra_need=np.full(n,f(extra.get(age,0.)));extra_paid=np.zeros(n)
         if not retired:
             # Rebalance only the accumulation portfolio, contribution at start.
-            b=allocate(b.sum(axis=1)+f(p["annual_contribution"])+lump_at(p,age),p)
+            b=allocate(b.sum(axis=1)+(f(p["annual_contribution"]) if age<stop else 0.)+lump_at(p,age),p)
+            extra_paid=deduct(b,extra_need)
             b*=real_gross
             pay=np.zeros(n);inc_used=np.zeros(n);gap=np.zeros(n);budget=np.zeros(n);cut=np.zeros(n,dtype=bool);boost=cut.copy()
             inc=0.;source={}
@@ -239,6 +245,8 @@ def run(p,capital,draws=None,*,dynamic=True,shock_years=(),paths=PATHS):
             # Cash from nonportfolio income left unspent can be saved but does not
             # erase an earlier failure. No dividend distributed separately.
             b[:,0]+=np.maximum(0.,inc-budget)
+            # DWZ commitments are paid only after the baseline spending budget.
+            extra_paid=deduct(b,extra_need)
             intact&=gap<=.01
             essential_ok&=(inc_used+pay)>=essential-.01
             total_spend+=inc_used+pay;shortfall+=gap;cut_ever|=cut
@@ -253,18 +261,24 @@ def run(p,capital,draws=None,*,dynamic=True,shock_years=(),paths=PATHS):
                     refill=np.where(allowed,np.minimum(b[:,2],np.maximum(0.,next_need*years-b[:,j])),0.)
                     b[:,2]-=refill;b[:,j]+=refill
             if age==r+29:success30=float(intact.mean())
+        extra_gap=np.maximum(0.,extra_need-extra_paid);extra_ok&=extra_gap<=.01
+        extra_paid_total+=extra_paid;extra_shortfall+=extra_gap
         wealth=b.sum(axis=1);q=np.quantile(wealth,[.1,.5,.9])
         rows.append(dict(age=age,retired=retired,p10=float(q[0]),p50=float(q[1]),p90=float(q[2]),
             cash=float(np.median(b[:,0])),bond=float(np.median(b[:,1])),equity=float(np.median(b[:,2])),
             funded=float(intact.mean()),essential=float(essential_ok.mean()),portfolio=float(np.median(pay)),
             income_used=float(np.median(inc_used)),income=inc,sources=source,spend=float(np.median(budget)),
-            gap=float(np.median(gap)),cut=float(cut.mean()),boost=float(boost.mean())))
+            gap=float(np.median(gap)),cut=float(cut.mean()),boost=float(boost.mean()),
+            extra_paid=float(np.median(extra_paid)), extra_gap=float(np.median(extra_gap))))
     end=b.sum(axis=1);floor=f(p["terminal_floor"])
     return dict(paths=n,rows=rows,start=ret_start,survival30=success30,survival=float(intact.mean()),
         essential=float(essential_ok.mean()),floor_success=float((intact&(end>=floor-.01)).mean()),
         terminal_floor_only=float((end>=floor-.01).mean()),cut_ever=float(cut_ever.mean()),
         median_spending=float(np.median(total_spend)),median_shortfall=float(np.median(shortfall)),
-        terminal=np.quantile(end,[.1,.5,.9]).tolist(),shock_years=list(shock_years))
+        terminal=np.quantile(end,[.1,.5,.9]).tolist(),shock_years=list(shock_years),
+        extra_success=float(extra_ok.mean()),plan_success=float((intact&extra_ok).mean()),
+        plan_floor_success=float((intact&extra_ok&(end>=floor-.01)).mean()),
+        median_extra_paid=float(np.median(extra_paid_total)),median_extra_shortfall=float(np.median(extra_shortfall)))
 
 def buckets(p,capital,age=None,shock=35):
     """Single point mechanical bucket stress; market shock is equity-only."""

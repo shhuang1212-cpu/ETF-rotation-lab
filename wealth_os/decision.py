@@ -94,6 +94,7 @@ def fingerprint(m):
     if "property_plan" in m:raw["property_plan"]=m["property_plan"]
     if "tax_plan" in m:raw["tax_plan"]=m["tax_plan"]
     if "retirement_plan" in m:raw["retirement_plan"]=m["retirement_plan"]
+    if "dwz_plan" in m:raw["dwz_plan"]=m["dwz_plan"]
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 def save_policy(m,changes):
@@ -305,6 +306,8 @@ def decision_snapshot(m,today,month=None,basis="budget"):
         if result["status"]!="ready":result["spend_cap"]=None
     from .retirement import snapshot as retirement_snapshot
     result["retirement"]=retirement_snapshot(m,today,result)
+    from .dwz import snapshot as dwz_snapshot
+    result["dwz"]=dwz_snapshot(m,today,result)
     return result
 def spend_scenario(s,amount):
     amount=num(amount,"大額支出")
@@ -321,8 +324,9 @@ def committee_snapshot(s):
     """Versioned deterministic facts; no AI execution or approval."""
     from .tax import facts as tax_facts
     from .retirement import facts as retirement_facts
+    from .dwz import facts as dwz_facts
     return dict(version="decision-v1",status=s["status"],month=s["month"],basis=s["basis"],
         verified=s["reviewed"] and s["all_fresh"] and s["current_basis"],
         facts={k:None if s[k] is None else stringify(s[k]) for k in
           ("investable_net","expense","runway","spend_ref","fi_cover","pledge_ratio","goal_cash","goal_risk","urgent_gap","annual_gap")},
-        flags=deepcopy(s["flags"]),tax=tax_facts(s['tax']),retirement=retirement_facts(s["retirement"]))
+        flags=deepcopy(s["flags"]),tax=tax_facts(s['tax']),retirement=retirement_facts(s["retirement"]),dwz=dwz_facts(s["dwz"]))

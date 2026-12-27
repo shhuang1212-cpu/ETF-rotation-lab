@@ -111,6 +111,8 @@ def validate_structure(m):
     validate_tax(m)
     from .retirement import validate_retirement
     validate_retirement(m)
+    from .dwz import validate_dwz
+    validate_dwz(m)
     return ids
 
 def replay(m, account=None):

@@ -151,6 +151,11 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     else:retire_actions.append("至退休現金流與財富自由建立退休年齡、通膨、年金及報酬順序情境。")
     extra_ret=[_row("計畫退休年齡",str(ret["retire_age"])+" 歲"),_row("退休規劃情境所需本金",_fmt_money(rq["target"] if rq else None),"已假設清償全部登記負債"),_row("Coast FI 尚需本金",_fmt_money(rq["coast_gap"] if rq else None),"不再新增投資的確定性門檻")] if ret["configured"] else []
 
+    dwz=s["dwz"]
+    if dwz["configured"]:
+        extra_ret += [_row("DWZ 當季體驗預算",_fmt_money(dwz["quarter"]["target"]),"規劃金額，非已扣款"),
+                      _row("DWZ 急迫待安排體驗",str(dwz["urgent"])+" 項","自訂窗口，不代表健康預測")]
+        retire_actions.append("至人生管理頁核對時間桶、贈與及退休安全底線；不重複登記專款。")
     retirement=_section("retirement","財務自由與人生目標",[
         _row("扣目標專款後 FI 資產基礎",_fmt_money(s["fi_base"]),"情境基礎，不等於可立即變現金額"),
         _row("FI 目標資產情境",_fmt_money(s["fi_need"]),f"假設總報酬提領率 {s['withdraw_rate']*100:.2f}%；不另加股債息"),
