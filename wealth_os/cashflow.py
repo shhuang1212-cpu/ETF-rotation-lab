@@ -245,5 +245,6 @@ def decision_facts(s):
     a["month"]=s["month"];a["basis"]=s["basis"];a["annual_gap"]=str(s["annual_gap"])
     a["current_annual_gap"]=None if s["current_annual_gap"] is None else str(s["current_annual_gap"])
     a["month_metrics"]=None if not f else {k:None if f[k] is None else str(f[k]) for k in ("income","remaining","pcr","dti","sr")}
-    a["flags"]=[x for x in s["flags"] if x["code"] in ("CASHFLOW","CASHFLOW_POLICY","DEBT","ANNUAL_GAP","ANNUAL_DUE","ANNUAL_OVERDUE","OVERBOOK")]
+    a["tax_extra_monthly"]=str(s.get("tax",{}).get("extra_monthly",ZERO))
+    a["flags"]=[x for x in s["flags"] if x["code"] in ("CASHFLOW","CASHFLOW_POLICY","DEBT","ANNUAL_GAP","ANNUAL_DUE","ANNUAL_OVERDUE","OVERBOOK","TAX")]
     return a

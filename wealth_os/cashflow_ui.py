@@ -37,7 +37,7 @@ def cashflow_page(m,today,epoch,attempt,metrics):
     debts=debt_summary(model,today,s["policy"]["fresh_days"])
     tr=trend(model,today);life=lifestyle(model,today)
     ins=insurance_snapshot(model,today)
-    flags=[x for x in s["flags"] if x["code"] in ("CASHFLOW","CASHFLOW_POLICY","DEBT","ANNUAL_GAP","ANNUAL_DUE","ANNUAL_OVERDUE","OVERBOOK","FLOW","REVIEW","STALE")]
+    flags=[x for x in s["flags"] if x["code"] in ("CASHFLOW","CASHFLOW_POLICY","DEBT","ANNUAL_GAP","ANNUAL_DUE","ANNUAL_OVERDUE","OVERBOOK","FLOW","REVIEW","STALE","TAX")]
     if f:
         if any(x["level"]=="danger" for x in flags):st.error("🔴 已知現金流／專款缺口")
         elif any(x["level"]=="unknown" for x in flags):st.info("⚪ 盤點、時效或月份待確認")
@@ -101,6 +101,11 @@ def cashflow_page(m,today,epoch,attempt,metrics):
             pr=s["property"]
             metrics([("物業所選期參考淨租金",money(pr["reference"])),("家庭登記淨租金",money(pr["household_rent"])),("物業預估月修繕提撥",money(pr["monthly_reserve"]))])
             st.caption("物業淨租金在房貸與另列年度專款前；只對照，不覆寫家庭收支。工程年度專款請維護既有水庫。")
+        if s["tax"]["configured"] and s["tax"]["selected"]:
+            tx=s["tax"]["selected"]
+            st.subheader("年度報稅水庫核對")
+            metrics([("預估補繳",money(tx["due"])),("既有已預留",money(tx["reserved"])),("既有專款外追加月提撥參考",money(s["tax"]["extra_monthly"]))])
+            st.caption("有核對且時效內的估計，僅將既有年度專款未涵蓋金額加入當月預留需求；未變更實際月結或銀行。未連結同年度稅費水庫時先核對。")
         st.subheader("本期規則診斷")
         for fl in flags:getattr(st,{"danger":"error","warning":"warning","unknown":"info"}[fl["level"]])(fl["message"])
         if not flags:st.caption("已登記的現金流未觸發目前規則；不是財務安全保證。")

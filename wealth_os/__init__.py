@@ -1,2 +1,2 @@
-"""Family Wealth OS Phase 2.4 property operations pilot."""
-__version__ = "0.9.0"
+"""Family Wealth OS Phase 2.5 annual tax planning pilot."""
+__version__ = "0.10.0"

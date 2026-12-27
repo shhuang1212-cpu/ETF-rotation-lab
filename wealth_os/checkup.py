@@ -83,12 +83,16 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     debt_service=None if b is None else num(b["debt_service"])+s["debt_gap"]
     dti=_div(debt_service,income);sr=_div(net_cf,income)
     cash_complete=bool(current and income is not None and income>0 and s["expense"] is not None and s["expense"]>0)
-    cd=(net_cf is not None and net_cf<0) or (dti is not None and dti>D(".4")) or any(f["code"] in ("CASHFLOW_POLICY","ANNUAL_OVERDUE") and f["level"]=="danger" for f in s["flags"])
-    cw=(dti is not None and dti>D(".3")) or (sr is not None and sr<D(".3")) or bool(s["debt_gap"]) or bool(s["annual_gap"]) or any(f["code"] in ("CASHFLOW_POLICY","ANNUAL_GAP","ANNUAL_DUE") and f["level"]=="warning" for f in s["flags"])
+    cd=(net_cf is not None and net_cf<0) or (dti is not None and dti>D(".4")) or any(f["code"] in ("CASHFLOW_POLICY","ANNUAL_OVERDUE","TAX") and f["level"]=="danger" for f in s["flags"])
+    cw=(dti is not None and dti>D(".3")) or (sr is not None and sr<D(".3")) or bool(s["debt_gap"]) or bool(s["annual_gap"]) or any(f["code"] in ("CASHFLOW_POLICY","ANNUAL_GAP","ANNUAL_DUE","TAX") and f["level"]=="warning" for f in s["flags"])
     cash_actions=[]
     if not cash_complete:cash_actions.append("核對當月預算或上個完整月的實際月結；確認收入、支出和債務月繳完整。")
     if cd or cw:cash_actions.append("檢查家庭開支、年度大額預留與債務月繳，建立可核對的月度資金缺口。")
     cash_actions.append("確認保費是否已列入收支，不重複扣款。") if ins["policies"] else None
+    tax=s["tax"]["selected"]
+    if tax is not None:
+        cash_complete=cash_complete and tax["verified"]
+        if s["tax"]["flags"]:cash_actions.append("核對年度稅務估計與報稅專款，避免重複預留；正式稅額仍須另行複核。")
     cashflow=_section("cash","家庭現金流與負債負擔",[
         _row("家庭月收入",_fmt_money(income)),_row("月度必要支出（含預留）",_fmt_money(s["expense"]),"缺列債務月繳已保守補入"),
         _row("預留後月餘裕",_fmt_money(net_cf),"當月預算含必要追加預留；不等於實際投資入金"),
@@ -96,7 +100,7 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
         _row("預留後儲蓄率",_fmt_pct(sr),"餘裕／收入；30%示範檢核線"),
         _row("被動息收覆蓋率（規劃）",_fmt_pct(s["income_cover"]),"不含提領情境；息收未核對則未知"),
         _row("月度被動收入覆蓋率（收支拆分）",_fmt_pct(s["monthly_metrics"]["pcr"] if s["monthly_metrics"] else None),"使用所選月已登記分類，不重複加股息／債息"),
-        _row("已知年保費小計",_fmt_money(ins["annual_known_premium"] if ins["eligible"] else None),"不另行自動扣除")],
+        _row("已知年保費小計",_fmt_money(ins["annual_known_premium"] if ins["eligible"] else None),"不另行自動扣除")]+([_row("所得年度估計補退稅（負為退）",_fmt_money(tax["balance"]),str(tax["year"])+"年度有限範圍試算"),_row("報稅專款估計未備金額",_fmt_money(tax["gap"]),"僅與既有專款核對，未自動記帳")] if tax is not None else []),
         _state(cash_complete,cd,cw),cash_complete,cash_actions)
     # Aggregate repeated security codes across brokers. No fund constituent look-through.
     by_symbol=defaultdict(lambda:ZERO)

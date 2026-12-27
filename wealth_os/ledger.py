@@ -107,6 +107,8 @@ def validate_structure(m):
     validate_cashflow(m)
     from .property import validate_property
     validate_property(m)
+    from .tax import validate_tax
+    validate_tax(m)
     return ids
 
 def replay(m, account=None):
