@@ -162,10 +162,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.5.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.6.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","保險與家庭風險","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -449,7 +449,7 @@ def goal_editor():
                 attempt(lambda:remove_goal(m,selection),"已移除規劃")
 
 def home_decision():
-    title("家庭財富與人生總覽","Phase 1.5｜財富階梯・家庭安全底線・人生目標・保險風險")
+    title("家庭財富與人生總覽","Phase 2.1｜財富階梯・家庭安全底線・人生目標・保險風險")
     mode=st.radio("檢視方式",["專業量化視角","家庭白話視角"],horizontal=True,key="home_view")
     simple=mode=="家庭白話視角"
     st.caption("同一份帳本的兩種呈現方式；白話視角不是權限隔離，請勿用於公開個資。")
@@ -609,7 +609,179 @@ def home_decision():
         chart(r)
 
 
-if page=="家庭財富總覽":
+def rotation_draft_panel():
+    from wealth_os.rotation import rotation_state,ledger_hash,draft_status,reconcile_draft,reopen_draft
+    with st.expander("決策紀錄與買股打卡",expanded=False):
+        drafts=rotation_state(m)["drafts"];data([{"日期":x["date"],"帳戶":A.get(x["account"],x["account"]),"模式":x["mode"],"週期":x["period"],"狀態":x["status"],"明細":len(x["legs"]),"備註":x["note"]} for x in reversed(drafts)])
+        if drafts:
+            pick=st.selectbox("選擇決策草稿",list(reversed([x["id"] for x in drafts])),format_func=lambda i:next(f"{x['date']}｜{x['mode']}｜{x['status']}｜{x['id'][:8]}" for x in drafts if x["id"]==i),key="rot_draft_id")
+            d=next(x for x in drafts if x["id"]==pick)
+            data(d["legs"])
+            if d["ledger_hash"]!=ledger_hash(m) and d["status"] in ("待執行","稍後處理"):
+                st.warning("帳本或家庭政策已變更，原草稿條件可能失效；此處只能核對已發生的成交，不能視為最新清單。")
+            if d["status"] in ("待執行","稍後處理"):
+                st.caption("先到投資日誌用成交截圖或CSV完成確認入帳，再於此選擇對應成交。不會產生第二份成交。")
+                ev={e["id"]:e for e in m["events"] if e["kind"] in ("BUY","SELL") and e["account"]==d["account"] and e["date"]>=d["date"]}
+                matches=st.multiselect("核對已入帳成交",list(ev),format_func=lambda k:f"{ev[k]['date']} {ev[k]['symbol']} {ev[k]['kind']} {ev[k]['quantity']}股 · {k[:8]}",key="rot_match_"+pick+epoch)
+                if st.button("完成買賣打卡（核對實際股數）",key="rot_check_"+pick,disabled=not matches):
+                    attempt(lambda:reconcile_draft(m,pick,matches),"已核對成交，未重複入帳")
+                note=st.text_input("延後或取消原因",key="rot_note_"+pick,max_chars=500)
+                a,b=st.columns(2)
+                with a:
+                    if st.button("稍後處理",key="rot_later_"+pick):attempt(lambda:draft_status(m,pick,"稍後處理",note),"已標記稍後")
+                with b:
+                    if st.button("取消草稿",key="rot_cancel_"+pick):attempt(lambda:draft_status(m,pick,"已取消",note),"已取消草稿")
+            elif d["status"]=="已核對成交":
+                st.caption("若需修正原成交，先撤銷核對；不刪除成交本身。")
+                note=st.text_input("撤銷核對原因",key="rot_reopen_note_"+pick)
+                if st.button("撤銷核對",key="rot_reopen_"+pick,disabled=not note.strip()):
+                    attempt(lambda:reopen_draft(m,pick,note),"已解除草稿與成交關聯")
+
+
+def rotation_page():
+    from wealth_os.rotation import (rotation_state,policy_defaults,demo_policy,demo_market,parse_market_csv,market_scores,
+        simulate,schedule,ledger_preview,save_rotation_policy,save_draft,draft_status,reconcile_draft,reopen_draft,ROLES,policy_hash,ledger_hash)
+    title("每月存股與 ETF 輪動","Phase 2.1｜量化位階・預算控管・成交打卡")
+    st.caption("試用環境：只限虛構資料；所有清單均為研究／待執行草稿，非已成交、非即時行情。")
+    mode_ui=st.radio("操作模式",["虛構策略沙盒","連動帳本（封測）"],horizontal=True,key="rot_env")
+    sandbox=mode_ui=="虛構策略沙盒"
+    if not sandbox:rotation_draft_panel()
+    state=rotation_state(m);stored=state["policy"]
+    p=deepcopy(st.session_state.get("wo_sandbox_policy",demo_policy())) if sandbox else stored
+    # Use stable demo current-day cutoff; all prices remain explicitly synthetic.
+    cut=st.date_input("訊號截止日（僅使用前一日以前資料）",TODAY,max_value=TODAY,key="rot_cut") if sandbox else TODAY
+    asof=dstr(cut)
+    sched=schedule(p,asof)
+    mode=st.radio("決策節奏",["DCA","ROTATE"],horizontal=True,format_func=lambda x:"每月存股" if x=="DCA" else "雙週輪動",key="rot_mode")
+    st.caption(f"本月存股檢查日 {sched['dca_date']}｜下次雙週四 {sched['next_rotation']}（未整合交易所休市日，須本人確認）")
+    with st.expander("策略池與參數（先研究、後儲存）",expanded=not p["pool"]):
+        st.caption("預設權重沿用舊版 20週65%＋20月35%；價格 Z-score 與乖離率 Z-score 為不同模型。參數僅設定研究草稿，不會寫入原網站 app.py。")
+        with st.form("rot_policy_"+str(sandbox)+epoch+policy_hash(p)[:8]):
+            a,b,c=st.columns(3)
+            with a:
+                method=st.selectbox("S-Score 模型",["PRICE","BIAS"],index=["PRICE","BIAS"].index(p["method"]),format_func=lambda x:"價格20期Z（舊版口徑）" if x=="PRICE" else "均線乖離率滾動Z",key="rot_method_"+str(sandbox))
+                ww=st.number_input("20週權重 (%)",min_value=0.1,max_value=99.9,value=float(p["week_weight"]),step=5.0)
+                years=st.number_input("乖離率標準化年數",2,10,int(p["bias_years"]),step=1)
+                hot=st.number_input("過熱門檻",value=float(p["hot"]),step=.1)
+                cold=st.number_input("低位門檻",value=float(p["cold"]),step=.1)
+                deep=st.number_input("深跌門檻",value=float(p["deep"]),step=.1)
+            with b:
+                base=number("月存基準預算",p["base_budget"])
+                extra=number("超跌額外預算",p["extra_budget"])
+                trig=st.number_input("組合加碼觸發門檻",value=float(p["dca_trigger"]),step=.1)
+                step=st.number_input("單期單檔交易毛額上限（%）",.1,20.,float(p["step_pct"]),step=.5)
+                floor=st.number_input("戰術緩衝池底線 (%)",0.,100.,float(p["buffer_floor"]),step=1.)
+                cap=st.number_input("正二配置總上限 (%)",0.,20.,float(p["lever_cap"]),step=5.)
+            with c:
+                mintrade=number("最小成交金額",p["min_trade"],step=100)
+                fee=st.number_input("估計單邊手續費 (%)",0.,5.,float(p["fee_pct"]),step=.01,format="%.3f")
+                tax=st.number_input("估計賣出稅費 (%)",0.,5.,float(p["sell_tax_pct"]),step=.01,format="%.3f")
+                stale=st.number_input("行情時效（天）",1,14,int(p["stale_days"]))
+                anchor=st.date_input("雙週四錨點",date.fromisoformat(p["anchor"]))
+                dday=st.number_input("每月存股檢查日",1,28,int(p["dca_day"]))
+                maxsessions=st.number_input("每年輪動草稿週期上限",1,26,int(p["max_rotation_sessions"]))
+            st.caption("權重合計100%，恰有一檔 BUFFER；CORE 為原型核心、SAT 為衛星、LEVERAGED 為正二、BUFFER 為戰術緩衝。正二參考原型須列於同一池。自訂角色不等於市場風險已驗證。")
+            initial=p["pool"] or [dict(symbol="",role="CORE",target="0",floor="0",reference="")]
+            df=pd.DataFrame([dict(r,target=float(r["target"]),floor=float(r["floor"])) for r in initial])
+            ed=st.data_editor(df,num_rows="dynamic",hide_index=True,use_container_width=True,
+                column_config={"symbol":st.column_config.TextColumn("代號"),"role":st.column_config.SelectboxColumn("角色",options=list(ROLES),required=True),"target":st.column_config.NumberColumn("目標權重%",min_value=0,max_value=100),"floor":st.column_config.NumberColumn("個別底倉%",min_value=0,max_value=100),"reference":st.column_config.TextColumn("正二原型參考")},key="rot_pool_"+str(sandbox)+epoch)
+            if st.form_submit_button("儲存沙盒參數" if sandbox else "確認儲存帳本研究參數",type="primary"):
+                try:
+                    pool=[]
+                    for x in ed.to_dict("records"):
+                        sy="" if pd.isna(x["symbol"]) else str(x["symbol"]).strip().upper()
+                        if not sy:continue
+                        pool.append(dict(symbol=sy,role=str(x["role"]),target=str(x["target"]),floor=str(x["floor"]),reference="" if pd.isna(x["reference"]) else str(x["reference"]).strip().upper()))
+                    new=dict(p,pool=pool,method=method,week_weight=str(ww),month_weight=str(Decimal(100)-Decimal(str(ww))),bias_years=int(years),hot=str(hot),cold=str(cold),deep=str(deep),dca_trigger=str(trig),base_budget=str(base),extra_budget=str(extra),step_pct=str(step),buffer_floor=str(floor),lever_cap=str(cap),min_trade=str(mintrade),fee_pct=str(fee),sell_tax_pct=str(tax),stale_days=int(stale),anchor=dstr(anchor),dca_day=int(dday),max_rotation_sessions=int(maxsessions))
+                    if sandbox:
+                        from wealth_os.rotation import validate_policy
+                        validate_policy(new);st.session_state.wo_sandbox_policy=new;st.rerun()
+                    else:attempt(lambda:save_rotation_policy(m,new),"已儲存研究參數")
+                except (ValueError,TypeError,KeyError,ArithmeticError) as ex:st.error(str(ex))
+        if sandbox and st.button("回復沙盒四檔示範設定",key="rot_demo_reset"):
+            st.session_state.wo_sandbox_policy=demo_policy();st.rerun()
+    if not p["pool"]:
+        st.info("請先在策略參數設定標的與目標；不會擅自替你選擇 ETF。")
+        return
+    with st.expander("行情資料來源與校驗",expanded=True):
+        st.caption("statistical adj_close 必須為同一資料源已還原權息、分割的收盤價；close 為未還原每股收盤價，僅作試算股數。volume 請提供分割等值股數，無資料留空。")
+        st.download_button("下載完整虛構行情 CSV 範例",demo_market(asof),"rotation_demo_market.csv","text/csv",key="rot_sample")
+        f=st.file_uploader("上傳虛構日線 CSV（可選沙盒自動資料）",type=["csv"],key="rot_csv_"+str(sandbox))
+        verified=st.checkbox("確認來源、代號、還原權息／分割與資料日期；僅虛構測試",key="rot_market_confirm_"+str(sandbox)+("_"+digest(f.getvalue())[:12] if f else "_demo"),value=sandbox and f is None)
+        if not sandbox and not f:
+            st.info("帳本連動模式必須自行匯入已核對的虛構行情；不使用自動生成示範價。")
+            return
+        if not verified:
+            st.info("行情尚未確認，暫不產生訊號。");return
+        try:rows=parse_market_csv(f.getvalue() if f else demo_market(asof))
+        except (ValueError,TypeError,UnicodeError,csv.Error) as ex:st.error("行情驗證失敗："+str(ex));return
+        st.caption(f"已讀取 {len(rows):,} 列；不回寫券商估值，不在JSON備份內保存整段行情。歷史期間用週五／月末曆日代理，缺期拒算，不保證交易所假日完整。")
+    scores=market_scores(rows,p,asof)
+    if sandbox:
+        with st.expander("沙盒假設部位（與家庭帳本分離）"):
+            qty={}
+            for x in p["pool"]:
+                qty[x["symbol"]]=number(x["symbol"]+" 虛構股數",0 if x["role"]=="LEVERAGED" else 1000,key="rot_demo_qty_"+x["symbol"],step=100)
+            cash=number("沙盒現金／本期可投入預算",30000,key="rot_demo_cash")
+            lock=st.checkbox("模擬家庭風控否決",key="rot_demo_lock")
+        preview=simulate(p,scores,qty,str(cash),str(cash),mode,locked=lock)
+        st.caption("沙盒不連動家庭帳本，不可儲存成正式草稿。")
+    else:
+        if not A:st.info("請先建立券商帳戶");return
+        acct=account_picker("本次使用券商帳戶","rot_acct")
+        cash=number("本人確認本月尚未使用的新增資金（已在該券商）",0,key="rot_cash")
+        ins=insurance_snapshot(m,asof)
+        if ins["policies"] or ins["scenarios"]:
+            st.caption("保險已登記年保費小計："+(money(ins["annual_known_premium"]) if ins["eligible"] else "待確認")+"｜有缺口的試算情境 "+str(ins["positive_gaps"])+" 筆")
+            if ins["premium_unknown"] or ins["pending_scenarios"]:st.warning("保費或保障情境仍有待核對資料；不能視為完整。")
+            st.caption("保費可能已在家庭月度預算內，不重複扣款；請先核對其已保留，並留意保障情境缺口。")
+        confirm=st.checkbox("確認未另有專款／限制、保費及其他必要支出已保留，已核對交割與本月預算，不需借款或轉帳",key="rot_funding_"+ledger_hash(m)[:12]+str(acct)+str(cash)+mode)
+        preview=ledger_preview(m,p,rows,asof,acct,mode,str(cash),confirm)
+        h=decision_snapshot(m,asof)
+        st.caption("家庭風控狀態："+{"ready":"已登記條件達標","warning":"警戒","danger":"需檢視缺口","unknown":"資料待確認"}[h["status"]])
+        for reason in preview["guard"]:st.warning(reason)
+    avg=preview["average"]
+    metrics([("本期試算可用額度",money(preview["budget"])),("預估存股投入（含費）",money(preview["allocated"])),
+        ("風險標的加權 S","未確認" if avg is None else f"{avg:+.2f}"),("本期草稿明細",f"{len(preview['legs'])} 筆")])
+    left,right=st.columns([1.2,1])
+    with left:
+        st.subheader("價格位階與量能確認")
+        valid=[q for q in scores.values() if q.get("valid")]
+        if valid:
+            fig=go.Figure()
+            fig.add_vrect(x0=-3.5,x1=float(p["cold"]),fillcolor="#376a9c",opacity=.18,line_width=0)
+            fig.add_vrect(x0=float(p["hot"]),x1=3.5,fillcolor="#ca8f45",opacity=.17,line_width=0)
+            for x in [float(p["cold"]),0,float(p["hot"])]:fig.add_vline(x=x,line_dash="dot",line_color="#8797a8")
+            fig.add_trace(go.Scatter(x=[q["s"] for q in valid],y=[q["symbol"] for q in valid],mode="markers+text",
+                marker=dict(size=14,color=["#7cb9ed" if q["s"]<=float(p["cold"]) else "#e8b76b" if q["s"]>=float(p["hot"]) else "#98aaba" for q in valid]),
+                text=[f"{q['s']:+.2f}" for q in valid],textposition="top center",name="S",customdata=[[q["bias_w"]*100,q["bias_m"]*100,q["z_w"],q["z_m"]] for q in valid],hovertemplate="%{y}<br>S %{x:.2f}<br>20週乖離 %{customdata[0]:.2f}%<br>20月乖離 %{customdata[1]:.2f}%<br>週Z %{customdata[2]:.2f}<br>月Z %{customdata[3]:.2f}<extra></extra>"))
+            mx=max(3.5,max(abs(q["s"]) for q in valid)+.4)
+            fig.update_layout(height=max(250,60*len(valid)+100),xaxis=dict(range=[-mx,mx],title="S-Score（未截尾）"),template="plotly_dark",paper_bgcolor="#182534",plot_bgcolor="#182534",margin=dict(t=20,b=35,l=60,r=20),showlegend=False)
+            st.plotly_chart(fig,use_container_width=True,key="rot_score")
+        data([{"代號":q["symbol"],"資料狀態":"可算" if q["valid"] else q["reason"],"最新日期":q.get("date"),"週Z":q.get("z_w"),"月Z":q.get("z_m"),"S":q.get("s"),"20週均線下方":q.get("below_ma"),"日量Z":q.get("volume_d"),"週量Z":q.get("volume_w"),"月量Z":q.get("volume_m")} for q in scores.values()])
+        st.caption("週、月使用完整期間；量能為診斷，未通過量價／NRS／MPS 回測前不改變買賣。合成 S 非統計上精確單一標準差。")
+    with right:
+        st.subheader("本期調整草稿")
+        if mode=="DCA":st.caption("現況為池內證券權重；試算後含本期未投入現金，未建倉時允許初始配置。")
+        if preview["weights"]:
+            data([{"標的":x["symbol"],"角色":x["role"],"現況%":round(float(preview["weights"][x["symbol"]]),2),
+                "目標%":x["target"],"試算後%":round(float(preview["after_weights"][x["symbol"]]),2)} for x in p["pool"]])
+        for note in preview["notes"]:st.info(note)
+        legs=preview["legs"]
+        data([{"代號":l["symbol"],"動作":"買進" if l["side"]=="BUY" else "賣出","試算股數":l["qty"],"每股參考價":l["price"],"成交毛額":l["gross"],"估計費稅":l["cost"],"原因":l["reason"]} for l in legs])
+        if legs:
+            st.download_button("匯出未成交試算清單",csv_safe([dict(l,status="未成交／僅研究") for l in legs]),"etf_draft_not_executed.csv","text/csv",key="rot_export")
+        if not sandbox:
+            st.caption("現階段有質押本金即否決；正二新增只可在沙盒研究。輪動日及資金不足時不會建立待執行草稿。")
+            if st.button("建立待執行草稿（不改庫存）",key="rot_save",type="primary",disabled=not preview["permitted"]):
+                attempt(lambda:save_draft(m,p,rows,asof,acct,mode,str(cash),confirm),"已建立未成交草稿；帳本及庫存沒有改變")
+    st.caption("下一版將加入質押契約級壓力測試。NRS、MPS、VIX、關聯曝險、支撐壓力、即時行情與LINE尚未串接；目前不宣稱策略已通過樣本外回測。")
+
+
+
+if page=="每月存股與 ETF 輪動":
+    rotation_page()
+elif page=="家庭財富總覽":
     home_decision()
 
 elif page=="保險與家庭風險":

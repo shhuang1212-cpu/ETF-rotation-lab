@@ -5,7 +5,7 @@ from pathlib import Path
 HAS_UI=all(importlib.util.find_spec(x) is not None for x in ('streamlit','plotly','pandas'))
 @unittest.skipUnless(HAS_UI,"Streamlit/Plotly not installed in offline environment")
 class StreamlitSmoke(unittest.TestCase):
-    def test_demo_five_pages(self):
+    def test_demo_six_pages(self):
         from streamlit.testing.v1 import AppTest
         # Explicitly disable cloud configuration in this isolated test.
         root=Path(__file__).resolve().parents[1]
@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 
@@ -30,3 +30,21 @@ class StreamlitSmoke(unittest.TestCase):
         self.assertEqual(len(at.session_state["wo_model"]["insurance_plan"]["policies"]),1)
         at.radio[0].set_value("家庭財富總覽").run()
         self.assertFalse(at.exception)
+
+    def test_preserve_insurance_across_rotation(self):
+        from streamlit.testing.v1 import AppTest
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=30)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        at.radio[0].set_value("保險與家庭風險").run()
+        next(x for x in at.button if x.label=="載入虛構示範案例").click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual([x.label for x in at.tabs],["保障總覽","保單清冊","家庭風險試算"])
+        policy=at.session_state["wo_model"]["insurance_plan"]
+        at.radio[0].set_value("每月存股與 ETF 輪動").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state["wo_model"]["insurance_plan"],policy)
+        at.radio[0].set_value("保險與家庭風險").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state["wo_model"]["insurance_plan"],policy)

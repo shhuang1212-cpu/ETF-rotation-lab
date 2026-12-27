@@ -14,7 +14,7 @@ def field_value(x):return "" if x is None else str(x)
 
 def insurance_page(m,today,epoch,attempt,metrics,money):
     st.title("Insurance OS｜保險與家庭風險")
-    st.caption("保障需求、家庭財務情境與年度檢核｜專業學習／虛構資料封測")
+    st.caption("保障需求、家庭財務情境與保單核對｜虛構資料封測")
     st.warning("只可輸入虛構成員代號與模擬金額；禁止真實保單、姓名、身分證字號、病歷、聯絡方式。本頁不招攬、不比較特定商品、不判定理賠資格。")
     p=plan(m);s=snapshot(m,today)
     metrics([("保單清冊",str(s["policies"])+" 筆"),("待核對保單",str(s["pending_policies"])+" 筆"),
@@ -24,7 +24,7 @@ def insurance_page(m,today,epoch,attempt,metrics,money):
     if not p["policies"] and not p["scenarios"]:
         if st.button("載入虛構示範案例",key="ins_sample",type="primary"):
             attempt(lambda:load_sample(m,today),"已載入虛構保險示範")
-    overview,policies,scenarios,review=st.tabs(["保障總覽","保單清冊","家庭風險試算","年度健檢與學習"])
+    overview,policies,scenarios=st.tabs(["保障總覽","保單清冊","家庭風險試算"])
     with overview:
         st.subheader("五類保障情境")
         if not s["scenarios"]:st.info("請先建立一個成員的風險情境，系統不會將未填資料判定為零保障。")
@@ -93,6 +93,19 @@ def insurance_page(m,today,epoch,attempt,metrics,money):
                 attempt(action,"已更新虛構保單規劃")
         if key and st.checkbox("確認移除此虛構保單",key="ins_delete_policy_"+str(key)):
             if st.button("刪除保單紀錄",key="ins_del_policy"):attempt(lambda:remove(m,"policies",key),"已移除保單紀錄")
+        with st.expander("保單與保障資料核對・到期提醒"):
+            st.subheader("保單與保障資料核對")
+            st.write("最近人工檢視："+(s["review_date"] or "尚未記錄"))
+            if s["review_due"]:st.warning("保障資料待人工核對，或保險規劃已修改。")
+            if s["expiries"]:
+                st.warning("90 日內保障截止日：請人工查核續保／到期條件。")
+                st.dataframe(pd.DataFrame([{"成員":r["member"],"保單代號":r["label"],"截止日":r["end"]} for r in s["expiries"]]),hide_index=True)
+            check=st.checkbox("已核對虛構家庭需求、保障條款假設、保費與日期；沒有真實客戶資料",key="ins_review_confirm_"+epoch)
+            if st.button("標記今日完成情境檢視",disabled=not check,key="ins_mark_review"):
+                attempt(lambda:mark_review(m,today,check),"已記錄人工檢視日期")
+            st.caption("僅記錄保單與保障資料人工核對日期，不會自動通知或認定理賠。")
+        with st.expander("Insurance Agent 決策快照（未連接 LLM）"):
+            st.json(committee_facts(s))
     with scenarios:
         st.subheader("家庭風險壓力試算")
         st.caption("每個成員／事件獨立試算。需求＝每月淨缺口 × 月數＋額外一次性支出；扣除可動用資源與該事件可估計的定額給付。請勿重複計入房貸、教育費、保單給付或目標專款。")
@@ -120,24 +133,3 @@ def insurance_page(m,today,epoch,attempt,metrics,money):
             if st.button("刪除情境",key="ins_del_scenario"):attempt(lambda:remove(m,"scenarios",key),"已移除試算情境")
         with st.expander("情境設計指南"):
             st.markdown("""- **身故**：剩餘家庭生活差額、未重複計算的債務與教育需求。\n- **重大傷病**：停工後收入缺口、自付與照護支出。\n- **醫療**：特定事件自付額及所得中斷；實支實付依條款另行核對。\n- **失能**：照護與收入缺口期間，避免將月給付當作一次定額。\n- **長照**：照護費及家庭負擔，期間與服務需求由情境自行設定。""")
-    with review:
-        st.subheader("年度家庭保障檢視")
-        st.write("最近人工檢視："+(s["review_date"] or "尚未記錄"))
-        if s["review_due"]:st.warning("待安排年度檢視，或保險規劃已修改。")
-        if s["expiries"]:
-            st.warning("90 日內保障截止日：請人工查核續保／到期條件。")
-            st.dataframe(pd.DataFrame([{"成員":r["member"],"保單代號":r["label"],"截止日":r["end"]} for r in s["expiries"]]),hide_index=True)
-        check=st.checkbox("已核對虛構家庭需求、保障條款假設、保費與日期；沒有真實客戶資料",key="ins_review_confirm_"+epoch)
-        if st.button("標記今日完成情境檢視",disabled=not check,key="ins_mark_review"):
-            attempt(lambda:mark_review(m,today,check),"已記錄人工檢視日期")
-        st.caption("本頁只有人工檢視與到期提示，未傳送通知、未建立真實客戶 CRM 或使用醫療資料。")
-        st.subheader("2027 專業學習與產品路線")
-        st.table(pd.DataFrame([
-            ["Q1","人身保險業務員","保障需求、契約與條款、需求分析"],
-            ["Q2","財產保險業務員","家庭財產風險與檢視流程"],
-            ["Q3","理財規劃人員／投資型保險資格","家庭財務規劃、適合度與風險辨識"],
-            ["Q4","外幣保險資格／信託相關知識","匯率、傳承需求與法遵"]],columns=["建議階段","學習方向","網站下一步"]))
-        st.caption("為學習計畫，並非考試時程。請依公會／主管機關當期公告核對資格、測驗與登錄。")
-        st.markdown("[保險業務員管理規則](https://law.fsc.gov.tw/LawContent.aspx?id=FL006761) · [保險業招攬及核保理賠辦法](https://law.fsc.gov.tw/LawContent.aspx?id=FL006828) · [個人資料保護法](https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=I0050021)")
-        with st.expander("Insurance Agent 決策快照（未連接 LLM）"):
-            st.json(committee_facts(s))

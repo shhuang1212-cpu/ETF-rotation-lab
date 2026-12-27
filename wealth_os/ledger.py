@@ -99,6 +99,8 @@ def validate_structure(m):
     validate_plan(m)
     from .insurance import validate_insurance
     validate_insurance(m)
+    from .rotation import validate_rotation
+    validate_rotation(m)
     return ids
 
 def replay(m, account=None):
