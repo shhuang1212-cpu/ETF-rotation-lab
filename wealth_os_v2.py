@@ -26,6 +26,8 @@ from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,
 from wealth_os.insurance import snapshot as insurance_snapshot, committee_facts as insurance_facts
 from wealth_os.insurance_ui import insurance_page
 from wealth_os.checkup_ui import checkup_page
+from wealth_os.risk_ui import risk_page
+from wealth_os.risk import facts as risk_facts
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
     request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
 
@@ -163,10 +165,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.6.1</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.7.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -513,6 +515,9 @@ def home_decision():
             metrics([("合格現金（登記值）",money(s["cash"])),("已保留現金專款",money(s["goal_cash"])),
                      ("剩餘現金",money(s["free_cash"])),("防禦持倉折價後",money(s["safe_discounted"]))])
             st.caption("防禦池＝剩餘現金＋人工指定防禦資產折價後市值。自住房、保單及未確認可用的券商現金不計入。")
+            if s["risk"]["active"] or s["risk"]["configured"]:
+                metrics([("契約級最低維持率", "待確認" if s["risk"]["weakest"] is None else f'{s["risk"]["weakest"]:.1f}%'),("實質股票曝險", "待確認" if s["risk"]["leverage"] is None else f'{s["risk"]["leverage"]:.2f}x')])
+                st.caption("契約級試算與風控否決詳見「槓桿風險雷達與防禦緩衝池」。")
             st.write("每月必要支出（含預留）",money(s["expense"]))
             if s["runway"] is not None:
                 ratio=min(1.0,float(s["runway"]/num(v["runway_green"])))
@@ -566,7 +571,7 @@ def home_decision():
                 else:st.info(msg)
             if not simple:
                 with st.expander("CFA Agent 未來串接資料"):
-                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY)))))
+                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY))),risk=risk_facts(s["risk"])))
             st.caption("目前僅根據可重算規則列出缺口；不下單、不借款、不自動調整資產。")
     with right:
         with st.container(border=True):
@@ -773,15 +778,17 @@ def rotation_page():
         if legs:
             st.download_button("匯出未成交試算清單",csv_safe([dict(l,status="未成交／僅研究") for l in legs]),"etf_draft_not_executed.csv","text/csv",key="rot_export")
         if not sandbox:
-            st.caption("現階段有質押本金即否決；正二新增只可在沙盒研究。輪動日及資金不足時不會建立待執行草稿。")
+            st.caption("現階段有質押本金即否決；Phase 2.2 已有契約壓測，尚未驗證逐筆成交後維持率；正二新增只可在沙盒研究。輪動日及資金不足時不會建立待執行草稿。")
             if st.button("建立待執行草稿（不改庫存）",key="rot_save",type="primary",disabled=not preview["permitted"]):
                 attempt(lambda:save_draft(m,p,rows,asof,acct,mode,str(cash),confirm),"已建立未成交草稿；帳本及庫存沒有改變")
-    st.caption("下一版將加入質押契約級壓力測試。NRS、MPS、VIX、關聯曝險、支撐壓力、即時行情與LINE尚未串接；目前不宣稱策略已通過樣本外回測。")
+    st.caption("質押契約級壓力測試已於 Phase 2.2 獨立頁面提供。NRS、MPS、VIX、關聯曝險、支撐壓力、即時行情與LINE尚未串接；目前不宣稱策略已通過樣本外回測。")
 
 
 
 if page=="每月存股與 ETF 輪動":
     rotation_page()
+elif page=="槓桿風險雷達與防禦緩衝池":
+    risk_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭財富總覽":
     home_decision()
 elif page=="家庭財務健檢報告":

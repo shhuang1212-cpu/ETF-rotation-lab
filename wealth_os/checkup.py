@@ -57,10 +57,12 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     if not balance_complete:balance_actions.append("核對家庭資產、借款及緩衝池的完整性與估值日。")
     if s["runway"] is not None and s["runway"]<num(s["policy"]["runway_green"]):balance_actions.append("盤點可動用現金、目標專款及必要支出，重算護城河缺口。")
     if net is not None and gross>0 and net<=0:balance_actions.append("逐筆核對已登記負債與資產價值，確認淨值缺口。")
-    if s["pledge"]>0:balance_actions.append("核對每份質押契約及擔保品；契約級風控尚未開發。")
+    if s["pledge"]>0:
+        balance_actions.append("請至槓桿風險雷達核對契約、擔保品、壓力情境及補救容量。")
+        balance_complete=balance_complete and s["risk"]["mapped"] and not s["risk"]["unknown"]
     # Known exceptions appear even if review/freshness is missing, marked as snapshots.
-    bd=(net is not None and gross>0 and net<=0) or any(f["level"]=="danger" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","OVERBOOK"))
-    bw=any(f["level"]=="warning" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE")) or s["pledge"]>0
+    bd=(net is not None and gross>0 and net<=0) or any(f["level"]=="danger" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","OVERBOOK","RISK_CONTRACT"))
+    bw=any(f["level"]=="warning" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","RISK_CONTRACT")) or s["pledge"]>0
     balance=_section("balance","資產負債與安全準備",[
         _row("已登記資產毛額",_fmt_money(gross),"含券商現金；不追加擔保品或保險保額"),
         _row("已登記負債本金",_fmt_money(debt)),_row("已登記家庭淨資產",_fmt_money(net)),
@@ -68,7 +70,9 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
         _row("負債／資產比",_fmt_pct(debt_ratio)),_row("借款加權年利率",_fmt_pct(wacd),"依已登記本金與年利率"),
         _row("合格防禦池（扣現金專款）",_fmt_money(s["pool"]),"登記情境；待核對資格不代表可立即變現"),
         _row("護城河",_fmt_months(s["runway"]),f"自訂底線 {s['policy']['runway_red']} 月／目標 {s['policy']['runway_green']} 月"),
-        _row("股票質押本金",_fmt_money(s["pledge"])),_row("最低單筆質押快照",_fmt_pct(None if s["weakest"] is None else s["weakest"]/100),"不是券商追繳認定")],
+        _row("股票質押本金",_fmt_money(s["pledge"])),_row("最低單筆質押快照",_fmt_pct(None if s["weakest"] is None else s["weakest"]/100),"不是券商追繳認定"),
+        _row("契約級最低維持率",_fmt_pct(None if s["risk"]["weakest"] is None else s["risk"]["weakest"]/100),"含登記應計利息及擔保品認列率"),
+        _row("實質股票曝險倍數","待確認" if s["risk"]["leverage"] is None else f'{s["risk"]["leverage"]:.2f}x',"依人工輸入係數；未配置的標的不視為零")],
         _state(balance_complete,bd,bw),balance_complete,balance_actions,asset_rows)
     # Use the identical monthly budget or actual basis; adjust known omitted debt service only.
     f=s["flow"];b=next((x for x in m["budgets" if basis=="budget" else "actuals"] if x["month"]==s["month"]),None)

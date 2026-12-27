@@ -89,6 +89,7 @@ def fingerprint(m):
     for k in ("reviewed_date","reviewed_hash","handover_date"):p["policy"].pop(k,None)
     raw={k:m.get(k) for k in ("accounts","opening_positions","events","quotes","budgets","actuals","loans","assets","cash_adjustments")}
     raw["decision_plan"]=p
+    if "risk_plan" in m:raw["risk_plan"]=m["risk_plan"]
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 def save_policy(m,changes):
@@ -256,7 +257,7 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     monthly_room=None if bs is None else max(ZERO,bs["remaining"]-debt_gap)
     spend_cap=(min(spend_ref,monthly_room,max(ZERO,free_cash-required*num(v["runway_green"])))
                if status=="ready" and spend_ref is not None and monthly_room is not None else None)
-    return dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,
+    result=dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,
         investable_net=investable,ladder=ladder(net,v["thresholds"]),spend_ref=spend_ref,spend_cap=spend_cap,
         cash=cash,goal_cash=goal_cash,goal_risk=goal_risk,free_cash=free_cash,safe_value=safe_value,safe_discounted=safe_discounted,
         pool=pool,runway=runway,goal_rows=goal_rows,goal_overallocated=goal_overallocated,goal_unknown=goal_unknown,
@@ -265,6 +266,19 @@ def decision_snapshot(m,today,month=None,basis="budget"):
         fi_need=fi_need,fi_gap=fi_gap,rent=rent,extra_passive=extra,portfolio_income=div,withdraw_rate=rate,
         flags=flags,status=status,reviewed=reviewed,all_fresh=all_fresh,current_basis=current_basis,
         handover_age=handover_age,stale_cash=stale_cash,safe_missing=sorted(safe_missing))
+    from .risk import snapshot as risk_snapshot
+    risk=risk_snapshot(m,today,result)
+    result["risk"]=risk
+    # Preserve legacy no-pledge behavior until contract/exposure coverage is activated.
+    if pledge>0 or risk["configured"]:
+        for level,items in (("danger",risk["danger"]),("warning",risk["warnings"]),("unknown",risk["unknown"])):
+            for message in items:flag("RISK_CONTRACT",level,message)
+        if risk["safe_overlap"] or risk["layer2"] is None:
+            result.update(runway=None,pool=free_cash,safe_discounted=ZERO)
+        levels={x["level"] for x in flags}
+        result["status"]="danger" if "danger" in levels else "unknown" if "unknown" in levels else "warning" if "warning" in levels else "ready"
+        if result["status"]!="ready":result["spend_cap"]=None
+    return result
 def spend_scenario(s,amount):
     amount=num(amount,"大額支出")
     # Cash-only scenario; no sale, borrowing, pledged asset or earmark is assumed.
