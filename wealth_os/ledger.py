@@ -95,6 +95,8 @@ def validate_structure(m):
         hashes.add(doc["sha256"])
     from .household import validate_household
     validate_household(m)
+    from .decision import validate_plan
+    validate_plan(m)
     return ids
 
 def replay(m, account=None):

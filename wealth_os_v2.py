@@ -21,6 +21,8 @@ from wealth_os.household import (ASSET_KINDS,CASH_KINDS,household_summary,cash_b
     save_asset,remove_asset,add_cash_adjustment,actual_summary)
 from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
 from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
+from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,remove_goal,mark_review,mark_handover,
+    sample_goals,spend_scenario,committee_snapshot,GOAL_TYPES,GOAL_STATUS)
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
     request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
 
@@ -158,7 +160,7 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.3.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.4.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
     page=st.radio("選擇頁面",["家庭財富總覽","編輯財務資料","投資日誌","匯入與備份"],label_visibility="collapsed")
@@ -359,47 +361,244 @@ def chart(r):
     st.plotly_chart(fig,use_container_width=True)
     st.caption("買進向上、賣出向下。紅色＝正、綠色＝負，灰色＝未知／零；買進為後續價格變化（非持倉已實現報酬），賣出為扣費稅後實現報酬。缺價則中斷淨值與回撤，不以未來價格補值。")
 
-if page=="家庭財富總覽":
-    title("家庭財富總覽","Phase 1.3｜投資日誌、批次成交匯入與財務總帳連動")
-    h=household_summary(m);r=h["investment"]
-    metrics([("已登記資產毛額",money(h["registered_gross"])),("已登記負債",money(h["registered_debt"])),
-             ("已登記淨資產",money(h["registered_net"])),("金融資產毛額",money(h["financial_gross"]))])
-    st.caption(f"各項快照日期：{h['oldest'] or '未登記'} ～ {h['newest'] or '未登記'}｜盤點值非即時行情，不表示全戶資料已完整；金融資產含券商及銀行，未扣債務與專款。")
-    if r["missing"]:st.warning("券商估值缺漏，總資產／淨資產暫不計算："+", ".join(r["missing"]))
-    left,right=st.columns([1.2,1])
+def display_ratio(x):
+    return "未確認" if x is None else f"{float(x)*100:.1f}%"
+def display_months(x):
+    return "未確認" if x is None else f"{float(x):.1f} 個月"
+def decision_settings(s):
+    v=s["policy"];p=planner(m);pending=p["goals"]
+    with st.expander("設定家庭決策參數與資料完整性"):
+        st.caption("此處設定為本家庭的試算政策，不代表法定追繳線或投資標準。金額為 TWD。")
+        eligible_positions={(x["account"],x["symbol"]):x for x in s["household"]["investment"]["positions"]}
+        selected={(x["account"],x["symbol"]) for x in v["safe_positions"]}
+        choices=list(dict.fromkeys([*eligible_positions,*selected]))
+        def pos_label(k):
+            q=eligible_positions.get(k)
+            return f"{A.get(k[0],k[0])}｜{k[1]}｜{money(q['market_value']) if q else '已無庫存／待核對'}"
+        with st.form("decision_policy_"+epoch):
+            st.markdown("**財富階梯門檻（自訂新台幣示範區間）**")
+            st.caption("Level 1–6 由五個遞增門檻切分；這是本地化可調模型，並非書籍的精確匯率換算或官方級距。")
+            cols=st.columns(5)
+            thresholds=[]
+            for i,c in enumerate(cols):
+                with c:thresholds.append(str(number(f"Level {i+2} 起點",v["thresholds"][i],step=100000.0)))
+            a,b=st.columns(2)
+            with a:
+                red=number("護城河底線（月）",v["runway_red"],step=1)
+                green=number("護城河目標（月）",v["runway_green"],step=1)
+                mrred=number("股票質押自訂底線 (%)",v["pledge_red"],step=10)
+                mrgreen=number("股票質押自訂目標 (%)",v["pledge_green"],step=10)
+                fresh=st.number_input("一般資產負債時效（天）",1,365,int(v["fresh_days"]),step=1)
+                pledgefresh=st.number_input("質押快照時效（天）",1,365,int(v["pledge_fresh_days"]),step=1)
+            with b:
+                wr=number("總報酬提領率假設（%／年）",v["withdraw_rate"],step=.1)
+                extra=number("其他非投資被動收入（月／稅後）",v["extra_passive"])
+                confirmed_income=st.checkbox("已有核對過的投資息收估計",value=v["portfolio_income"] is not None)
+                div=number("股息、債息等投資息收（月／稅後）",v["portfolio_income"] or 0)
+                st.caption("非投資被動收入不含已填的淨租金、薪資、股息或債息；投資息收只用於收入覆蓋率，不加進總報酬提領試算。")
+                term=st.checkbox("確認所有登記定存可及時動用、未受限制",value=v["bank_term_eligible"])
+                broker=st.checkbox("確認全部券商現金可提領、未受限制、未另作擔保",value=v["broker_cash_eligible"])
+                safekeys=st.multiselect("確認整筆持倉為未質押、可變現的防禦資產",choices,
+                    default=[k for k in choices if k in selected],format_func=pos_label)
+                haircut=st.number_input("防禦資產折價（%）",0.0,100.0,float(v["safe_haircut"]),step=1.0)
+                st.caption("不依代號猜測低風險資產；若僅部分未質押，暫勿選取整筆持倉。資產資格有變動須重新設定。")
+            if st.form_submit_button("儲存家庭決策參數",type="primary"):
+                changes=dict(thresholds=thresholds,runway_red=str(red),runway_green=str(green),
+                    pledge_red=str(mrred),pledge_green=str(mrgreen),fresh_days=fresh,pledge_fresh_days=pledgefresh,
+                    withdraw_rate=str(wr),extra_passive=str(extra),portfolio_income=str(div) if confirmed_income else None,
+                    bank_term_eligible=term,broker_cash_eligible=broker,
+                    safe_positions=[{"account":k[0],"symbol":k[1]} for k in safekeys],safe_haircut=str(haircut))
+                attempt(lambda:save_policy(m,changes),"家庭決策參數已儲存")
+        st.divider()
+        st.write("資料完整性覆核")
+        st.caption("上次人工整戶核對："+str(v["reviewed_date"] or "尚未核對")+"。帳本、設定或里程碑改動後，盤點確認會失效。")
+        confirm=st.checkbox("已核對家庭資產、負債、專款、月收支及防禦資格；登記資料不重複、不遺漏",key="decision_review_"+epoch)
+        if st.button("記錄本日盤點",disabled=not confirm,key="decision_review_save"):
+            attempt(lambda:mark_review(m,dstr(TODAY),confirmed=confirm),"已記錄人工盤點")
+        st.caption("人工盤點不代表系統已驗證券商行情、契約或所有風險；過期及缺漏仍會標示。")
+
+def goal_editor():
+    with st.expander("管理人生里程碑／專款"):
+        p=planner(m);gs=p["goals"];items={g["id"]:g for g in gs}
+        st.caption("只保留已有資產中的金額，不會新增資產、扣款或執行轉帳。已完成／取消需先把專款歸零，實際支出另對帳。")
+        if not gs and st.button("載入兩筆虛構里程碑",key="goal_sample"):
+            attempt(lambda:sample_goals(m,dstr(TODAY)),"已建立虛構里程碑")
+        selection=st.selectbox("新增或編輯",["new"]+list(items),format_func=lambda k:"＋ 新增里程碑" if k=="new" else items[k]["name"],key="goal_select_"+epoch)
+        old=items.get(selection,{})
+        with st.form("goal_form_"+selection+"_"+epoch):
+            col1,col2=st.columns(2)
+            with col1:
+                name=st.text_input("目標名稱",old.get("name",""),max_chars=200)
+                kind=st.selectbox("目標分類",GOAL_TYPES,index=GOAL_TYPES.index(old.get("kind",GOAL_TYPES[0])))
+                due=st.date_input("預計實現日期",date.fromisoformat(old.get("date",dstr(TODAY+timedelta(days=365)))),min_value=date(1900,1,1),max_value=date(2200,12,31))
+                status=st.selectbox("目標狀態",GOAL_STATUS,index=GOAL_STATUS.index(old.get("status",GOAL_STATUS[0])))
+            with col2:
+                target=number("目標金額",old.get("target",0))
+                cash=number("已保留可動用現金（非新增資產）",old.get("cash",0))
+                risk=number("已保留非現金投資（不含防禦池）",old.get("risk",0))
+                note=st.text_area("家庭備註",old.get("note",""),max_chars=500)
+            if st.form_submit_button("儲存里程碑",type="primary"):
+                row=dict(name=name,kind=kind,date=dstr(due),target=str(target),cash=str(cash),risk=str(risk),status=status,note=note)
+                if old:row["id"]=selection
+                attempt(lambda:save_goal(m,row),"里程碑已儲存，家庭專款同步重算")
+        if old:
+            sure=st.checkbox("確認移除此規劃（非帳務交易）",key="goal_remove_"+selection+epoch)
+            if st.button("移除里程碑",disabled=not sure,key="goal_remove_go_"+selection):
+                attempt(lambda:remove_goal(m,selection),"已移除規劃")
+
+def home_decision():
+    title("家庭財富與人生總覽","Phase 1.4｜財富階梯・家庭安全底線・人生目標")
+    mode=st.radio("檢視方式",["專業量化視角","家庭白話視角"],horizontal=True,key="home_view")
+    simple=mode=="家庭白話視角"
+    st.caption("同一份帳本的兩種呈現方式；白話視角不是權限隔離，請勿用於公開個資。")
+    months=sorted({TODAY.strftime("%Y-%m"),*[b["month"] for b in m["budgets"]+m["actuals"]]},reverse=True)
+    a,b=st.columns([1,1])
+    with a:
+        mo=st.selectbox("收支檢視月份",months,index=months.index(TODAY.strftime("%Y-%m")),key="home_month14")
+    with b:
+        basis=st.radio("收支資料",["budget","actual"],format_func=lambda x:"月度預算" if x=="budget" else "實際月結",horizontal=True,key="home_basis")
+    s=decision_snapshot(m,dstr(TODAY),mo,basis);h=s["household"];r=h["investment"];l=s["ladder"];v=s["policy"]
+    names={"danger":"🔴 需檢視已知缺口","warning":"🟡 有待補強","unknown":"⚪ 資料待確認","ready":"🟢 已登記項目符合自訂門檻"}
+    status=s["status"];notice=names[status]
+    if status=="danger":st.error(notice)
+    elif status=="warning":st.warning(notice)
+    elif status=="unknown":st.info(notice)
+    else:st.success(notice)
+    st.caption(f"資料時點 {h['oldest'] or '未登記'} ～ {h['newest'] or '未登記'}｜{'已記錄人工盤點' if s['reviewed'] else '尚無有效整戶盤點'}｜非即時風控、非投資安全保證。")
+    level="待估值" if l["level"] is None else f"Level {l['level']} · {l['focus']}"
+    metrics([("已登記家庭淨資產",money(h["registered_net"])),("財富階梯" if not simple else "財富成長階段",level),
+             ("安全護城河｜未扣除未來缺口",display_months(s["runway"])),("0.01% 單筆參考" if not simple else "日常小額支出參考",money(s["spend_ref"]))])
+    a,b=st.columns(2)
+    with a:
+        st.write("下一階進度")
+        if l["progress"] is not None:
+            st.progress(float(l["progress"]),text=f"本階跨越進度 {float(l['progress'])*100:.1f}%｜距下一階 {money(l['gap'])}")
+        elif l["level"]==6:st.caption("已達本地化最高階門檻；不代表無風險。")
+        else:st.caption("估值不完整，暫不定位。")
+    with b:
+        st.write("消費額度檢核")
+        st.caption("淨資產 × 0.01% 是參考上限，不代表每日可以重複花費。")
+        if s["spend_cap"] is None:st.caption("目前未確認可花額度（資料或風險條件未通過）。")
+        else:st.write("單筆情境上限（另受實際預算拘束）：",money(s["spend_cap"]))
+    metrics([("可用於長期規劃的金融淨值" if simple else "可投資淨資產（扣股票質押）",money(s["investable_net"])),("已登記金融資產",money(h["financial_gross"])),
+             ("資產毛額",money(h["registered_gross"])),("已登記負債",money(h["registered_debt"]))])
+    st.caption("這筆金融淨值不含房產與保單，已扣與股票相關的借款；其他債務仍計入全戶負債與月支出。" if simple else "可投資淨資產＝金融資產毛額－股票質押本金；不含不動產及保單解約價值，其他債務未從此口徑扣除，仍計入全戶負債與月支出。")
+    left,right=st.columns([1.05,1])
     with left:
         with st.container(border=True):
-            st.subheader("資產與負債構成")
-            rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
-            for a in h["assets"]:
-                rows.append({"類別":a["kind"]+"｜"+a["name"],"金額(TWD)":a["marked_value"]})
-            for l in m["loans"]:
-                rows.append({"類別":"負債｜"+l["name"],"金額(TWD)":-num(l["balance"])})
-            data(rows)
-            st.caption("房屋填家庭份額毛額；保單填未扣借款之解約價值。擔保品快照不另外加總，負債只扣一次。")
+            st.subheader("資產結構與防禦力")
+            include_home=st.checkbox("結構圖納入自住房產",value=True,key="decision_home_include")
+            kinds={"券商證券":None if r["nav"] is None else r["nav"]-r["cash"],"券商現金":r["cash"]}
+            for asset in h["assets"]:
+                if not include_home and asset["kind"]=="自住房產":continue
+                k=asset["kind"];kinds[k]=kinds.get(k,Decimal(0))+asset["marked_value"]
+            if r["nav"] is not None:
+                positive={k:v for k,v in kinds.items() if v>0}
+                if positive:
+                    f=go.Figure(go.Pie(labels=list(positive),values=[float(x) for x in positive.values()],hole=.67,sort=False,
+                       marker=dict(colors=["#64b5bf","#6d90bd","#92c8a1","#d8ae71","#947fbb","#b5c2cf","#7699b2","#c49a9c"]),textinfo="percent",
+                       hovertemplate="%{label}<br>NT$ %{value:,.0f}<extra></extra>"))
+                    f.update_layout(height=285,margin=dict(t=8,b=10,l=4,r=4),template="plotly_dark",
+                        paper_bgcolor="#182534",plot_bgcolor="#182534",legend=dict(orientation="h",y=-.05),
+                        annotations=[dict(text="資產毛額",x=.5,y=.5,font_size=13,showarrow=False)])
+                    st.plotly_chart(f,use_container_width=True,key="decision_assets")
+                else:st.info("尚無正值資產可繪圖。")
+            else:st.warning("持股缺價，不繪製不完整的資產占比。")
+            data([{"類別":k,"金額(TWD)":x} for k,x in kinds.items()])
+            st.caption("切換自住房只影響結構圖分母，所有全戶淨資產、財富階梯及負債口徑不變；不推定抵押債務歸屬。")
+            st.write("防禦資金")
+            metrics([("合格現金（登記值）",money(s["cash"])),("已保留現金專款",money(s["goal_cash"])),
+                     ("剩餘現金",money(s["free_cash"])),("防禦持倉折價後",money(s["safe_discounted"]))])
+            st.caption("防禦池＝剩餘現金＋人工指定防禦資產折價後市值。自住房、保單及未確認可用的券商現金不計入。")
+            st.write("每月必要支出（含預留）",money(s["expense"]))
+            if s["runway"] is not None:
+                ratio=min(1.0,float(s["runway"]/num(v["runway_green"])))
+                st.progress(ratio,text=f"護城河 {float(s['runway']):.1f}／目標 {float(num(v['runway_green'])):g} 月")
+            if not simple:
+                if s["pledge"]>0:
+                    metrics([("質押合計參考維持率","未確認" if s["pledge_ratio"] is None else f"{float(s['pledge_ratio']):.1f}%"),
+                             ("最低單筆快照","未確認" if s["weakest"] is None else f"{float(s['weakest']):.1f}%")])
+                    data([{"借款":q["name"],"日期":q["date"],"維持率%":q["ratio"]} for q in s["pledges"]])
+                    st.caption("本金與擔保品快照比值，未納入契約折扣及應計利息；不得視為券商實際維持率。")
+                else:st.caption("未登記股票質押本金；維持率不適用（不等於已證實無質押）。")
     with right:
         with st.container(border=True):
-            st.subheader("家庭每月資金")
-            if m["budgets"] or m["actuals"]:
-                months=sorted({b["month"] for b in m["budgets"]+m["actuals"]},reverse=True)
-                month=st.selectbox("檢視月份",months,key="home_month")
-                b=next((b for b in m["budgets"] if b["month"]==month),None)
-                a=next((a for a in m["actuals"] if a["month"]==month),None)
-                if b:
-                    z=budget_summary(b)
-                    metrics([("預算總收入",money(z["income"])),("預算預留後餘裕",money(z["remaining"]))])
-                    st.write("預算儲蓄率（預留後）",pct(z["savings_rate"]))
-                if a:
-                    z=actual_summary(a)
-                    metrics([("實際現金流（預留前）",money(z["actual_cash_flow"])),("實際預留後餘裕",money(z["remaining"]))])
-                else:st.caption("尚無該月實際對帳資料；預算不視為已入帳。")
-            else:st.info("尚未輸入每月收支。")
-            st.caption("最新貸款快照月繳總額："+money(h["monthly_debt"])+"；月預算可手動帶入，不會追溯改寫。")
-    st.subheader("券商資產與投資績效")
-    metrics([("含現金投資淨值",money(r["nav"])),("券商現金",money(r["cash"])),("累計已實現損益",money(r["realized"])),("估計時間加權報酬",pct(r["twr"]))])
-    st.caption(f"券商估值點：{r['as_of']}｜股數、現金及買賣全由已確認事件計算。")
-    data([{"帳戶":name,"券商現金(TWD)":replay(m,aid)["cash"],"帳戶淨值(TWD)":replay(m,aid)["nav"]} for aid,name in A.items()])
-    chart(r)
+            st.subheader("人生目標與財務自由")
+            metrics([("收入覆蓋率（息收）",display_ratio(s["income_cover"])),("財務自由情境覆蓋率",display_ratio(s["fi_cover"]))])
+            if s["fi_cover"] is not None:st.progress(float(min(Decimal(1),s["fi_cover"])),text="總報酬提領情境進度 "+display_ratio(s["fi_cover"]))
+            st.caption(f"不含薪資。總報酬情境：已填淨租金＋額外非投資被動收入＋扣目標專款後金融資產 × 年提領率 {float(s['withdraw_rate'])*100:g}%；不另加投資股息。僅情境，未模擬稅費、通膨與長壽。")
+            if not simple:
+                metrics([("情境所需金融資產",money(s["fi_need"])),("情境尚缺資產",money(s["fi_gap"]))])
+                st.caption("所需資產＝(必要支出－非投資被動收入)／提領率（年化），不小於零。未估算退休年份。")
+            st.divider()
+            st.write("家庭人生里程碑")
+            if not s["goal_rows"]:st.info("尚未建立人生目標；可以新增家庭旅遊、教育、退休與贈與等項目。")
+            else:
+                for g in s["goal_rows"]:
+                    label=f"{g['date']}｜{g['name']}（{g['kind']}）"
+                    st.write(label)
+                    if g["status"]!="計畫中":st.caption(g["status"]);continue
+                    st.progress(float(g["progress"]),text=f"已保留 {money(g['funded'])} / {money(num(g['target']))}（{float(g['progress'])*100:.0f}%）")
+                    if g["deadline_risk"]:st.warning("兩年內到期且含非現金投資專款，需確認變現及期限風險。")
+                    if g["days_left"]<0 and g["gap"]>0:st.warning("目標期限已過且有缺口")
+                st.caption("進度以人工登記專款計算，不代表專戶已實際轉帳。")
+            goal_editor()
+    st.subheader("家庭現金流與診斷")
+    if s["flow"] is not None:
+        z=s["flow"]
+        metrics([("本期總收入",money(z["income"])),("本期預留後餘裕",money(z["remaining"])),
+                 ("本期儲蓄率（預留後）",display_ratio(z["savings_rate"])),("一年內目標缺口",money(s["near_gap"]))])
+        st.caption("預算非已入帳現金；如貸款快照月繳高於收支登記，護城河試算保守加上差額。")
+    else:st.info("此月份尚未登記所選收支來源。")
+    left,right=st.columns([1.1,1])
+    with left:
+        with st.container(border=True):
+            st.write("本期診斷｜規則引擎（非 AI 委員會裁決）")
+            if not s["flags"]:st.success("已登記且核對的項目符合目前門檻。")
+            for fl in s["flags"]:
+                plain={"PLEDGE":"投資相關借款的安全空間低於家庭設定，需核對。","PLEDGE_DATA":"投資相關借款資料未更新，無法確認安全空間。","QUOTE":"有些投資價格尚未更新，無法估算完整財富。","BUFFER":"部分備用資金的可動用狀態未確認。","OVERBOOK":"計畫留給家人的專款超過現有可核對的資金。"}
+                msg=plain.get(fl["code"],fl["message"]) if simple else fl["message"]
+                if fl["level"]=="danger":st.error(msg)
+                elif fl["level"]=="warning":st.warning(msg)
+                else:st.info(msg)
+            if not simple:
+                with st.expander("CFA Agent 未來串接資料"):
+                    st.json(committee_snapshot(s))
+            st.caption("目前僅根據可重算規則列出缺口；不下單、不借款、不自動調整資產。")
+    with right:
+        with st.container(border=True):
+            st.write("大額消費情境｜現金支付")
+            amount=number("輸入假設支出金額",0,key="what_if_amount")
+            sim=spend_scenario(s,str(amount))
+            if not sim["possible"]:st.warning("登記可用現金不足或有資料問題；無法確認此現金方案。")
+            else:
+                metrics([("支出後剩餘合格現金",money(sim["free_cash_after"])),("支出後護城河",display_months(sim["runway_after"]))])
+                if not sim["verified"]:st.caption("僅以登記值試算；資料尚未完整確認。")
+                if sim["runway_after"] is not None and sim["runway_after"]<num(v["runway_red"]):st.warning("此情境低於家庭設定的護城河底線。")
+            st.caption("不動用已保留專款、不借款、不賣股，不記錄實際交易；未納入消費後的資產轉換或未來支出變化。")
+            st.write("家庭緊急接手清冊")
+            age=s["handover_age"]
+            if age is None:st.info("尚未記錄清冊檢核")
+            elif age<0 or age>90:st.warning("清冊檢核日期有疑義或已超過 90 天")
+            else:st.caption(f"上次人工檢核距今 {age} 天")
+            st.caption("僅記錄人工檢核日期，不儲存帳密、不自動授權。加密交接 PDF 留待治理模組。")
+            if st.button("標記今日已檢核交接清冊",key="handover_mark"):
+                attempt(lambda:mark_handover(m,dstr(TODAY)),"已記錄清冊人工檢核日期")
+    decision_settings(s)
+    with st.expander("資產負債原始構成與券商績效"):
+        rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
+        rows.extend({"類別":a["kind"]+"｜"+a["name"],"金額(TWD)":a["marked_value"]} for a in h["assets"])
+        rows.extend({"類別":"負債｜"+l["name"],"金額(TWD)":-num(l["balance"])} for l in m["loans"])
+        data(rows)
+        st.caption("房屋填家庭份額毛額；保單填未扣借款之解約價值。擔保品快照不另外加總。")
+        st.subheader("券商資產與投資績效")
+        metrics([("含現金投資淨值",money(r["nav"])),("券商現金",money(r["cash"])),("累計已實現損益",money(r["realized"])),("估計時間加權報酬",pct(r["twr"]))])
+        data([{"帳戶":name,"券商現金(TWD)":replay(m,aid)["cash"],"帳戶淨值(TWD)":replay(m,aid)["nav"]} for aid,name in A.items()])
+        chart(r)
+
+
+if page=="家庭財富總覽":
+    home_decision()
 
 elif page=="編輯財務資料":
     title("編輯財務資料","所有金額以 TWD（元）、股數以股／基金單位計；目前不支援外幣。")

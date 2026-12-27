@@ -1,2 +1,2 @@
-"""Family Wealth OS, isolated Phase 1.3 pilot."""
-__version__ = "0.3.0"
+"""Family Wealth OS, isolated Phase 1.4 pilot."""
+__version__ = "0.4.0"
