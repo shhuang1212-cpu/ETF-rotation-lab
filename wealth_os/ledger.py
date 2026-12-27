@@ -109,6 +109,8 @@ def validate_structure(m):
     validate_property(m)
     from .tax import validate_tax
     validate_tax(m)
+    from .retirement import validate_retirement
+    validate_retirement(m)
     return ids
 
 def replay(m, account=None):

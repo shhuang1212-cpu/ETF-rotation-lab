@@ -134,6 +134,7 @@ def ledger_hash(m):
     if "cashflow_plan" in m:x["cashflow_plan"]=m["cashflow_plan"]
     if "property_plan" in m:x["property_plan"]=m["property_plan"]
     if "tax_plan" in m:x["tax_plan"]=m["tax_plan"]
+    if "retirement_plan" in m:x["retirement_plan"]=m["retirement_plan"]
     return _hash(x)
 
 def parse_market_csv(raw):

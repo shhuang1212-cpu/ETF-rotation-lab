@@ -93,6 +93,7 @@ def fingerprint(m):
     if "cashflow_plan" in m:raw["cashflow_plan"]=m["cashflow_plan"]
     if "property_plan" in m:raw["property_plan"]=m["property_plan"]
     if "tax_plan" in m:raw["tax_plan"]=m["tax_plan"]
+    if "retirement_plan" in m:raw["retirement_plan"]=m["retirement_plan"]
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 def save_policy(m,changes):
@@ -302,6 +303,8 @@ def decision_snapshot(m,today,month=None,basis="budget"):
         levels={x["level"] for x in flags}
         result["status"]="danger" if "danger" in levels else "unknown" if "unknown" in levels else "warning" if "warning" in levels else "ready"
         if result["status"]!="ready":result["spend_cap"]=None
+    from .retirement import snapshot as retirement_snapshot
+    result["retirement"]=retirement_snapshot(m,today,result)
     return result
 def spend_scenario(s,amount):
     amount=num(amount,"大額支出")
@@ -317,8 +320,9 @@ def spend_scenario(s,amount):
 def committee_snapshot(s):
     """Versioned deterministic facts; no AI execution or approval."""
     from .tax import facts as tax_facts
+    from .retirement import facts as retirement_facts
     return dict(version="decision-v1",status=s["status"],month=s["month"],basis=s["basis"],
         verified=s["reviewed"] and s["all_fresh"] and s["current_basis"],
         facts={k:None if s[k] is None else stringify(s[k]) for k in
           ("investable_net","expense","runway","spend_ref","fi_cover","pledge_ratio","goal_cash","goal_risk","urgent_gap","annual_gap")},
-        flags=deepcopy(s["flags"]),tax=tax_facts(s['tax']))
+        flags=deepcopy(s["flags"]),tax=tax_facts(s['tax']),retirement=retirement_facts(s["retirement"]))

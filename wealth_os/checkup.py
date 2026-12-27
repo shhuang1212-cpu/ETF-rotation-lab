@@ -144,12 +144,18 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     if not fi_complete:retire_actions.append("核對退休基本支出、被動收入與可投資資產。")
     if s["fi_gap"] is not None and s["fi_gap"]>0:retire_actions.append("建立退休年齡與支出情境，待完整退休模擬驗證資金缺口。")
     if s["near_gap"]>0:retire_actions.append("核對未來一年（含逾期）人生里程碑的資金安排。")
-    retire_actions.append("完整退休年齡、通膨、稅負、年金、長壽及報酬順序風險尚未建模。")
+    ret=s["retirement"];rq=ret["projection"]
+    if ret["configured"]:
+        if not ret["verified"]:retire_actions.append("核對退休假設、估值、負債清償及年金／支出來源。")
+        retire_actions.append("退休頁提供有限蒙地卡羅與提領護欄；本報告僅呈現確定性情境，沒有保證成功率。")
+    else:retire_actions.append("至退休現金流與財富自由建立退休年齡、通膨、年金及報酬順序情境。")
+    extra_ret=[_row("計畫退休年齡",str(ret["retire_age"])+" 歲"),_row("退休規劃情境所需本金",_fmt_money(rq["target"] if rq else None),"已假設清償全部登記負債"),_row("Coast FI 尚需本金",_fmt_money(rq["coast_gap"] if rq else None),"不再新增投資的確定性門檻")] if ret["configured"] else []
+
     retirement=_section("retirement","財務自由與人生目標",[
         _row("扣目標專款後 FI 資產基礎",_fmt_money(s["fi_base"]),"情境基礎，不等於可立即變現金額"),
         _row("FI 目標資產情境",_fmt_money(s["fi_need"]),f"假設總報酬提領率 {s['withdraw_rate']*100:.2f}%；不另加股債息"),
         _row("FI 情境缺口",_fmt_money(s["fi_gap"])),_row("FI 總報酬情境覆蓋率",_fmt_pct(s["fi_cover"])),
-        _row("待執行人生目標",f"{len(goals)} 項"),_row("一年內目標資金缺口（含逾期）",_fmt_money(s["near_gap"]))],
+        _row("待執行人生目標",f"{len(goals)} 項"),_row("一年內目標資金缺口（含逾期）",_fmt_money(s["near_gap"]))]+extra_ret,
         _state(fi_complete,bool(s["urgent_gap"]),bool(s["fi_gap"] and s["fi_gap"]>0 or s["near_gap"]>0)),fi_complete,retire_actions,
         [{"目標":g["name"],"日期":g["date"],"目標金額":_fmt_money(num(g["target"])),"未備資金":_fmt_money(g["gap"])} for g in goals])
     sections=[balance,cashflow,investment,insurance,retirement]

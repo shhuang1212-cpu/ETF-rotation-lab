@@ -30,6 +30,7 @@ from wealth_os.risk_ui import risk_page
 from wealth_os.cashflow_ui import cashflow_page
 from wealth_os.property_ui import property_page
 from wealth_os.tax_ui import tax_page
+from wealth_os.retirement_ui import retirement_page
 from wealth_os.property import facts as property_facts
 from wealth_os.cashflow import decision_facts as cashflow_facts
 from wealth_os.risk import facts as risk_facts
@@ -170,10 +171,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.10.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.11.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -621,6 +622,12 @@ def home_decision():
             q=s["tax"]["selected"]
             metrics([("所得年度",str(q["year"])),("估計補退稅（負為退）",money(q["balance"])),("既有專款",money(q["reserved"])),("估計未備金額",money(q["gap"]))])
             st.caption(("已人工核對（有限模型）" if q["verified"] else "待核對")+"｜非正式申報、非已支付；稅務估算不另扣淨資產。")
+    if s["retirement"]["configured"]:
+        with st.container(border=True):
+            st.subheader("退休資產與財務自由情境")
+            ret=s["retirement"];z=ret["projection"]
+            metrics([("計畫退休年齡",str(ret["retire_age"])+" 歲"),("退休情境本金門檻",money(z["target"] if z else None)),("Coast FI 尚需本金",money(z["coast_gap"] if z else None)),("預估自由年份",str(z["freedom_year"])+" 年" if z and z["freedom_year"] is not None else "待確認／期限內未達")])
+            st.caption(("已標記人工核對" if ret["verified"] else "待核對")+"｜確定性情境，不是退休核准；蒙地卡羅及三桶金請至退休頁。未將模擬資產加進帳本。")
     decision_settings(s)
     with st.expander("資產負債原始構成與券商績效"):
         rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
@@ -814,6 +821,8 @@ elif page=="不動產資產與經營管理":
     property_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="個人稅務與節稅":
     tax_page(m,dstr(TODAY),epoch,attempt,metrics)
+elif page=="退休現金流與財富自由":
+    retirement_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭財富總覽":
     home_decision()
 elif page=="家庭財務健檢報告":
