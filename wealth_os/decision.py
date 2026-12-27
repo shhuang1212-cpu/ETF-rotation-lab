@@ -90,6 +90,7 @@ def fingerprint(m):
     raw={k:m.get(k) for k in ("accounts","opening_positions","events","quotes","budgets","actuals","loans","assets","cash_adjustments")}
     raw["decision_plan"]=p
     if "risk_plan" in m:raw["risk_plan"]=m["risk_plan"]
+    if "cashflow_plan" in m:raw["cashflow_plan"]=m["cashflow_plan"]
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 def save_policy(m,changes):
@@ -151,7 +152,14 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     spending=bs["expense"] if bs else None
     # conservative cash need: do not let an omitted loan payment inflate runway.
     debt_gap=max(ZERO,h["monthly_debt"]-num(b["debt_service"])) if b else None
-    required=None if spending is None else spending+debt_gap
+    from .cashflow import reserve_summary,monthly_metrics,gate
+    annual=reserve_summary(m,today,h)
+    # Only adjust the current budget projection; do not retrospectively change actual records.
+    current_budget=next((x for x in m["budgets"] if x["month"]==today[:7]),None)
+    current_annual_gap=max(ZERO,annual["monthly"]-num(current_budget["annual_reserve"])) if current_budget else None
+    annual_gap=current_annual_gap if b and basis=="budget" and month==today[:7] else ZERO
+    funding_gap=None if b is None else debt_gap+annual_gap
+    required=None if spending is None else spending+funding_gap
     pledge=sum((num(x["balance"]) for x in m["loans"] if x["kind"]=="股票質押"),ZERO)
     net=h["registered_net"];financial=h["financial_gross"]
     investable=None if financial is None else financial-pledge
@@ -195,9 +203,9 @@ def decision_snapshot(m,today,month=None,basis="budget"):
             if short:deadline_risk+=1
     securities=None if r["nav"] is None else r["nav"]-r["cash"]
     risk_capacity=None if securities is None else max(ZERO,securities-safe_value)
-    goal_overallocated=goal_cash>cash or (risk_capacity is not None and goal_risk>risk_capacity)
+    goal_overallocated=goal_cash+annual["reserved"]>cash or bool(annual["bank_issues"]) or (risk_capacity is not None and goal_risk>risk_capacity)
     goal_unknown=goal_risk>0 and risk_capacity is None
-    free_cash=max(ZERO,cash-goal_cash)
+    free_cash=max(ZERO,cash-goal_cash-annual["reserved"])
     # No goal cash double count: cash reservations deducted before runway.
     pool=free_cash+safe_discounted
     runway=pool/required if required is not None and required>0 and not stale_cash and not safe_missing and not goal_overallocated else None
@@ -217,7 +225,7 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     extra=num(v["extra_passive"])
     div=None if v["portfolio_income"] is None else num(v["portfolio_income"])
     rate=num(v["withdraw_rate"])/100
-    fi_base=None if investable is None or goal_overallocated or goal_unknown else max(ZERO,investable-goal_cash-goal_risk)
+    fi_base=None if investable is None or goal_overallocated or goal_unknown else max(ZERO,investable-goal_cash-goal_risk-annual["reserved"])
     income_cover=None if required is None or required<=0 or rent is None or div is None else (rent+extra+div)/required
     fi_cover=None if required is None or required<=0 or rent is None or fi_base is None else (rent+extra+fi_base*rate/12)/required
     fi_need=None if required is None or rent is None else max(ZERO,required-rent-extra)*12/rate
@@ -234,7 +242,12 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     if not current_basis or required is None or required<=0:flag("FLOW","unknown","缺少當月預算／上個完整月月結，或必要支出未有效設定")
     if debt_gap is not None and debt_gap>0:flag("DEBT","warning","收支債務月繳低於貸款快照，護城河試算已保守補入差額")
     if stale_cash or safe_missing:flag("BUFFER","unknown","部分防禦資產資格或估值待核對")
-    if goal_overallocated:flag("OVERBOOK","danger","里程碑資金保留超過可核對資產，須重新對帳")
+    if goal_overallocated:flag("OVERBOOK","danger","里程碑／年度專款保留超過可核對資產，須重新對帳")
+    if annual["overdue"]>0:flag("ANNUAL_OVERDUE","danger","年度大額帳單已逾期且專款不足")
+    if annual["monthly"]>0 and current_annual_gap is None:flag("ANNUAL_GAP","unknown","有年度提撥需求，但當月預算缺漏")
+    elif current_annual_gap is not None and current_annual_gap>0:flag("ANNUAL_GAP","warning","當月年度預留不足以滿足到期日提撥試算")
+    if annual["due60"]>0:flag("ANNUAL_DUE","warning","60 天內年度帳單專款尚有缺口")
+    for f in gate(m,today,basis,month,monthly_metrics(b),debt_gap,annual_gap):flag("CASHFLOW_POLICY",f["level"],f["message"])
     if goal_unknown:flag("GOAL_MARK","unknown","非現金專款因缺價無法核對")
     if runway is not None:
         if runway<num(v["runway_red"]):flag("RUNWAY","danger","安全護城河低於家庭設定的底線")
@@ -246,7 +259,7 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     if urgent_gap>0:flag("GOAL_URGENT","danger","約 6 個月內（含逾期）里程碑有資金缺口")
     elif near_gap>0:flag("GOAL_NEAR","warning","一年內里程碑有資金缺口")
     if deadline_risk:flag("GOAL_RISK","warning","兩年內里程碑仍有非現金投資專款，需檢視期限錯配")
-    if bs is not None and bs["remaining"]-debt_gap<0:flag("CASHFLOW","danger","估算預留後現金流為負")
+    if bs is not None and bs["remaining"]-funding_gap<0:flag("CASHFLOW","danger","估算預留後現金流為負")
     # Missing inputs never become a green claim. Red known exceptions still visible.
     levels={x["level"] for x in flags}
     status="danger" if "danger" in levels else "unknown" if "unknown" in levels else "warning" if "warning" in levels else "ready"
@@ -254,10 +267,10 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     handover_age=None if v["handover_date"] is None else _days(today,v["handover_date"])
     spend_ref=None if net is None else max(ZERO,net)*D("0.0001")
     # Only show registered snapshot; discretionary cap requires verified current data and green status.
-    monthly_room=None if bs is None else max(ZERO,bs["remaining"]-debt_gap)
+    monthly_room=None if bs is None else max(ZERO,bs["remaining"]-funding_gap)
     spend_cap=(min(spend_ref,monthly_room,max(ZERO,free_cash-required*num(v["runway_green"])))
                if status=="ready" and spend_ref is not None and monthly_room is not None else None)
-    result=dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,
+    result=dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,annual_gap=annual_gap,current_annual_gap=current_annual_gap,funding_gap=funding_gap,annual=annual,monthly_metrics=monthly_metrics(b),
         investable_net=investable,ladder=ladder(net,v["thresholds"]),spend_ref=spend_ref,spend_cap=spend_cap,
         cash=cash,goal_cash=goal_cash,goal_risk=goal_risk,free_cash=free_cash,safe_value=safe_value,safe_discounted=safe_discounted,
         pool=pool,runway=runway,goal_rows=goal_rows,goal_overallocated=goal_overallocated,goal_unknown=goal_unknown,
@@ -295,5 +308,5 @@ def committee_snapshot(s):
     return dict(version="decision-v1",status=s["status"],month=s["month"],basis=s["basis"],
         verified=s["reviewed"] and s["all_fresh"] and s["current_basis"],
         facts={k:None if s[k] is None else stringify(s[k]) for k in
-          ("investable_net","expense","runway","spend_ref","fi_cover","pledge_ratio","goal_cash","goal_risk","urgent_gap")},
+          ("investable_net","expense","runway","spend_ref","fi_cover","pledge_ratio","goal_cash","goal_risk","urgent_gap","annual_gap")},
         flags=deepcopy(s["flags"]))

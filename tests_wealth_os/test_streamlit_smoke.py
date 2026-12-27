@@ -5,7 +5,7 @@ from pathlib import Path
 HAS_UI=all(importlib.util.find_spec(x) is not None for x in ('streamlit','plotly','pandas'))
 @unittest.skipUnless(HAS_UI,"Streamlit/Plotly not installed in offline environment")
 class StreamlitSmoke(unittest.TestCase):
-    def test_demo_eight_pages(self):
+    def test_demo_nine_pages(self):
         from streamlit.testing.v1 import AppTest
         # Explicitly disable cloud configuration in this isolated test.
         root=Path(__file__).resolve().parents[1]
@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 
@@ -59,6 +59,21 @@ class StreamlitSmoke(unittest.TestCase):
         at.radio[0].set_value("槓桿風險雷達與防禦緩衝池").run()
         self.assertFalse(at.exception)
         next(x for x in at.slider if x.label=="模擬市場跌幅（%）").set_value(50).run()
+        self.assertFalse(at.exception)
+        next(x for x in at.radio if x.label=="檢視資料").set_value("連動帳本（封測）").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state["wo_model"],original)
+
+    def test_cashflow_sandbox_and_linked(self):
+        from streamlit.testing.v1 import AppTest
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=30)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        original=at.session_state["wo_model"]
+        at.radio[0].set_value("家庭現金流與負債管理").run()
+        self.assertFalse(at.exception)
+        next(x for x in at.radio if x.label=="收支基準").set_value("actual").run()
         self.assertFalse(at.exception)
         next(x for x in at.radio if x.label=="檢視資料").set_value("連動帳本（封測）").run()
         self.assertFalse(at.exception)

@@ -129,7 +129,10 @@ def save_rotation_policy(m,p):
     return commit(m,"儲存ETF研究策略參數",lambda n:n.update(rotation_plan=x),policy_hash(p))
 def _hash(obj):return hashlib.sha256(json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 def policy_hash(p):return _hash(p)
-def ledger_hash(m):return _hash({k:m.get(k) for k in ("accounts","opening_positions","events","quotes","assets","loans","budgets","actuals","cash_adjustments","decision_plan","insurance_plan","risk_plan")})
+def ledger_hash(m):
+    x={k:m.get(k) for k in ("accounts","opening_positions","events","quotes","assets","loans","budgets","actuals","cash_adjustments","decision_plan","insurance_plan","risk_plan")}
+    if "cashflow_plan" in m:x["cashflow_plan"]=m["cashflow_plan"]
+    return _hash(x)
 
 def parse_market_csv(raw):
     """Strict UTF-8 CSV; date,symbol,close,adj_close,volume,source. Volume optional."""
@@ -355,13 +358,14 @@ def ledger_preview(m,p,rows,as_of,account,mode,declared_cash,confirmed):
     sell_block={x["symbol"] for x in h["policy"]["safe_positions"] if x["account"]==account}
     reasons=[]
     if h["status"]!="ready":reasons.append("家庭風控未達已核對且符合門檻")
+    if any(f["code"] in ("ANNUAL_GAP","ANNUAL_DUE","ANNUAL_OVERDUE","CASHFLOW_POLICY") for f in h["flags"]):reasons.append("現金流或年度專款未通過，本期連動草稿鎖定")
     if not confirmed:reasons.append("未確認使用的現金未另有用途／限制")
     if h["pledge"]>0:reasons.append("有股票質押；本版僅契約風控及壓力試算，尚未驗證逐筆成交後維持率，禁止建立連動草稿")
     if h["risk"]["configured"] and h["risk"]["status"]!="ready":reasons.append("槓桿風險雷達未通過風控；防禦鎖定")
     if h["goal_risk"]>0 and mode=="ROTATE":reasons.append("既有非現金人生專款未逐筆映射，禁止賣出")
     if r["nav"] is None:reasons.append("券商估值缺漏")
     # No cross-account transfers. Protect cash included in household reserve.
-    flow=h["flow"];room=ZERO if flow is None else max(ZERO,flow["remaining"]-h["debt_gap"])
+    flow=h["flow"];room=ZERO if flow is None else max(ZERO,flow["remaining"]-h["funding_gap"])
     cash=min(num(declared_cash),max(ZERO,r["cash"]),room)
     if h["policy"]["broker_cash_eligible"]:
         cash=min(cash,max(ZERO,h["free_cash"]-h["expense"]*num(h["policy"]["runway_green"])) if h["expense"] else ZERO)

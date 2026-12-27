@@ -1,2 +1,2 @@
-"""Family Wealth OS, Phase 2.2 contract risk radar pilot."""
-__version__ = "0.7.0"
+"""Family Wealth OS, Phase 2.3 household cash flow pilot."""
+__version__ = "0.8.0"

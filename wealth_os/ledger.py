@@ -103,6 +103,8 @@ def validate_structure(m):
     validate_rotation(m)
     from .risk import validate_risk
     validate_risk(m)
+    from .cashflow import validate_cashflow
+    validate_cashflow(m)
     return ids
 
 def replay(m, account=None):

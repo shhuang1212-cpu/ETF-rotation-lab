@@ -27,6 +27,8 @@ from wealth_os.insurance import snapshot as insurance_snapshot, committee_facts 
 from wealth_os.insurance_ui import insurance_page
 from wealth_os.checkup_ui import checkup_page
 from wealth_os.risk_ui import risk_page
+from wealth_os.cashflow_ui import cashflow_page
+from wealth_os.cashflow import decision_facts as cashflow_facts
 from wealth_os.risk import facts as risk_facts
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
     request_trade_draft,stage_rows,preview_batch,apply_batch,journal_summary)
@@ -165,10 +167,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.7.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.8.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -512,7 +514,7 @@ def home_decision():
             data([{"類別":k,"金額(TWD)":x} for k,x in kinds.items()])
             st.caption("切換自住房只影響結構圖分母，所有全戶淨資產、財富階梯及負債口徑不變；不推定抵押債務歸屬。")
             st.write("防禦資金")
-            metrics([("合格現金（登記值）",money(s["cash"])),("已保留現金專款",money(s["goal_cash"])),
+            metrics([("合格現金（登記值）",money(s["cash"])),("已保留現金專款",money(s["goal_cash"]+s["annual"]["reserved"])),
                      ("剩餘現金",money(s["free_cash"])),("防禦持倉折價後",money(s["safe_discounted"]))])
             st.caption("防禦池＝剩餘現金＋人工指定防禦資產折價後市值。自住房、保單及未確認可用的券商現金不計入。")
             if s["risk"]["active"] or s["risk"]["configured"]:
@@ -554,9 +556,11 @@ def home_decision():
     st.subheader("家庭現金流與診斷")
     if s["flow"] is not None:
         z=s["flow"]
-        metrics([("本期總收入",money(z["income"])),("本期預留後餘裕",money(z["remaining"])),
-                 ("本期儲蓄率（預留後）",display_ratio(z["savings_rate"])),("一年內目標缺口",money(s["near_gap"]))])
-        st.caption("預算非已入帳現金；如貸款快照月繳高於收支登記，護城河試算保守加上差額。")
+        metrics([("本期總收入",money(z["income"])),("保守情境預留後餘裕",money(z["remaining"]-s["funding_gap"])),
+                 ("保守情境儲蓄率",display_ratio((z["remaining"]-s["funding_gap"])/z["income"] if z["income"]>0 else None)),("一年內目標缺口",money(s["near_gap"]))])
+        st.caption("預算非已入帳現金；貸款快照差額及當月年度提撥不足已納入保守情境。")
+        if s["annual"]["configured"]:
+            metrics([("年度專款已保留",money(s["annual"]["reserved"])),("本月提撥缺口",money(s["current_annual_gap"]))])
     else:st.info("此月份尚未登記所選收支來源。")
     left,right=st.columns([1.1,1])
     with left:
@@ -571,7 +575,7 @@ def home_decision():
                 else:st.info(msg)
             if not simple:
                 with st.expander("CFA Agent 未來串接資料"):
-                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY))),risk=risk_facts(s["risk"])))
+                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY))),risk=risk_facts(s["risk"]),cashflow=cashflow_facts(s)))
             st.caption("目前僅根據可重算規則列出缺口；不下單、不借款、不自動調整資產。")
     with right:
         with st.container(border=True):
@@ -789,6 +793,8 @@ if page=="每月存股與 ETF 輪動":
     rotation_page()
 elif page=="槓桿風險雷達與防禦緩衝池":
     risk_page(m,dstr(TODAY),epoch,attempt,metrics)
+elif page=="家庭現金流與負債管理":
+    cashflow_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭財富總覽":
     home_decision()
 elif page=="家庭財務健檢報告":
@@ -819,6 +825,8 @@ elif page=="編輯財務資料":
                 living=number("生活固定與變動支出",old.get("living",0));other=number("其他實際支出",old.get("other_expense",0));debt=number("每月債務本息",debt_default);reserve=number("年度大額支出預留",old.get("annual_reserve",0))
             if st.form_submit_button("儲存本月實際收支" if is_actual else "儲存本月預算",type="primary"):
                 row=dict(month=mo,salary=str(salary),rent=str(rent),other_income=str(otherincome),living=str(living),other_expense=str(other),debt_service=str(debt),annual_reserve=str(reserve))
+                if old.get("cashflow_detail") and all(num(row[k])==num(old[k]) for k in ("living","other_expense","other_income")):
+                    row["cashflow_detail"]=old["cashflow_detail"]
                 attempt(lambda:upsert(m,table,dict(row,source="手動核對"),["month"]),mode+"已儲存")
         srows=[]
         for b in sorted(m[table],key=lambda x:x["month"],reverse=True):
