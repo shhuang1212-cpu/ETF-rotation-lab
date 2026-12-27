@@ -91,6 +91,7 @@ def fingerprint(m):
     raw["decision_plan"]=p
     if "risk_plan" in m:raw["risk_plan"]=m["risk_plan"]
     if "cashflow_plan" in m:raw["cashflow_plan"]=m["cashflow_plan"]
+    if "property_plan" in m:raw["property_plan"]=m["property_plan"]
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 def save_policy(m,changes):
@@ -260,6 +261,12 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     elif near_gap>0:flag("GOAL_NEAR","warning","一年內里程碑有資金缺口")
     if deadline_risk:flag("GOAL_RISK","warning","兩年內里程碑仍有非現金投資專款，需檢視期限錯配")
     if bs is not None and bs["remaining"]-funding_gap<0:flag("CASHFLOW","danger","估算預留後現金流為負")
+    from .property import snapshot as property_snapshot
+    prop=property_snapshot(m,today,month,v["fresh_days"],basis)
+    if prop["configured"]:
+        if h["registered_gross"] is not None and h["registered_gross"]>0 and prop["gross"]/h["registered_gross"]>D(".65") and (runway is None or runway<num(v["runway_green"])):
+            prop["flags"].append(dict(level="warning",message="不動產毛額超過已登記總資產 65%，且生活備援不足或待確認"))
+        for f in prop["flags"]:flag("PROPERTY",f["level"],f["message"])
     # Missing inputs never become a green claim. Red known exceptions still visible.
     levels={x["level"] for x in flags}
     status="danger" if "danger" in levels else "unknown" if "unknown" in levels else "warning" if "warning" in levels else "ready"
@@ -270,7 +277,7 @@ def decision_snapshot(m,today,month=None,basis="budget"):
     monthly_room=None if bs is None else max(ZERO,bs["remaining"]-funding_gap)
     spend_cap=(min(spend_ref,monthly_room,max(ZERO,free_cash-required*num(v["runway_green"])))
                if status=="ready" and spend_ref is not None and monthly_room is not None else None)
-    result=dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,annual_gap=annual_gap,current_annual_gap=current_annual_gap,funding_gap=funding_gap,annual=annual,monthly_metrics=monthly_metrics(b),
+    result=dict(household=h,policy=v,month=month,basis=basis,flow=bs,expense=required,debt_gap=debt_gap,annual_gap=annual_gap,current_annual_gap=current_annual_gap,funding_gap=funding_gap,annual=annual,monthly_metrics=monthly_metrics(b),property=prop,
         investable_net=investable,ladder=ladder(net,v["thresholds"]),spend_ref=spend_ref,spend_cap=spend_cap,
         cash=cash,goal_cash=goal_cash,goal_risk=goal_risk,free_cash=free_cash,safe_value=safe_value,safe_discounted=safe_discounted,
         pool=pool,runway=runway,goal_rows=goal_rows,goal_overallocated=goal_overallocated,goal_unknown=goal_unknown,

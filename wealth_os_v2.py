@@ -28,6 +28,8 @@ from wealth_os.insurance_ui import insurance_page
 from wealth_os.checkup_ui import checkup_page
 from wealth_os.risk_ui import risk_page
 from wealth_os.cashflow_ui import cashflow_page
+from wealth_os.property_ui import property_page
+from wealth_os.property import facts as property_facts
 from wealth_os.cashflow import decision_facts as cashflow_facts
 from wealth_os.risk import facts as risk_facts
 from wealth_os.journal import (DEMO_CSV,STRATEGIES,FUNDING,image_mime,parse_trade_csv,
@@ -167,10 +169,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.8.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.9.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -575,7 +577,7 @@ def home_decision():
                 else:st.info(msg)
             if not simple:
                 with st.expander("CFA Agent 未來串接資料"):
-                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY))),risk=risk_facts(s["risk"]),cashflow=cashflow_facts(s)))
+                    st.json(dict(committee_snapshot(s),insurance=insurance_facts(insurance_snapshot(m,dstr(TODAY))),risk=risk_facts(s["risk"]),cashflow=cashflow_facts(s),property=property_facts(s["property"])))
             st.caption("目前僅根據可重算規則列出缺口；不下單、不借款、不自動調整資產。")
     with right:
         with st.container(border=True):
@@ -606,6 +608,12 @@ def home_decision():
                      ("有試算缺口的情境",str(ins["positive_gaps"])+" 筆"),("待補資料情境",str(ins["pending_scenarios"])+" 筆")])
             if ins["review_due"]:st.warning("保險規劃待人工檢視。")
             st.caption("情境缺口不相加；未填資料不表示沒有風險。此摘要不改變淨資產或既有財務安全狀態。")
+    if s["property"]["configured"]:
+        with st.container(border=True):
+            st.subheader("不動產營運摘要")
+            q=s["property"]
+            metrics([("登記物業毛額",money(q["gross"])),("已核對權益",money(q["equity"])),("出租預留後年淨流",money(q["annual_net"])),("一年內工程專款缺口",money(q["project_gap"]))])
+            st.caption("房產、房貸、租金與專款不重複加總；請到不動產頁核對營運及工程。")
     decision_settings(s)
     with st.expander("資產負債原始構成與券商績效"):
         rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
@@ -795,6 +803,8 @@ elif page=="槓桿風險雷達與防禦緩衝池":
     risk_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭現金流與負債管理":
     cashflow_page(m,dstr(TODAY),epoch,attempt,metrics)
+elif page=="不動產資產與經營管理":
+    property_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭財富總覽":
     home_decision()
 elif page=="家庭財務健檢報告":

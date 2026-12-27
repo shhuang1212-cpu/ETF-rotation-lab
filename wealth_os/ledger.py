@@ -105,6 +105,8 @@ def validate_structure(m):
     validate_risk(m)
     from .cashflow import validate_cashflow
     validate_cashflow(m)
+    from .property import validate_property
+    validate_property(m)
     return ids
 
 def replay(m, account=None):

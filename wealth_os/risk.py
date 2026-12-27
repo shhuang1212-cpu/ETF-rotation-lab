@@ -198,6 +198,8 @@ def snapshot(m,today,s=None):
     if reserve is not None and s.get("annual"):
         monthly=max(ZERO,min(s["expense"],(s["monthly_metrics"]["reserve"] if s["monthly_metrics"] else ZERO)+s["annual_gap"]))
         reserve+=max(ZERO,s["annual"]["gap"]-monthly*num(policy["runway_green"]))
+    if reserve is not None and s.get("property",{}).get("configured"):
+        reserve+=s["property"]["project_extra_gap"]
     if s.get("annual") and s["annual"]["monthly"]>0 and s.get("current_annual_gap") is None:
         reserve=None;unknown.append("年度專款待核對當月預算")
     cash_repay=None if layer1 is None or reserve is None or not s["reviewed"] or not s["all_fresh"] else max(ZERO,layer1-reserve)

@@ -96,6 +96,11 @@ def cashflow_page(m,today,epoch,attempt,metrics):
                         if split:row["cashflow_detail"]=dict(fixed_living=str(fixed),fixed_other=str(fixed_other),dividend=str(dividend),bond=str(bond),other_passive=str(passive))
                         attempt(lambda:save_month(m,basis,row,confirm),"月度收支已儲存；未改寫銀行餘額")
             st.caption("如果年度帳單已實際支付，列入本期支出；同一帳單當期不應再新增重複預留。原「編輯財務資料」與此頁共用同一份收支；修改分類母項金額或重新匯入時須重新核對分類。")
+        if s["property"]["configured"]:
+            st.subheader("不動產租金與修繕口徑核對")
+            pr=s["property"]
+            metrics([("物業所選期參考淨租金",money(pr["reference"])),("家庭登記淨租金",money(pr["household_rent"])),("物業預估月修繕提撥",money(pr["monthly_reserve"]))])
+            st.caption("物業淨租金在房貸與另列年度專款前；只對照，不覆寫家庭收支。工程年度專款請維護既有水庫。")
         st.subheader("本期規則診斷")
         for fl in flags:getattr(st,{"danger":"error","warning":"warning","unknown":"info"}[fl["level"]])(fl["message"])
         if not flags:st.caption("已登記的現金流未觸發目前規則；不是財務安全保證。")

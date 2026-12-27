@@ -132,6 +132,7 @@ def policy_hash(p):return _hash(p)
 def ledger_hash(m):
     x={k:m.get(k) for k in ("accounts","opening_positions","events","quotes","assets","loans","budgets","actuals","cash_adjustments","decision_plan","insurance_plan","risk_plan")}
     if "cashflow_plan" in m:x["cashflow_plan"]=m["cashflow_plan"]
+    if "property_plan" in m:x["property_plan"]=m["property_plan"]
     return _hash(x)
 
 def parse_market_csv(raw):

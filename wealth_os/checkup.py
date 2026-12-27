@@ -48,7 +48,7 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     current=bool(s["reviewed"] and s["all_fresh"] and s["current_basis"])
     net=h["registered_net"];gross=h["registered_gross"];debt=h["registered_debt"]
     debt_ratio=_div(debt,gross);wacd=_div(sum((num(l["balance"])*num(l["rate"])/100 for l in m["loans"]),ZERO),debt)
-    balance_complete=bool(current and net is not None and gross is not None and gross>0 and s["runway"] is not None and not any(f["code"] in ("PLEDGE_DATA","GOAL_MARK","BUFFER") for f in s["flags"]))
+    balance_complete=bool(current and net is not None and gross is not None and gross>0 and s["runway"] is not None and not any(f["code"] in ("PLEDGE_DATA","GOAL_MARK","BUFFER","PROPERTY") and f["level"]=="unknown" for f in s["flags"]))
     asset_items=defaultdict(lambda:ZERO)
     for a in h["assets"]:asset_items[a["kind"]]+=a["marked_value"]
     asset_rows=[{"資產類別":k,"已登記毛額":_fmt_money(v)} for k,v in sorted(asset_items.items())]
@@ -60,9 +60,11 @@ def build_checkup(m,today,month=None,basis="budget",answers=None,concentration_p
     if s["pledge"]>0:
         balance_actions.append("請至槓桿風險雷達核對契約、擔保品、壓力情境及補救容量。")
         balance_complete=balance_complete and s["risk"]["mapped"] and not s["risk"]["unknown"]
+    if s["property"]["configured"]:
+        if s["property"]["flags"]:balance_actions.append("核對不動產營運、租約與工程專款；請勿重複計入總帳。")
     # Known exceptions appear even if review/freshness is missing, marked as snapshots.
-    bd=(net is not None and gross>0 and net<=0) or any(f["level"]=="danger" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","OVERBOOK","RISK_CONTRACT"))
-    bw=any(f["level"]=="warning" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","RISK_CONTRACT")) or s["pledge"]>0
+    bd=(net is not None and gross>0 and net<=0) or any(f["level"]=="danger" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","OVERBOOK","RISK_CONTRACT","PROPERTY"))
+    bw=any(f["level"]=="warning" for f in s["flags"] if f["code"] in ("RUNWAY","PLEDGE","RISK_CONTRACT","PROPERTY")) or s["pledge"]>0
     balance=_section("balance","資產負債與安全準備",[
         _row("已登記資產毛額",_fmt_money(gross),"含券商現金；不追加擔保品或保險保額"),
         _row("已登記負債本金",_fmt_money(debt)),_row("已登記家庭淨資產",_fmt_money(net)),
