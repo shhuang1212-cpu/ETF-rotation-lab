@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 
@@ -144,3 +144,20 @@ class StreamlitSmoke(unittest.TestCase):
         self.assertIn("dwz_plan",at.session_state["wo_model"])
         at.radio[0].set_value("家庭財富總覽").run()
         self.assertFalse(at.exception)
+
+    def test_backtest_training_and_reveal(self):
+        from streamlit.testing.v1 import AppTest
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=60)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        original=at.session_state["wo_model"]
+        at.radio[0].set_value("策略研究與量化回測實驗室").run()
+        self.assertFalse(at.exception)
+        self.assertEqual([x.label for x in at.tabs],["策略對決與回檔","參數敏感度與滾動檢驗","OOS 與研究審查","交易明細與匯出"])
+        self.assertIsNone(at.session_state["bt_lab"]["result"])
+        next(x for x in at.button if "凍結候選設定" in x.label).click().run()
+        self.assertFalse(at.exception)
+        self.assertIsNotNone(at.session_state["bt_lab"]["result"])
+        self.assertFalse(at.session_state["bt_lab"]["result"]["gate"]["release"])
+        self.assertEqual(at.session_state["wo_model"],original)
