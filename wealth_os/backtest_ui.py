@@ -6,6 +6,7 @@ import streamlit as st
 import plotly.graph_objects as go
 from . import backtest as bt,rotation as rot
 from .cashflow_ui import chart,table
+from .committee import policy_evidence_hash
 
 TITLE="策略研究與量化回測實驗室"
 
@@ -132,6 +133,10 @@ def backtest_page(m,today,metrics):
                 st.session_state["bt_oos_history"]=history[-200:]
                 state["result"]=result
                 st.session_state["bt_lab"]=state
+                if mode=="公開行情CSV＋既有研究策略快照":
+                    st.session_state["committee_research_evidence"]=dict(policy_hash=policy_evidence_hash(candidate),
+                        ledger_hash=rot.ledger_hash(m),authoritative_source=True,as_of=today,signature=signature,dataset_hash=market["data_hash"],
+                        research_pass=result["gate"]["status"].startswith("綠燈"),verified=verified,fictional=fictional)
             except (ValueError,TypeError,ArithmeticError,KeyError) as ex:st.error("樣本外試算失敗："+str(ex))
     result=state["result"]
     if result:

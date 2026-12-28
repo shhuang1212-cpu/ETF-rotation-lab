@@ -113,6 +113,8 @@ def validate_structure(m):
     validate_retirement(m)
     from .dwz import validate_dwz
     validate_dwz(m)
+    from .committee import validate_committee
+    validate_committee(m)
     return ids
 
 def replay(m, account=None):
