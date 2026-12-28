@@ -34,6 +34,7 @@ from wealth_os.retirement_ui import retirement_page
 from wealth_os.dwz_ui import dwz_page
 from wealth_os.backtest_ui import backtest_page
 from wealth_os.committee_ui import committee_page
+from wealth_os.line_ui import page as line_page
 from wealth_os.property import facts as property_facts
 from wealth_os.cashflow import decision_facts as cashflow_facts
 from wealth_os.risk import facts as risk_facts
@@ -174,10 +175,10 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.14.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.15.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","匯入與備份"],label_visibility="collapsed")
+    page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","匯入與備份"],label_visibility="collapsed")
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -839,6 +840,8 @@ elif page=="策略研究與量化回測實驗室":
     backtest_page(m,dstr(TODAY),metrics)
 elif page=="AI 投資委員會｜CFA Agent":
     committee_page(m,dstr(TODAY),epoch,attempt,metrics)
+elif page=="AI 財務顧問與 LINE 整合":
+    line_page(m,dstr(TODAY),epoch,attempt,metrics)
 elif page=="家庭財富總覽":
     home_decision()
 elif page=="家庭財務健檢報告":

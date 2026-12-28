@@ -115,6 +115,8 @@ def validate_structure(m):
     validate_dwz(m)
     from .committee import validate_committee
     validate_committee(m)
+    from .line_hub import validate_line
+    validate_line(m)
     return ids
 
 def replay(m, account=None):
