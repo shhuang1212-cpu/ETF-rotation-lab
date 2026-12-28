@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","家庭治理與 SaaS 商業化","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 
@@ -195,4 +195,20 @@ class StreamlitSmoke(unittest.TestCase):
         self.assertEqual(at.session_state["wo_model"],original)
         next(x for x in at.radio if x.label=="檢視資料").set_value("連動帳本（封測）").run()
         self.assertFalse(at.exception)
+        self.assertEqual(at.session_state["wo_model"],original)
+
+
+    def test_governance_family_and_saas_sandbox(self):
+        from streamlit.testing.v1 import AppTest
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=30)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        original=at.session_state["wo_model"]
+        at.radio[0].set_value("家庭治理與 SaaS 商業化").run()
+        self.assertFalse(at.exception)
+        self.assertEqual([x.label for x in at.tabs],["家庭角色與沙盒隔離","緊急交接快照","身分聲明與 AI 配額"])
+        next(x for x in at.radio if x.label=="治理視角").set_value("SaaS 營運與定價（對外）").run()
+        self.assertFalse(at.exception)
+        self.assertEqual([x.label for x in at.tabs],["訂閱定價與單位經濟","四階段演進與轉化","品牌、合規與營運設定"])
         self.assertEqual(at.session_state["wo_model"],original)
