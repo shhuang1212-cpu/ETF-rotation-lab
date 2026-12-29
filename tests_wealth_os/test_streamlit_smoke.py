@@ -245,3 +245,21 @@ class StreamlitSmoke(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertTrue(any(x.label=="擷取並校驗最新完整行情" for x in at.button))
         self.assertEqual(at.session_state["wo_model"],original)
+
+    def test_phase33_shared_readonly_nrs_page(self):
+        from streamlit.testing.v1 import AppTest
+        from copy import deepcopy
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/'wealth_os_v2.py'),default_timeout=90)
+        at.secrets['wealth_os_cloud']={'enabled':False}
+        at.run()
+        original=deepcopy(at.session_state['wo_model'])
+        for page,selector in [('每月存股與 ETF 輪動','輪動研究版本'),
+                              ('策略研究與量化回測實驗室','回測研究版本')]:
+            at.radio[0].set_value(page).run()
+            next(x for x in at.radio if x.label==selector).set_value('Phase 3.3 NRS 與價量轉折').run()
+            self.assertFalse(at.exception)
+            self.assertEqual([x.label for x in at.tabs],['四因子趨勢與決策日','原 NRS 狀態與品質','策略准入與行情候選'])
+            next(x for x in at.selectbox if x.label=='市場與 NRS 代理').set_value('SOX').run()
+            self.assertFalse(at.exception)
+            self.assertEqual(at.session_state['wo_model'],original)
