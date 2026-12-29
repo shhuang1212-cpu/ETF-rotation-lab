@@ -231,3 +231,17 @@ class StreamlitSmoke(unittest.TestCase):
         next(x for x in at.radio if x.label=="輪動研究版本").set_value("Phase 2.1 自訂策略與帳本（封測）").run()
         self.assertFalse(at.exception)
         self.assertEqual(at.session_state["wo_model"],original)
+
+    def test_phase32_data_quality_page_does_not_fetch_by_default(self):
+        from streamlit.testing.v1 import AppTest
+        from copy import deepcopy
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=60)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        original=deepcopy(at.session_state["wo_model"])
+        at.radio[0].set_value("每月存股與 ETF 輪動").run()
+        next(x for x in at.radio if x.label=="輪動研究版本").set_value("Phase 3.2 行情更新與資料品質").run()
+        self.assertFalse(at.exception)
+        self.assertTrue(any(x.label=="擷取並校驗最新完整行情" for x in at.button))
+        self.assertEqual(at.session_state["wo_model"],original)

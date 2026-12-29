@@ -176,7 +176,7 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.17.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.18.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     st.caption("財務管理")
     page=st.radio("選擇頁面",["家庭財富總覽","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","家庭治理與 SaaS 商業化","匯入與備份"],label_visibility="collapsed")
@@ -824,10 +824,13 @@ def rotation_page():
 
 
 if page=="每月存股與 ETF 輪動":
-    research_view=st.radio("輪動研究版本",["原始 V4.3.1 策略還原（歷史）","Phase 2.1 自訂策略與帳本（封測）"],horizontal=True,key="rot31_version")
+    research_view=st.radio("輪動研究版本",["原始 V4.3.1 策略還原（歷史）","Phase 2.1 自訂策略與帳本（封測）","Phase 3.2 行情更新與資料品質"],horizontal=True,key="rot31_version")
     if research_view.startswith("原始"):
         from wealth_os.etf_v43_ui import rotation_page as original_rotation_page
         original_rotation_page(dstr(TODAY),metrics)
+    elif research_view.startswith("Phase 3.2"):
+        from wealth_os.market_ingest_ui import render as market_ingest_page
+        market_ingest_page()
     else:
         rotation_page()
 elif page=="槓桿風險雷達與防禦緩衝池":
