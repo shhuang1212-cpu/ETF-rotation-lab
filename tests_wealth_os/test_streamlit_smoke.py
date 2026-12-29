@@ -263,3 +263,19 @@ class StreamlitSmoke(unittest.TestCase):
             next(x for x in at.selectbox if x.label=='市場與 NRS 代理').set_value('SOX').run()
             self.assertFalse(at.exception)
             self.assertEqual(at.session_state['wo_model'],original)
+
+    def test_phase34_empty_store_and_readonly_routes(self):
+        from streamlit.testing.v1 import AppTest
+        from copy import deepcopy
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/'wealth_os_v2.py'),default_timeout=90)
+        at.secrets['wealth_os_cloud']={'enabled':False}
+        at.run()
+        original=deepcopy(at.session_state['wo_model'])
+        for page,selector in [('每月存股與 ETF 輪動','輪動研究版本'),
+                              ('策略研究與量化回測實驗室','回測研究版本')]:
+            at.radio[0].set_value(page).run()
+            next(x for x in at.radio if x.label==selector).set_value('Phase 3.4 NRS 每日資料版本').run()
+            self.assertFalse(at.exception)
+            self.assertEqual([x.label for x in at.tabs],['最新版本與三市場品質','首次觀測與版本紀錄','自動更新與研究閘門'])
+            self.assertEqual(at.session_state['wo_model'],original)

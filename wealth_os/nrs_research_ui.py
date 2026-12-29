@@ -124,4 +124,4 @@ def render():
             st.info('本工作階段尚無通過的真實候選行情。請在 Phase 3.2 先執行擷取與校驗。')
         st.download_button('下載歷史四因子診斷 CSV（非交易訊號）',n.diagnostic_csv(j),
                            'wealth_os_nrs_historical_diagnostic.csv','text/csv',key='nrs33_export')
-        st.caption('下一步：每日鎖定首次可得時間、資料版本與確認日，累積有效樣本後才做獨立樣本外對照研究。本頁未接新 NRS API、LINE 或正式交易。')
+        st.caption('Phase 3.4 提供首次觀測與版本保存；本頁維持歷史唯讀，未接新 NRS API、LINE 或正式交易。')
