@@ -1,0 +1,85 @@
+name: Wealth OS NRS Vintage Capture
+
+on:
+  workflow_run:
+    workflows: ["NRS Daily AI Agent Pipeline"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # Fallback: Tue–Sat 07:17 Asia/Taipei; original job starts 06:00.
+    - cron: '17 23 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wealth-os-nrs-vintage-capture
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    if: >-
+      github.repository == 'shhuang1212-cpu/ETF-rotation-lab' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Read original NRS main (no execution)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: nrs-source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout Wealth OS target
+        uses: actions/checkout@v4
+        with:
+          ref: wealth-os-v2
+          path: wealth-target
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install collector dependencies
+        run: pip install 'pandas>=2,<3' 'numpy>=1.24,<3' 'exchange-calendars>=4.5,<5'
+
+      - name: Validate and append source vintage
+        working-directory: wealth-target
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/capture_nrs_vintage.py ../nrs-source
+
+      - name: Publish exactly one newly added vintage to wealth-os-v2
+        working-directory: wealth-target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          git add -- wealth_os/etf_v43/nrs_vintages/
+          if git diff --cached --quiet; then
+            echo "No changed source vintage; no commit."
+            exit 0
+          fi
+          changes="$(git diff --cached --name-status)"
+          if [[ "$(printf '%s\n' "$changes" | wc -l)" -ne 1 ]] ||
+             ! printf '%s\n' "$changes" | grep -Eq '^A[[:space:]]wealth_os/etf_v43/nrs_vintages/v_[0-9a-f]{64}\.json$'; then
+            echo "Only one new content-addressed JSON may be committed."
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(wealth-os): append NRS observation vintage [skip ci]'
+          # No force push: concurrent user edits cause a safe failure; rerun later.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/wealth-os-v2
