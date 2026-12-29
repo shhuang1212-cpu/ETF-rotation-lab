@@ -154,6 +154,8 @@ class StreamlitSmoke(unittest.TestCase):
         original=at.session_state["wo_model"]
         at.radio[0].set_value("策略研究與量化回測實驗室").run()
         self.assertFalse(at.exception)
+        next(x for x in at.radio if x.label=="回測研究版本").set_value("Phase 2.8 自訂研究沙盒").run()
+        self.assertFalse(at.exception)
         self.assertEqual([x.label for x in at.tabs],["策略對決與回檔","參數敏感度與滾動檢驗","OOS 與研究審查","交易明細與匯出"])
         self.assertIsNone(at.session_state["bt_lab"]["result"])
         next(x for x in at.button if "凍結候選設定" in x.label).click().run()
@@ -211,4 +213,21 @@ class StreamlitSmoke(unittest.TestCase):
         next(x for x in at.radio if x.label=="治理視角").set_value("SaaS 營運與定價（對外）").run()
         self.assertFalse(at.exception)
         self.assertEqual([x.label for x in at.tabs],["訂閱定價與單位經濟","四階段演進與轉化","品牌、合規與營運設定"])
+        self.assertEqual(at.session_state["wo_model"],original)
+
+    def test_phase31_original_and_previous_rotation(self):
+        from streamlit.testing.v1 import AppTest
+        from copy import deepcopy
+        root=Path(__file__).resolve().parents[1]
+        at=AppTest.from_file(str(root/"wealth_os_v2.py"),default_timeout=60)
+        at.secrets["wealth_os_cloud"]={"enabled":False}
+        at.run()
+        original=deepcopy(at.session_state["wo_model"])
+        at.radio[0].set_value("每月存股與 ETF 輪動").run()
+        self.assertFalse(at.exception)
+        self.assertEqual([x.label for x in at.tabs],["三市場價量決策","每月存股與輪轉預演","NRS 與來源核對"])
+        next(x for x in at.checkbox if x.label=="確認僅使用虛構歷史情境").set_value(True).run()
+        self.assertFalse(at.exception)
+        next(x for x in at.radio if x.label=="輪動研究版本").set_value("Phase 2.1 自訂策略與帳本（封測）").run()
+        self.assertFalse(at.exception)
         self.assertEqual(at.session_state["wo_model"],original)
