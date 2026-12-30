@@ -1,0 +1,70 @@
+name: Wealth OS Joint Weekly Capture
+
+on:
+  schedule:
+    # 08:05 and 08:35 Asia/Taipei, weekdays. Collector checks actual first session.
+    - cron: '5,35 0 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'probe = read-only validation; capture = eligible pre-open only'
+        type: choice
+        options:
+          - probe
+          - capture
+        default: probe
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wealth-os-joint-week-capture
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    if: github.repository == 'shhuang1212-cpu/ETF-rotation-lab' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Wealth OS target
+        uses: actions/checkout@v4
+        with:
+          ref: wealth-os-v2
+          path: wealth-target
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install public market source dependencies
+        run: pip install 'pandas>=2,<3' 'numpy>=1.24,<3' 'exchange-calendars>=4.5,<5' 'yfinance>=0.2,<2'
+      - name: Verify public evidence
+        working-directory: wealth-target
+        env:
+          MODE: ${{ github.event_name == 'schedule' && 'capture' || inputs.mode }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/capture_joint_week.py "$MODE"
+      - name: Publish only a new weekly packet
+        if: github.event_name == 'schedule' || inputs.mode == 'capture'
+        working-directory: wealth-target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          git add -- wealth_os/etf_v43/joint_vintages/
+          if git diff --cached --quiet; then
+            echo "No new packet; no commit."
+            exit 0
+          fi
+          changes="$(git diff --cached --name-status)"
+          if [[ "$(printf '%s\n' "$changes" | wc -l)" -ne 1 ]] ||
+             ! printf '%s\n' "$changes" | grep -Eq '^A[[:space:]]wealth_os/etf_v43/joint_vintages/w_[0-9a-f]{64}\.json$'; then
+            echo "Only one new content-addressed JSON may be committed."
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(wealth-os): append joint weekly evidence [skip ci]'
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/wealth-os-v2
