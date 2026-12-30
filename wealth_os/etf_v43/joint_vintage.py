@@ -105,6 +105,52 @@ def _seed():
     return {symbol:pd.read_csv(m.SNAPSHOT/'data/index_volume'/f'{symbol}.csv',index_col='Date',parse_dates=True).sort_index()[list(INDEXCOLS)]
             for symbol in m.INDEX},fp
 
+# Exact legacy overlap discrepancy observed in GitHub Actions probe #5.
+# This is NOT a verified vendor correction. Retain the frozen seed and raw
+# fetched evidence, and quarantine the affected SOX observation from DOE.
+SOX_OVERLAP_NOTICE = {
+    'date':'2026-12-17', 'archive_volume':39783000, 'fetched_volume':41630600,
+    'source':'Yahoo ^SOX OHLC + SOXX ETF 成交股數代理',
+    'archive_fp':'a02ee8dabbb70a8d7291f4f5567e409ae4c5c086fcbabe5d7fca0ef996ba4d4f',
+    'probe_commit_prefix':'f399fcb',
+    'status':'OBSERVED_UNVERIFIED_LEGACY_DISCREPANCY',
+}
+
+def _joint_audit(symbol,old,provided,sch,asof,fp):
+    """Keep the ordinary gate strict; isolate only the exact observed legacy row.
+
+    In the one matching case, recheck every other gate with a temporary copy.
+    The actual fetched overlap is still serialized, the old history is never
+    changed, and the affected market observation is excluded from DOE coverage.
+    The Phase 3.2 audit and all other overlap discrepancies remain strict.
+    """
+    try:
+        return m.audit_series(symbol,old,provided,sch,asof)
+    except ValueError as exc:
+        if str(exc)!='重疊成交量來源或尺度不一致':raise
+        notice=SOX_OVERLAP_NOTICE
+        if symbol!='SOX' or fp!=notice['archive_fp'] or m.SOURCES[symbol]!=notice['source']:raise
+        q=provided.copy();q.index=m.days(q.index);q=q.sort_index()
+        settled=sch.index[sch.close+m.GRACE<=asof]
+        overlap=settled[settled<=old.index[-1]][-10:]
+        date=pd.Timestamp(notice['date'])
+        if len(overlap)!=10 or date not in overlap or date not in q.index:raise
+        if old.loc[date,'Volume']!=notice['archive_volume'] or q.loc[date,'Volume']!=notice['fetched_volume']:raise
+        # Validate untouched bars first and require the other nine overlap days
+        # to pass the same volume tolerance. No wild-card or scale adjustment.
+        a=m.validate_bars(old.loc[overlap],list(INDEXCOLS))
+        z=m.validate_bars(q.loc[overlap],list(INDEXCOLS))
+        bad=np.abs((a.Volume/z.Volume).to_numpy()-1)>m.VOL_TOL
+        if list(overlap[bad])!=[date]:raise
+        # Only the disposable audit copy is adjusted. The caller serializes
+        # `provided` and uses the original frozen history, not this copy.
+        q.loc[date,'Volume']=notice['archive_volume']
+        extra,audit=m.audit_series(symbol,old,q,sch,asof)
+        audit['校驗']='QUARANTINED_LEGACY_OVERLAP'
+        audit['原因']='單筆已知歷史成交量差異；原封存及本次原始值均保留；本市場本週不計入 DOE 有效樣本'
+        audit['歷史成交量差異']=dict(notice,relative_gap=float(notice['archive_volume']/notice['fetched_volume']-1))
+        return extra,audit
+
 def _index_observation(symbol,history,sch,at,reference_week):
     # Independent calculation, original period seed + appended raw daily bars.
     # Only completed periods, and select exactly the preceding W-THU bucket.
@@ -204,7 +250,7 @@ def _validate_record(x,previous,seed,fp):
         overlap=_decode(r['overlap'],INDEXCOLS)
         wanted=sch.index[(sch.close+m.GRACE<=start)&(sch.index<=old.index[-1])][-10:]
         if not overlap.index.equals(wanted) or len(wanted)!=10:raise ValueError('指數重疊證據不符')
-        extra,audit=m.audit_series(symbol,old,pd.concat([overlap,q]),sch,start)
+        extra,audit=_joint_audit(symbol,old,pd.concat([overlap,q]),sch,start,fp)
         if audit!=r['audit'] or not np.allclose(extra.to_numpy(),q.to_numpy(),rtol=1e-12,atol=1e-12):raise ValueError('指數重疊稽核不符')
         _check_obs(r['observation'])
         obs,close=_index_observation(symbol,combined,sch,start,per-1)
@@ -268,7 +314,9 @@ def prepare(start,records,history,fp,fetch=m.live_fetch,schedule=m.calendar,*,ca
         since=old.index[-1]-pd.Timedelta(days=35)
         try:
             raw=fetch(symbol,since,date+pd.Timedelta(days=1))
-            extra,audit=m.audit_series(symbol,old,raw,sch,start)
+            extra,audit=_joint_audit(symbol,old,raw,sch,start,fp)
+            if audit['校驗']=='QUARANTINED_LEGACY_OVERLAP':
+                print('SOX QUARANTINED: 2026-12-17 legacy discrepancy 39783000 vs 41630600; raw values retained; excluded from DOE.',flush=True)
             overlap=sch.index[(sch.close+m.GRACE<=start)&(sch.index<=old.index[-1])][-10:]
             raw=raw.copy();raw.index=m.days(raw.index)
             evidence=m.validate_bars(raw.loc[overlap],list(INDEXCOLS))
@@ -333,6 +381,8 @@ def joined(records,nrs_records,now):
                 else:
                     gate=q['price_confirm']=='BOTTOM_CONFIRMED';reason='同日同收盤且決策前首筆 PASS'
                     key=(x['code_sha256'],x['calendar_version'],x['provider_version'],q['source_version'],q['config_sha256'],q['model_code_sha256'],q['calendar_version'])
+            if r['audit'].get('校驗')=='QUARANTINED_LEGACY_OVERLAP':
+                key=None;gate=None;reason='歷史成交量差異待核實；封存觀察，不列入 DOE 有效樣本'
             low=obs['價格S']<=-1.2 and obs['守低（週）'] and obs['週報酬']>=0
             ma_gate=None if symbol=='SOX' else x['etfs']['0050' if symbol=='TWII' else '00662']['ma20']['gap']<0
             if ma_gate is not None:low=low and ma_gate
