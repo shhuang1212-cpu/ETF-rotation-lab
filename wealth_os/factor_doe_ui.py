@@ -14,7 +14,7 @@ def pct(x):return f'{100*x:.2f}%'
 def render(now=None):
     st.title('四因子策略 DOE 與樣本外驗證')
     st.caption('Phase 3.5｜價格錨點・量能／量差消融・NRS 前瞻協議')
-    st.warning('唯讀研究。歷史行情重播不是全新樣本外績效；NRS 尚未足量且未封存聯合週行情，不輸出 NRS 報酬率、勝率、正式訊號或交易清單。')
+    st.warning('唯讀研究。歷史行情重播不是全新樣本外績效；NRS 尚未足量，聯合週行情須實際累積，不輸出 NRS 報酬率、勝率、正式訊號或交易清單。')
     now=now or datetime.now(timezone.utc)
     try:
         curves,details,rank,fp=d.historic()
@@ -73,10 +73,9 @@ def render(now=None):
             latest=first[-1] if first else {}
             summary.append({'代理':ticker,'首次市場日':len(first),'候選市場日':len(eligible),
                  '協議起始後候選':len(prospective),'最後首筆市場日':latest.get('as_of_date','尚無'),
-                 '該首筆品質':latest.get('data_quality','尚無'),'該首筆日曆':latest.get('session_status','尚無'),
-                 '已封存聯合週決策':0})
+                 '該首筆品質':latest.get('data_quality','尚無'),'該首筆日曆':latest.get('session_status','尚無')})
         st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
-        st.caption('協議起始 2027-01-01 UTC，設計之前收集的候選僅供管線試跑；不是新驗證樣本。本版只有 NRS 日封存，沒有前瞻行情的週決策版本與後續成交報酬。')
+        st.caption('協議起始 2027-01-01 UTC，設計之前收集的候選僅供管線試跑；不是新驗證樣本。本版新增聯合週行情收集，尚不計算後續成交報酬。')
         if ready['groups']:
             groups=[]
             for key,items in sorted(ready['groups'].items()):
@@ -84,7 +83,8 @@ def render(now=None):
                 groups.append({'模型':version,'設定 SHA256':config,'程式 SHA256':code,'日曆版本':calendar,'候選市場日':len(items)})
             st.dataframe(pd.DataFrame(groups),hide_index=True,use_container_width=True)
         if len(ready['eligible'])==0:st.info('尚無前瞻候選；保留空值，不以歷史資料填補。')
-        st.warning('正式樣本外報酬仍關閉。後續須建立實際週行情與決策時點封存；相同配置及版本至少逐市場 26 個可核對週、80% 應有週覆蓋、8 次獨立週低位機會，並具備完整後續觀察窗口。26 週／8 次只是最低研究啟動門檻，不是充分統計力。')
+        from .joint_vintage_ui import render as joint_render
+        joint_render(st,records,now)
     with t4:
         st.subheader('預先登記 2³ 因子組合（價格 P 固定）')
         st.dataframe(pd.DataFrame([{'方案':name,'價格 P':True,'量能 V':vol,'量差 D':delta,'NRS N':news,
@@ -98,6 +98,6 @@ def render(now=None):
             {'項目':'共用資金規則','規則':'原型70%、正二目標上限15%（非市值硬上限），正二買入需前20週均線閘門；新增資金優先、債券供輪轉、單次10%、冷卻28天、年≤15輪轉日。'},
             {'項目':'共同交易摩擦','規則':'買0.15%、賣0.25%，實際六檔封存開收價，既有休市／分割凍結日不交易。'},
             {'項目':'真正前瞻','規則':'從2027起同一模型／設定／程式及日曆版本；完整相同決策週為分母；缺值不可補零或用後續回補，NRS 不足時不評分；配對四週前瞻報酬觀察完整才納入。'},
-            {'項目':'研究限制','規則':'本版未建立前瞻價量封存、未驗證交易後結果及實盤風控。不調參、不自動升級、不觸發 LINE 或交易。'}
+            {'項目':'研究限制','規則':'本版新增前瞻價量封存收集，但未驗證交易後結果及實盤風控。不調參、不自動升級、不觸發 LINE 或交易。'}
         ]),hide_index=True,use_container_width=True)
         st.caption('協議 '+d.PROTOCOL+'｜封存行情 SHA256 '+fp)
