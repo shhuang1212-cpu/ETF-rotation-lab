@@ -200,7 +200,113 @@ def _closure_evidence(raw,previous):
         raise ValueError('ETF 日曆外行情')
     return dict(ETF_CLOSURE_NOTICE,raw=raw)
 
-def _etf_frame(raw,sch,at,*,exclusions=None):
+# Official, symbol-specific event. Do not change the exchange-wide calendar,
+# the immutable V4.3.1 archive, or the generic 45% jump check.
+SPLIT_00662={
+    'symbol':'00662','ratio':5,'last_old_trade':'2026-11-10',
+    'first_new_trade':'2026-11-17',
+    'halted_sessions':['2026-11-11','2026-11-12','2026-11-13','2026-11-16'],
+    'archive_scale_break':'2026-11-09',
+    'source':'https://wwwc.twse.com.tw/zh/announcement/announcement/detail.html?FFE1079BB1A311F19A80005056BE3760=',
+    'listing_notice':'https://www.twse.com.tw/zh/announcement/announcement/detail.html?B2B51CB6E19F11F19A80005056BE3760=',
+    'crosscheck':'https://www.pocket.tw/etf/tw/00662/discountpremium?page=&parent=&source=',
+}
+SPLIT_HALT=pd.to_datetime(SPLIT_00662['halted_sessions'])
+SPLIT_LAST=pd.Timestamp(SPLIT_00662['last_old_trade'])
+SPLIT_FIRST=pd.Timestamp(SPLIT_00662['first_new_trade'])
+SPLIT_BREAK=pd.Timestamp(SPLIT_00662['archive_scale_break'])
+SPLIT_ERROR='00662 分割原始證據未通過'
+
+def etf_calendar(symbol,sch):
+    return sch.drop(SPLIT_HALT,errors='ignore') if symbol=='00662' else sch
+
+def _split_window(symbol,completed):
+    return symbol=='00662' and len(completed)>0 and completed[0]<=SPLIT_LAST and completed[-1]>=SPLIT_FIRST
+
+def _split_multiplier(raw,expected,allowed=(1,5)):
+    # Compare original source observations with the frozen independently
+    # checked scale anchors. Divide only actual observed prices; never fill.
+    matches=[k for k in allowed if np.all(np.abs(np.asarray(raw,dtype=float)/k/np.asarray(expected,dtype=float)-1)<=m.PRICE_TOL)]
+    if len(matches)!=1:raise ValueError(SPLIT_ERROR)
+    return matches[0]
+
+def _split_frame(raw,completed,*,audit=None):
+    cols=list(ETF_CLOSURE_FIELDS)+(['Capital Gains'] if 'Capital Gains' in raw else [])
+    if not set(cols).issubset(raw):raise ValueError(SPLIT_ERROR)
+    r=raw.loc[(raw.index>=completed[0])&(raw.index<=completed[-1]),cols].apply(pd.to_numeric,errors='coerce')
+    for date in r.index.intersection(pd.to_datetime(['2026-11-06','2026-11-09','2026-11-10','2026-11-11','2026-11-12','2026-11-13','2026-11-16','2026-11-17'])):
+        print(f'00662 SPLIT RAW {date.date()}: '+', '.join(f'{k}={float(r.loc[date,k]):.10g}' for k in cols),flush=True)
+    if not np.isfinite(r.to_numpy()).all():raise ValueError(SPLIT_ERROR)
+    if not r[['Open','High','Low','Close','Adj Close']].gt(0).all().all():raise ValueError(SPLIT_ERROR)
+    if r[['Volume','Dividends','Stock Splits']+(['Capital Gains'] if 'Capital Gains' in r else [])].lt(0).any().any():raise ValueError(SPLIT_ERROR)
+    q=r.loc[completed].copy()
+    m.validate_bars(q,m.OHLC+['Volume'])
+    # The raw snapshot has an observed scale boundary on Nov 9, earlier than
+    # official relisting. Confirm every affected real session against its
+    # fixed archive benchmark in post-split units, not just the jump itself.
+    reference=pd.read_csv(m.SNAPSHOT/'data/index_volume/00662.TW.csv',index_col='Date',parse_dates=True)
+    # The three publicly cross-checked pre-split closes establish both sides
+    # of the archive's scale break. The official ratio is exactly 5:1.
+    anchors={'2026-11-06':113.35,'2026-11-09':114.40,'2026-11-10':117.80}
+    for ds,nominal in anchors.items():
+        k=1 if pd.Timestamp(ds)<SPLIT_BREAK else 5
+        if not math.isclose(reference.loc[ds,'Close']*k,nominal,rel_tol=1e-6):raise ValueError(SPLIT_ERROR)
+    ref=reference.copy()
+    ref.loc[ref.index<SPLIT_BREAK,['Open','Close']]/=5
+    legacy=q.index[q.index<=reference.index[-1]]
+    if not legacy.isin(ref.index).all():raise ValueError(SPLIT_ERROR)
+    scale_rows=[]
+    for date in legacy:
+        prev=q.loc[date]
+        expected=ref.loc[date]
+        # Before split can be either nominal or already split-adjusted.
+        # After actual relisting only the new-unit basis is accepted.
+        allowed=(1,5) if date<=SPLIT_LAST else (1,)
+        try:
+            k=_split_multiplier(prev[['Open','Close']],expected[['Open','Close']],allowed)
+            ka=_split_multiplier([prev['Adj Close']],[expected.Close],allowed)
+        except ValueError:
+            print(f'00662 SPLIT BLOCK {date.date()}: source open={prev.Open}, close={prev.Close}, adj={prev["Adj Close"]}; normalized archive open={expected.Open}, close={expected.Close}',flush=True)
+            raise
+        if k!=1 or ka!=1:scale_rows.append([str(date.date()),k,ka])
+        q.loc[date,m.OHLC]=prev[m.OHLC]/k
+        q.loc[date,'Adj Close']=prev['Adj Close']/ka
+    # Non-trading suspension rows (if vendor supplies them) must be flat
+    # zero-volume placeholders, on either equivalent price scale.
+    halted=r.index.intersection(SPLIT_HALT)
+    if len(halted):
+        if SPLIT_LAST not in q.index:raise ValueError(SPLIT_ERROR)
+        previous=q.loc[SPLIT_LAST]
+        for date in halted:
+            row=r.loc[date]
+            _split_multiplier(row[m.OHLC],[previous.Close]*4)
+            _split_multiplier([row['Adj Close']],[previous['Adj Close']])
+            if row.Volume!=0 or row.Dividends!=0 or row.get('Capital Gains',0)!=0:
+                raise ValueError(SPLIT_ERROR)
+    # Some Yahoo data vintages attach the action to Nov 9, others to the
+    # relisting date; absence is documented against the official event.
+    # Reject other action dates/ratios or multiple announcements.
+    event=r.loc[(r.index>=SPLIT_BREAK)&(r.index<=SPLIT_FIRST)]
+    old=r.loc[r.index<SPLIT_BREAK]
+    if old['Stock Splits'].ne(0).any() or old.Dividends.ne(0).any() or event.Dividends.ne(0).any():
+        raise ValueError(SPLIT_ERROR)
+    if 'Capital Gains' in r and r.loc[r.index<=SPLIT_FIRST,'Capital Gains'].ne(0).any():raise ValueError(SPLIT_ERROR)
+    events=event.loc[event['Stock Splits'].ne(0),'Stock Splits']
+    if len(events)>1 or (len(events) and events.iloc[0]!=5):raise ValueError(SPLIT_ERROR)
+    if SPLIT_FIRST not in q.index:raise ValueError(SPLIT_ERROR)
+    q.loc[(q.index>=SPLIT_BREAK)&(q.index<=SPLIT_FIRST),'Stock Splits']=0.
+    q.loc[SPLIT_FIRST,'Stock Splits']=5.
+    data=dict(notice=SPLIT_00662,source_columns=cols,source_rows=_frame(r,cols),
+              rescaled_rows=scale_rows,excluded_halt_dates=[str(x.date()) for x in halted],
+              observed_split_markers=[[str(i.date()),float(x)] for i,x in events.items()])
+    if audit is not None:audit.update(data)
+    jumps=r.loc[completed,'Adj Close'].pct_change(fill_method=None)
+    for x in jumps[jumps.abs()>.45].index:print(f'00662 SOURCE ADJ JUMP {x.date()}: {jumps.loc[x]:+.4%}',flush=True)
+    print(f'00662 SPLIT VERIFIED: 5:1; normalized {len(scale_rows)} rows, excluded {len(halted)} documented halt placeholders; raw evidence retained.',flush=True)
+    return q
+
+
+def _etf_frame(raw,sch,at,*,exclusions=None,symbol=None,split_audit=None):
     # Require complete vendor action fields. ETF MA and later outcome use one
     # capture's internally consistent adjusted prices, not cross-vintage levels.
     required=['Open','Close','Adj Close','Dividends','Stock Splits']
@@ -209,7 +315,9 @@ def _etf_frame(raw,sch,at,*,exclusions=None):
     completed=sch.index[sch.close+m.GRACE<=at]
     if not len(completed) or not completed.isin(q.index).all():raise ValueError('ETF 缺已完成交易日')
     supplied=q.index[(q.index>=completed[0])&(q.index<=completed[-1])]
+    split=_split_window(symbol,completed)
     off=supplied.difference(sch.index)
+    if split:off=off.difference(SPLIT_HALT)
     if len(off):
         date=pd.Timestamp(ETF_CLOSURE_NOTICE['date'])
         previous=pd.Timestamp(ETF_CLOSURE_NOTICE['previous_session'])
@@ -222,6 +330,7 @@ def _etf_frame(raw,sch,at,*,exclusions=None):
         evidence=_closure_evidence(raw_row,q.loc[previous])
         if exclusions is not None:exclusions.append(evidence)
         print('ETF OFF-CALENDAR 2026-10-23: verified typhoon closure; zero-volume flat carry-forward excluded; raw evidence retained in packet if captured.',flush=True)
+    if split:q=_split_frame(q,completed,audit=split_audit)
     q=q.loc[completed,required+(['Capital Gains'] if 'Capital Gains' in q else [])].apply(pd.to_numeric,errors='coerce')
     if 'Capital Gains' not in q:q['Capital Gains']=0.
     q['Adj Open']=q.Open*q['Adj Close']/q.Close
@@ -233,7 +342,9 @@ def _check_etf(q):
         raise ValueError('ETF 價量或公司行動數值無效')
     if not np.allclose(q['Adj Open']/q.Open,q['Adj Close']/q.Close,rtol=1e-10,atol=1e-12):
         raise ValueError('ETF 還原因子不一致')
-    if q['Adj Close'].pct_change(fill_method=None).abs().gt(.45).any():
+    jumps=q['Adj Close'].pct_change(fill_method=None)
+    if jumps.abs().gt(.45).any():
+        for x in jumps[jumps.abs().gt(.45)].index:print(f'ETF ADJ JUMP BLOCK {x.date()}: {jumps.loc[x]:+.4%}',flush=True)
         raise ValueError('ETF 還原價異常跳價')
 
 def _ma(q,sch,reference_week):
@@ -306,13 +417,26 @@ def _validate_record(x,previous,seed,fp):
     for symbol in m.ETF:
         r=x['etfs'][symbol]
         base_fields={'calendar','bars','ma20','action_days'}
-        if set(r) not in (base_fields,base_fields|{'excluded_off_calendar'}):raise ValueError('ETF 證據欄位不符')
+        optional={'excluded_off_calendar','split_audit'} if symbol=='00662' else {'excluded_off_calendar'}
+        if not base_fields.issubset(r) or not set(r).issubset(base_fields|optional):raise ValueError('ETF 證據欄位不符')
         sch=_sched_decode(r['calendar'],'XTAI')
         _check_span(sch,(per-MIN_WINDOW).start_time.normalize(),cal_end)
         q=_decode(r['bars'],ETFCOLS);_check_etf(q)
         expected=sch.index[sch.close+m.GRACE<=start]
         if not q.index.equals(expected) or q.index[0]>pd.Timestamp(date)-pd.Timedelta(weeks=MIN_WINDOW-1):raise ValueError('ETF 完整窗口不符')
-        if 'excluded_off_calendar' in r:
+        if _split_window(symbol,expected):
+            if 'split_audit' not in r or len(sch.index.intersection(SPLIT_HALT)):
+                raise ValueError(SPLIT_ERROR)
+            a=r['split_audit']
+            if not isinstance(a,dict) or not isinstance(a.get('source_columns'),list) or a['source_columns'] not in (list(ETF_CLOSURE_FIELDS),list(ETF_CLOSURE_FIELDS)+['Capital Gains']):
+                raise ValueError(SPLIT_ERROR)
+            raw=_decode(a['source_rows'],a['source_columns'])
+            rebuilt={};excluded=[]
+            check=_etf_frame(raw,sch,start,symbol=symbol,exclusions=excluded,split_audit=rebuilt)
+            if rebuilt!=a or excluded!=r.get('excluded_off_calendar',[]) or not check.index.equals(q.index) or not np.allclose(check.to_numpy(),q.to_numpy(),rtol=1e-12,atol=1e-12):
+                raise ValueError(SPLIT_ERROR)
+        elif 'split_audit' in r:raise ValueError(SPLIT_ERROR)
+        elif 'excluded_off_calendar' in r:
             excluded=r['excluded_off_calendar']
             closure_date=pd.Timestamp(ETF_CLOSURE_NOTICE['date'])
             prior=pd.Timestamp(ETF_CLOSURE_NOTICE['previous_session'])
@@ -385,13 +509,15 @@ def prepare(start,records,history,fp,fetch=m.live_fetch,schedule=m.calendar,*,ca
     for symbol in m.ETF:
         try:
             raw=fetch(symbol,etf_start,date+pd.Timedelta(days=1))
-            exclusions=[]
-            q=_etf_frame(raw,tw,start,exclusions=exclusions)
+            exclusions=[];split_audit={}
+            etf_sched=etf_calendar(symbol,tw)
+            q=_etf_frame(raw,etf_sched,start,exclusions=exclusions,symbol=symbol,split_audit=split_audit)
         except Exception as exc:
-            raise SourceError(symbol,str(exc) if str(exc) in m.SAFE_REASONS or str(exc) in {'ETF 缺還原價／公司行動','ETF 缺已完成交易日','ETF 日曆外行情','ETF 價量或公司行動數值無效','ETF 還原因子不一致','ETF 還原價異常跳價'} else '來源或交易日驗證失敗') from None
-        etfs[symbol]={'calendar':_sched_rows(tw),'bars':_frame(q,ETFCOLS),'ma20':_ma(q,tw,ref),
+            raise SourceError(symbol,str(exc) if str(exc) in m.SAFE_REASONS or str(exc) in {'ETF 缺還原價／公司行動','ETF 缺已完成交易日','ETF 日曆外行情','ETF 價量或公司行動數值無效','ETF 還原因子不一致','ETF 還原價異常跳價',SPLIT_ERROR} else '來源或交易日驗證失敗') from None
+        etfs[symbol]={'calendar':_sched_rows(etf_sched),'bars':_frame(q,ETFCOLS),'ma20':_ma(q,etf_sched,ref),
                       'action_days':int(q.iloc[:,4:].ne(0).any(axis=1).sum())}
         if exclusions:etfs[symbol]['excluded_off_calendar']=exclusions
+        if split_audit:etfs[symbol]['split_audit']=split_audit
     return {'window':window,'markets':markets,'etfs':etfs,'started_at_utc':iso(start),'archive_fp':fp,'previous':v.digest(records[-1]) if records else None}
 
 def seal(prepared,records,history,at,calendar_version,provider_version,git_commit,run_id,attempt):
