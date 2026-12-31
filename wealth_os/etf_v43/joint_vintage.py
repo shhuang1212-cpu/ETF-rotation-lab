@@ -169,7 +169,38 @@ def _index_observation(symbol,history,sch,at,reference_week):
     obs=m.observe(symbol,w,mo)
     return obs,iso(prior.close.iloc[-1])
 
-def _etf_frame(raw,sch,at):
+# TWSE's October 2026 realized trading history skips Oct 23 (typhoon
+# closure) as well as Oct 26 (scheduled holiday). Frozen Yahoo ETF snapshots
+# contain flat carry-forward rows on Oct 23. Never treat them as executions.
+# One date only: other off-calendar rows still fail closed.
+ETF_CLOSURE_NOTICE={
+    'date':'2026-10-23',
+    'previous_session':'2026-10-22',
+    'reason':'TWSE_TYPHOON_CLOSURE_QUARANTINED_CARRY_FORWARD',
+    'evidence_url':'https://www.twse.com.tw/indicesReport/MI_5MINS_HIST?date=20261027&response=html',
+    'announcement_url':'https://wwwc.twse.com.tw/zh/announcement/announcement/detail.html?233B3393D1E411F19A80005056BE3760=',
+}
+ETF_CLOSURE_FIELDS=('Open','High','Low','Close','Adj Close','Volume','Dividends','Stock Splits')
+
+def _closure_evidence(raw,previous):
+    # Accept only a proven non-trading placeholder: flat prior closing price
+    # and adjusted close, zero volume, zero corporate actions. Never accept an
+    # arbitrary date, a genuine-looking transaction, or missing source fields.
+    keys=set(raw)
+    if keys not in (set(ETF_CLOSURE_FIELDS),set(ETF_CLOSURE_FIELDS)|{'Capital Gains'}):
+        raise ValueError('ETF 日曆外行情')
+    if any(type(x) not in (int,float) or not math.isfinite(x) for x in raw.values()):
+        raise ValueError('ETF 日曆外行情')
+    if any(raw[k]!=0 for k in ('Volume','Dividends','Stock Splits')) or raw.get('Capital Gains',0)!=0:
+        raise ValueError('ETF 日曆外行情')
+    if any(raw[k]<=0 or not math.isclose(raw[k],float(previous['Close']),rel_tol=1e-7,abs_tol=1e-8)
+           for k in ('Open','High','Low','Close')):
+        raise ValueError('ETF 日曆外行情')
+    if raw['Adj Close']<=0 or not math.isclose(raw['Adj Close'],float(previous['Adj Close']),rel_tol=1e-7,abs_tol=1e-8):
+        raise ValueError('ETF 日曆外行情')
+    return dict(ETF_CLOSURE_NOTICE,raw=raw)
+
+def _etf_frame(raw,sch,at,*,exclusions=None):
     # Require complete vendor action fields. ETF MA and later outcome use one
     # capture's internally consistent adjusted prices, not cross-vintage levels.
     required=['Open','Close','Adj Close','Dividends','Stock Splits']
@@ -178,7 +209,19 @@ def _etf_frame(raw,sch,at):
     completed=sch.index[sch.close+m.GRACE<=at]
     if not len(completed) or not completed.isin(q.index).all():raise ValueError('ETF 缺已完成交易日')
     supplied=q.index[(q.index>=completed[0])&(q.index<=completed[-1])]
-    if not supplied.isin(sch.index).all():raise ValueError('ETF 日曆外行情')
+    off=supplied.difference(sch.index)
+    if len(off):
+        date=pd.Timestamp(ETF_CLOSURE_NOTICE['date'])
+        previous=pd.Timestamp(ETF_CLOSURE_NOTICE['previous_session'])
+        if list(off)!=[date] or previous not in completed:
+            raise ValueError('ETF 日曆外行情')
+        fields=list(ETF_CLOSURE_FIELDS)+(['Capital Gains'] if 'Capital Gains' in q else [])
+        if not set(fields).issubset(q):raise ValueError('ETF 日曆外行情')
+        raw_row={k:float(pd.to_numeric(q.loc[date,k],errors='coerce')) for k in fields}
+        print(f'ETF CLOSURE CHECK {date.date()}: {raw_row}; prior close={q.loc[previous,"Close"]}, prior adjusted close={q.loc[previous,"Adj Close"]}',flush=True)
+        evidence=_closure_evidence(raw_row,q.loc[previous])
+        if exclusions is not None:exclusions.append(evidence)
+        print('ETF OFF-CALENDAR 2026-10-23: verified typhoon closure; zero-volume flat carry-forward excluded; raw evidence retained in packet if captured.',flush=True)
     q=q.loc[completed,required+(['Capital Gains'] if 'Capital Gains' in q else [])].apply(pd.to_numeric,errors='coerce')
     if 'Capital Gains' not in q:q['Capital Gains']=0.
     q['Adj Open']=q.Open*q['Adj Close']/q.Close
@@ -262,12 +305,23 @@ def _validate_record(x,previous,seed,fp):
             elif val!=actual:raise ValueError('重算因子不符')
     for symbol in m.ETF:
         r=x['etfs'][symbol]
-        if set(r)!={'calendar','bars','ma20','action_days'}:raise ValueError('ETF 證據欄位不符')
+        base_fields={'calendar','bars','ma20','action_days'}
+        if set(r) not in (base_fields,base_fields|{'excluded_off_calendar'}):raise ValueError('ETF 證據欄位不符')
         sch=_sched_decode(r['calendar'],'XTAI')
         _check_span(sch,(per-MIN_WINDOW).start_time.normalize(),cal_end)
         q=_decode(r['bars'],ETFCOLS);_check_etf(q)
         expected=sch.index[sch.close+m.GRACE<=start]
         if not q.index.equals(expected) or q.index[0]>pd.Timestamp(date)-pd.Timedelta(weeks=MIN_WINDOW-1):raise ValueError('ETF 完整窗口不符')
+        if 'excluded_off_calendar' in r:
+            excluded=r['excluded_off_calendar']
+            closure_date=pd.Timestamp(ETF_CLOSURE_NOTICE['date'])
+            prior=pd.Timestamp(ETF_CLOSURE_NOTICE['previous_session'])
+            if not isinstance(excluded,list) or len(excluded)!=1 or not isinstance(excluded[0],dict) or set(excluded[0])!=set(ETF_CLOSURE_NOTICE)|{'raw'}:
+                raise ValueError('ETF 日曆外行情')
+            if not q.index[0]<closure_date<q.index[-1] or closure_date in sch.index or prior not in q.index or not isinstance(excluded[0]['raw'],dict):
+                raise ValueError('ETF 日曆外行情')
+            if _closure_evidence(excluded[0]['raw'],q.loc[prior])!=excluded[0]:
+                raise ValueError('ETF 日曆外行情')
         a=_ma(q,sch,per-1)
         if set(a)!=set(r['ma20']) or a['market_date']!=r['ma20']['market_date'] or any(not math.isclose(a[k],r['ma20'][k],rel_tol=1e-10,abs_tol=1e-10) for k in ('close','ma20','gap')):
             raise ValueError('ETF MA 重算不符')
@@ -331,11 +385,13 @@ def prepare(start,records,history,fp,fetch=m.live_fetch,schedule=m.calendar,*,ca
     for symbol in m.ETF:
         try:
             raw=fetch(symbol,etf_start,date+pd.Timedelta(days=1))
-            q=_etf_frame(raw,tw,start)
+            exclusions=[]
+            q=_etf_frame(raw,tw,start,exclusions=exclusions)
         except Exception as exc:
             raise SourceError(symbol,str(exc) if str(exc) in m.SAFE_REASONS or str(exc) in {'ETF 缺還原價／公司行動','ETF 缺已完成交易日','ETF 日曆外行情','ETF 價量或公司行動數值無效','ETF 還原因子不一致','ETF 還原價異常跳價'} else '來源或交易日驗證失敗') from None
         etfs[symbol]={'calendar':_sched_rows(tw),'bars':_frame(q,ETFCOLS),'ma20':_ma(q,tw,ref),
                       'action_days':int(q.iloc[:,4:].ne(0).any(axis=1).sum())}
+        if exclusions:etfs[symbol]['excluded_off_calendar']=exclusions
     return {'window':window,'markets':markets,'etfs':etfs,'started_at_utc':iso(start),'archive_fp':fp,'previous':v.digest(records[-1]) if records else None}
 
 def seal(prepared,records,history,at,calendar_version,provider_version,git_commit,run_id,attempt):
