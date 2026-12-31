@@ -13,8 +13,8 @@ def pct(x):return f'{100*x:.2f}%'
 
 def render(now=None):
     st.title('四因子策略 DOE 與樣本外驗證')
-    st.caption('Phase 3.5｜價格錨點・量能／量差消融・NRS 前瞻協議')
-    st.warning('唯讀研究。歷史行情重播不是全新樣本外績效；NRS 尚未足量，聯合週行情須實際累積，不輸出 NRS 報酬率、勝率、正式訊號或交易清單。')
+    st.caption('Phase 3.5｜價格錨點・量能／量差消融・NRS 前瞻協議與樣本追蹤')
+    st.warning('唯讀研究。歷史行情重播不是全新樣本外績效；前瞻樣本不足不估計四週目標反應；不輸出 NRS 完整策略績效、勝率、正式訊號或交易清單。')
     now=now or datetime.now(timezone.utc)
     try:
         curves,details,rank,fp=d.historic()
@@ -29,7 +29,7 @@ def render(now=None):
     c.metric('協議起始後候選市場日',str(len(ready['prospective'])))
     e.metric('已驗證 NRS 組績效','0 / 4 組')
     st.caption('同市場日首筆計數，三個市場不能視作三個獨立交易樣本。正式使用全部關閉。')
-    t1,t2,t3,t4=st.tabs(['歷史消融與策略曲線','DOE 主效應與交互作用','NRS 前瞻資料進度','固定協議與准入'])
+    t1,t2,t3,t4,t5=st.tabs(['歷史消融與策略曲線','DOE 主效應與交互作用','NRS 前瞻資料進度','固定協議與准入','前瞻績效追蹤 3.5C'])
     with t1:
         st.subheader('同資金、同六檔、同執行規則')
         st.caption('2021-12-20～2026-12-18｜初始 100 萬、每月 6 萬；訓練切點 2024-12-31，後段 2025–2026 已被先前策略研究使用，僅為歷史分段對照。')
@@ -75,7 +75,7 @@ def render(now=None):
                  '協議起始後候選':len(prospective),'最後首筆市場日':latest.get('as_of_date','尚無'),
                  '該首筆品質':latest.get('data_quality','尚無'),'該首筆日曆':latest.get('session_status','尚無')})
         st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
-        st.caption('協議起始 2027-01-01 UTC，設計之前收集的候選僅供管線試跑；不是新驗證樣本。本版新增聯合週行情收集，尚不計算後續成交報酬。')
+        st.caption('協議起始 2027-01-01 UTC，設計之前收集的候選僅供管線試跑；不是新驗證樣本。聯合行情收集維持原規則；新「前瞻績效追蹤 3.5C」分頁檢查成熟窗口與固定研究門檻。')
         if ready['groups']:
             groups=[]
             for key,items in sorted(ready['groups'].items()):
@@ -101,3 +101,7 @@ def render(now=None):
             {'項目':'研究限制','規則':'本版新增前瞻價量封存收集，但未驗證交易後結果及實盤風控。不調參、不自動升級、不觸發 LINE 或交易。'}
         ]),hide_index=True,use_container_width=True)
         st.caption('協議 '+d.PROTOCOL+'｜封存行情 SHA256 '+fp)
+
+    with t5:
+        from .prospective_doe_ui import render as prospective_render
+        prospective_render(st,records,now)
