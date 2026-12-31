@@ -40,7 +40,7 @@ def _safe_error(exc):
     allowed=m.SAFE_REASONS | {
         'ETF 缺還原價／公司行動','ETF 缺已完成交易日','ETF 日曆外行情',
         'ETF 價量或公司行動數值無效','ETF 還原因子不一致','ETF 還原價異常跳價',
-        'ETF 20 週 MA 不足','缺決策前完整週','新完整期間無足夠歷史或資料異常'
+        j.SPLIT_ERROR,'ETF 20 週 MA 不足','缺決策前完整週','新完整期間無足夠歷史或資料異常'
     }
     return str(exc) if isinstance(exc,ValueError) and str(exc) in allowed else type(exc).__name__
 
@@ -66,7 +66,9 @@ def session_diagnostics(symbol,raw,expected,sch,*,show_valid=False):
     if len(expected):
         print(f"EXPECTED {symbol}: {expected[0].date()} through {expected[-1].date()}",flush=True)
         extra=q.index[(q.index>=expected[0])&(q.index<=expected[-1])].difference(sch.index)
-        for date in extra:print(f"OFF-CALENDAR {symbol} {date.date()} | BLOCK",flush=True)
+        for date in extra:
+            known=(not is_index and date==pd.Timestamp(j.ETF_CLOSURE_NOTICE['date'])) or (symbol=='00662' and date in j.SPLIT_HALT)
+            print(f"OFF-CALENDAR {symbol} {date.date()} | {'CHECK KNOWN CLOSURE/HALT' if known else 'BLOCK'}",flush=True)
     bad=0
     for date in expected:
         if date not in q.index:
@@ -102,7 +104,7 @@ def probe_all(records,history,fp,at,fetch=m.live_fetch,schedule=m.calendar):
     for symbol in m.SYMBOLS:
         is_index=symbol in m.INDEX
         old=history[symbol] if is_index else None
-        sch=schedules[m.market(symbol)] if is_index else tw
+        sch=schedules[m.market(symbol)] if is_index else j.etf_calendar(symbol,tw)
         since=old.index[-1]-pd.Timedelta(days=35) if is_index else etf_start
         key=(symbol,since,end)
         try:
@@ -127,7 +129,7 @@ def probe_all(records,history,fp,at,fetch=m.live_fetch,schedule=m.calendar):
                 j._index_observation(symbol,pd.concat([old,extra]),sch,at,ref)
                 status[symbol]=audit['校驗']
             else:
-                q=j._etf_frame(raw,sch,at)
+                q=j._etf_frame(raw,sch,at,symbol=symbol)
                 j._ma(q,sch,ref)
                 status[symbol]='PASS'
         except Exception as exc:
@@ -157,7 +159,7 @@ def main():
         records,history,fp=j.load()
         at=j.stamp()
         if args.mode=='probe':
-            print('READ-ONLY NINE-SOURCE DIAGNOSTIC v2: no archive or account writes.',flush=True)
+            print('READ-ONLY NINE-SOURCE DIAGNOSTIC v3: no archive or account writes.',flush=True)
             print('Dependency versions:',version('exchange-calendars'),version('yfinance'),version('pandas'),version('numpy'),flush=True)
             print('Reference commit:',subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),flush=True)
             prepared=probe_all(records,history,fp,at)
