@@ -1,2 +1,2 @@
-"""Family Wealth OS Phase 2.11 governance and subscription sandbox."""
-__version__ = "0.24.1"
+"""Family Wealth OS — guided family advisory sandbox."""
+__version__ = "0.25.0"
