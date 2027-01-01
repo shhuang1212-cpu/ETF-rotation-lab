@@ -1,2 +1,2 @@
-"""Family Wealth OS — guided family advisory sandbox."""
-__version__ = "0.25.0"
+"""Family Wealth OS — guided household governance sandbox."""
+__version__ = "0.27.0"
