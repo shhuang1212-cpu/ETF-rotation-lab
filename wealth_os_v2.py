@@ -20,6 +20,8 @@ from wealth_os.legacy import preview_legacy,migration_checklist
 from wealth_os.household import (ASSET_KINDS,CASH_KINDS,household_summary,cash_balances,
     save_asset,remove_asset,add_cash_adjustment,actual_summary)
 from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
+from wealth_os.family_cloud import FamilyStore,config_mode
+from wealth_os.family_cloud_ui import render as family_cloud_page
 from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
 from wealth_os import navigation as nav, navigation_ui as navui
 from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,remove_goal,mark_review,mark_handover,
@@ -85,6 +87,24 @@ st.markdown("""
 .stApp button:focus-visible{outline:2px solid #80dfc5;outline-offset:2px}
 @media(max-width:700px){.stApp .block-container{padding:2rem 1rem 3rem}.stApp h1{font-size:1.65rem}.wo-kpi-grid{grid-template-columns:minmax(0,1fr)}}
 </style>""",unsafe_allow_html=True)
+# Phase 9B: separate authenticated pilot entry. No legacy pages or demo ledger reachable
+# when enabled; no anonymous fallback on configuration, Auth or database errors.
+try:
+    family_cfg=st.secrets.get("wealth_os_family_cloud",{})
+    old_cfg=st.secrets.get("wealth_os_cloud",{})
+except (FileNotFoundError,KeyError):
+    family_cfg={};old_cfg={}
+try:
+    workspace_mode=config_mode(family_cfg,old_cfg)
+except (StoreError,TypeError,ValueError):
+    st.session_state.clear()
+    st.error("雲端封測設定有誤，已暫停。請管理員核對 Secrets。")
+    st.stop()
+if workspace_mode=="family":
+    family_cloud_page(st,FamilyStore(family_cfg["url"],family_cfg["publishable_key"]),TODAY)
+    st.stop()
+if any(k.startswith("wo9b_") for k in st.session_state):
+    st.session_state.clear()
 # Unique namespace independent from legacy app.py. Never read/write local finance_config.json.
 # Cloud mode is enabled only by operator-configured secrets; public demo defaults to memory.
 cloud=None
@@ -181,7 +201,7 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.30.0</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.31.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
     page=navui.sidebar(st)
     st.markdown("---")
@@ -203,6 +223,7 @@ with st.sidebar:
             st.session_state.clear();st.rerun()
     else:
         st.caption("工作階段資料暫存；未連接雲端總帳，離開前請下載備份。")
+        st.caption("家庭雲端封測：未啟用")
     st.download_button("下載 V2 JSON 備份",export_model(m),file_name="wealth_os_v2_demo.json",mime="application/json",use_container_width=True)
     st.caption("備份未加密，請勿上傳真實資料。")
     with st.expander("重置試用帳本（進階）"):
