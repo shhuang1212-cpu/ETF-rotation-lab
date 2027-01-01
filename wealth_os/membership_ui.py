@@ -2,6 +2,7 @@
 from hashlib import sha256
 from . import membership as mem, governance as policy, committee as c
 from .family_advisor import money
+from .sandbox_session import ensure_members, SandboxInitializationError
 
 HOME = "家庭空間"
 PROFILE = "我的目標與顧問偏好"
@@ -26,13 +27,17 @@ def render(today, metrics, *, st=None, now=None):
         import streamlit as st
     now = c.utc(now)
     st.title("多會員與個人化管理")
-    st.caption("Phase 7｜V0.28.0 · 選擇示範身分 → 設定自己的目標 → 試用 LINE")
+    st.caption("Phase 7｜V0.29.1 · 選擇示範身分 → 設定自己的目標 → 試用 LINE")
     st.info("此頁為獨立虛構會員沙盒；不是正式登入或全站權限保護。請勿輸入真實客戶資料。其他既有功能仍為原試用環境。")
+    try:
+        service, reset = ensure_members(st.session_state, today)
+    except SandboxInitializationError:
+        st.warning("示範會員服務暫時無法載入。請確認修復包完整更新並重啟 App。")
+        return
+    if reset:
+        st.warning("版本更新：已重置不相容的會員及顧問試用資料。請重新選擇身分及授權；其他帳本資料不受影響。")
     if "member7_flash" in st.session_state:
         st.success(st.session_state.pop("member7_flash"))
-    if "member7_service" not in st.session_state:
-        st.session_state["member7_service"] = mem.Sandbox(today)
-    service = st.session_state["member7_service"]
     token = st.session_state.get("member7_token")
     user = None
     if token:

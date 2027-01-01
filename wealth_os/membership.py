@@ -13,6 +13,8 @@ from . import governance as policy, family_governance as gov, committee as c, ch
 from .ledger import demo_model, day
 
 VERSION = "membership-sandbox-v1"
+# Instance marker changes when session objects cannot safely survive a code update.
+SESSION_SCHEMA = "membership-sandbox-state-v2"
 TENANTS = policy.TENANTS
 NAMES = {"SIM-A": "示範家庭 A", "SIM-B": "示範家庭 B"}
 ROLES = policy.ROLES
@@ -79,6 +81,7 @@ def _goal(p):
 class Sandbox:
     """Trusted only within this demo process; UI never accepts user-supplied household data or IDs."""
     def __init__(self, today):
+        self._session_schema = SESSION_SCHEMA
         self.today = day(today)
         self._policy = policy.default_state(self.today)
         self._profiles = {actor: _starter(actor) for actor in DEMO_USERS}

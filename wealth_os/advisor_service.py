@@ -12,6 +12,7 @@ import secrets
 from . import committee as c, governance as policy, membership as mem
 
 VERSION = "advisor-service-sandbox-v1"
+SESSION_SCHEMA = "advisor-sandbox-state-v2"
 ADVISORS = {"SIM-ADVISOR-1": "示範顧問甲", "SIM-ADVISOR-2": "示範顧問乙"}
 OPERATOR = "SIM-OPERATOR"
 ACTORS = {**ADVISORS, OPERATOR: "示範營運管理者"}
@@ -76,8 +77,10 @@ def _reminder(task):
 
 class Sandbox:
     def __init__(self, members):
-        if type(members) is not mem.Sandbox:
+        if (type(members) is not mem.Sandbox or
+                getattr(members, "_session_schema", None) != mem.SESSION_SCHEMA):
             raise ValueError("必須使用 Phase 7 的獨立示範會員服務。")
+        self._session_schema = SESSION_SCHEMA
         self._members = members
         self._sessions = {}
         self._grants = {}  # only current scoped projection per tenant/advisor

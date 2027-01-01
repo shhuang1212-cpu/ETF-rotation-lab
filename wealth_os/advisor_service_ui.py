@@ -3,6 +3,7 @@ from datetime import date,timedelta
 from hashlib import sha256
 from . import advisor_service as svc, membership as mem, governance as policy, committee as c
 from .family_advisor import money
+from .sandbox_session import ensure_advisor, SandboxInitializationError
 
 OWNER = "家庭授權"
 WORK = "顧問／營運工作台"
@@ -25,17 +26,19 @@ def render(today, metrics, *, st=None, now=None):
         import streamlit as st
     now=c.utc(now)
     st.title("SaaS 顧問服務整合中心")
-    st.caption("Phase 8｜V0.29.0 · 家庭授權 → 顧問追蹤 → 營運試算")
+    st.caption("Phase 8｜V0.29.1 · 家庭授權 → 顧問追蹤 → 營運試算")
     st.info("僅供虛構服務演練。不是正式登入、個資授權、專業財務顧問、LINE 串接或訂閱收費。請勿輸入任何真實客戶資料。")
+    try:
+        members, service, member_reset, advisor_reset = ensure_advisor(st.session_state, today)
+    except SandboxInitializationError:
+        st.warning("示範顧問服務暫時無法載入。請確認修復包完整更新並重啟 App。")
+        return
+    if member_reset:
+        st.warning("版本更新：已重置不相容的會員及顧問試用資料。請至「多會員與個人化管理」重新進入示範身分，再回此頁授權。其他帳本資料不受影響。")
+    elif advisor_reset:
+        st.warning("已重置不相容的顧問試用資料。請重新授權／進入工作台；會員與其他帳本資料不受影響。")
     if "advisor8_flash" in st.session_state:
         st.success(st.session_state.pop("advisor8_flash"))
-    if "member7_service" not in st.session_state:
-        st.session_state["member7_service"]=mem.Sandbox(today)
-    members=st.session_state["member7_service"]
-    if "advisor8_service" not in st.session_state or st.session_state["advisor8_service"]._members is not members:
-        st.session_state["advisor8_service"]=svc.Sandbox(members)
-        _clear(st)
-    service=st.session_state["advisor8_service"]
     mode=st.radio("這次想做什麼？",(OWNER,WORK),horizontal=True,key="advisor8_mode")
     token=st.session_state.get("advisor8_token")
     if mode==OWNER:
