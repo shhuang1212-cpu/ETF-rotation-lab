@@ -13,7 +13,7 @@ class StreamlitSmoke(unittest.TestCase):
         at.secrets["wealth_os_cloud"]={"enabled":False}
         at.run()
         self.assertFalse(at.exception)
-        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","LINE 智慧存股管家","家庭治理與 SaaS 商業化","AI 家庭顧問團","家庭財富治理中心","家庭財富總覽"):
+        for page in ("編輯財務資料","投資日誌","匯入與備份","保險與家庭風險","每月存股與 ETF 輪動","家庭財務健檢報告","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","LINE 智慧存股管家","家庭治理與 SaaS 商業化","AI 家庭顧問團","家庭財富治理中心","多會員與個人化管理","家庭財富總覽"):
             at.radio[0].set_value(page).run()
             self.assertFalse(at.exception,page)
 
