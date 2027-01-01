@@ -9,7 +9,7 @@ from datetime import timedelta
 from hashlib import sha256
 from hmac import compare_digest
 import secrets
-from . import governance as policy, family_governance as gov, committee as c
+from . import governance as policy, family_governance as gov, committee as c, checkup
 from .ledger import demo_model, day
 
 VERSION = "membership-sandbox-v1"
@@ -43,6 +43,10 @@ def _safe_int(value, low, high):
     if type(value) is not int or not low <= value <= high:
         raise ValueError("金額或期限超出示範範圍。")
     return value
+
+
+def _demo_model_for(tenant, today):
+    return gov.demo(today) if tenant == "SIM-A" else demo_model()
 
 
 def _starter(actor):
@@ -172,7 +176,7 @@ class Sandbox:
         date = c.local_day(now)
         key = (tenant, date)
         if key not in self._snapshots:
-            model = gov.demo(date) if tenant == "SIM-A" else demo_model()
+            model = _demo_model_for(tenant, date)
             ctx = gov.build(model, date, gov.LINKED, tenant, True)
             # Retain only projected data; never return a raw ledger or facts.
             self._snapshots = {k: v for k, v in self._snapshots.items() if k[1] == date}
@@ -185,6 +189,19 @@ class Sandbox:
         if role == "戶長" and policy.allows(self._policy, actor, tenant, "財務明細"):
             result["headline"] = deepcopy(s["headline"])
         return result
+
+    def advisor_checkup(self, token, now=None, *, target=None):
+        """Owner-only coarse five-dimensional projection for Phase 8 consent.
+        Same deterministic tenant/date demo source as summary; no detail rows or amounts.
+        """
+        actor, tenant, role, now = self._auth(token, now, target)
+        if role != "戶長":
+            raise ValueError("僅示範戶長能建立顧問健檢摘要。")
+        summary = self.summary(token, now, target=tenant)
+        report = checkup.build_checkup(_demo_model_for(tenant, summary["as_of"]), summary["as_of"])
+        return dict(snapshot=summary["snapshot"], as_of=summary["as_of"],
+                    overall=report["overall_label"], assessed=report["assessed"],
+                    aspects=[dict(name=q["name"], status=q["status_label"]) for q in report["sections"]])
 
     def members(self, token, now=None, *, target=None):
         actor, tenant, _, _ = self._auth(token, now, target)
