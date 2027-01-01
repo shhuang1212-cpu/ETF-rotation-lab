@@ -88,13 +88,13 @@ class SmartTests(unittest.TestCase):
             ui.render(m,'2026-12-31',lambda items:fake.metrics.extend(items),st=fake,now=END)
         self.assertEqual(m,before);self.assertEqual(len(fake.tables),5)
         self.assertFalse(fake.downloads)
-        self.assertIn('3. 比較配置、成本與壓力情境',fake.sections)
+        self.assertIn('3. 看懂這次資金配置與輪動差異',fake.sections)
     def test_before_protocol_empty_ui(self):
         fake=Recorder(ui.LATEST)
         with patch.object(j,'load',return_value=([],{},'fixture')):
             ui.render({},'2026-12-31',lambda items:fake.metrics.extend(items),st=fake,now=END)
         self.assertEqual(len(fake.tables),0)
-        self.assertNotIn('2. 設定虛構輪動池',fake.sections)
+        self.assertNotIn('2. 這個月想試算多少資金？',fake.sections)
     def test_readonly_risk_blocks(self):
         fake=Recorder(ui.HIST,overrides={'確認這是虛構金額，只作研究比較':True,'唯讀連動目前帳本的風險雷達（選用）':True})
         m=demo_model();before=deepcopy(m)
@@ -139,6 +139,6 @@ class ArchiveTests(unittest.TestCase):
         with patch.object(j,'load',return_value=([self.record],{},self.fp)),patch.object(j,'expected_decisions',side_effect=lambda now:j_expected(now,self.cal)):
             ui.render({},'2027-01-08',lambda items:fake.metrics.extend(items),st=fake,now=self.now)
         self.assertEqual(len(fake.tables),2)
-        self.assertIn('2. 設定虛構輪動池',fake.sections)
+        self.assertIn('2. 這個月想試算多少資金？',fake.sections)
 
 j_expected=j.expected_decisions
