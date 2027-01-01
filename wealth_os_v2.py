@@ -21,6 +21,7 @@ from wealth_os.household import (ASSET_KINDS,CASH_KINDS,household_summary,cash_b
     save_asset,remove_asset,add_cash_adjustment,actual_summary)
 from wealth_os.cloud_store import CloudStore,StoreError,SessionExpired
 from wealth_os.secure_backup import available,encrypt_backup,decrypt_backup
+from wealth_os import navigation as nav, navigation_ui as navui
 from wealth_os.decision import (planner,decision_snapshot,save_policy,save_goal,remove_goal,mark_review,mark_handover,
     sample_goals,spend_scenario,committee_snapshot,GOAL_TYPES,GOAL_STATUS)
 from wealth_os.insurance import snapshot as insurance_snapshot, committee_facts as insurance_facts
@@ -78,7 +79,11 @@ st.markdown("""
 .wo-kpi-label{color:#b9c9d9;font-size:.84rem;font-weight:600}
 .wo-kpi-value{color:#f4f8fc;font-size:clamp(1.1rem,2vw,1.65rem);font-weight:700;line-height:1.3;margin-top:7px;overflow-wrap:anywhere}
 @media(max-width:700px){.wo-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wo-kpi{padding:12px}.wo-kpi-value{font-size:1.15rem}}
-@media(max-width:700px){.stApp .block-container{padding:2rem 1rem 3rem}.stApp h1{font-size:1.65rem}}
+[data-testid="stSidebar"] [data-testid="stButton"] button{justify-content:flex-start;text-align:left;width:100%;min-height:2.5rem}
+[data-testid="stSidebar"] [data-testid="stButton"] button p{text-align:left;width:100%;white-space:normal}
+[data-testid="stSidebar"] details summary{font-weight:650}
+.stApp button:focus-visible{outline:2px solid #80dfc5;outline-offset:2px}
+@media(max-width:700px){.stApp .block-container{padding:2rem 1rem 3rem}.stApp h1{font-size:1.65rem}.wo-kpi-grid{grid-template-columns:minmax(0,1fr)}}
 </style>""",unsafe_allow_html=True)
 # Unique namespace independent from legacy app.py. Never read/write local finance_config.json.
 # Cloud mode is enabled only by operator-configured secrets; public demo defaults to memory.
@@ -176,10 +181,9 @@ def data(rows):
     else: st.caption("目前沒有紀錄。")
 
 with st.sidebar:
-    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.29.1</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="wo-brand">◆ AI 家庭財富管理中樞<br><small>FAMILY WEALTH OS · V0.30.0</small></div>',unsafe_allow_html=True)
     st.markdown("---")
-    st.caption("財務管理")
-    page=st.radio("選擇頁面",["家庭財富總覽","AI 家庭顧問團","家庭財富治理中心","多會員與個人化管理","SaaS 顧問服務整合中心","家庭財務健檢報告","編輯財務資料","投資日誌","保險與家庭風險","每月存股與 ETF 輪動","槓桿風險雷達與防禦緩衝池","家庭現金流與負債管理","不動產資產與經營管理","個人稅務與節稅","退休現金流與財富自由","Die With Zero 人生管理","策略研究與量化回測實驗室","AI 投資委員會｜CFA Agent","AI 財務顧問與 LINE 整合","LINE 智慧存股管家","家庭治理與 SaaS 商業化","匯入與備份"],label_visibility="collapsed")
+    page=navui.sidebar(st)
     st.markdown("---")
     st.markdown('<div class="wo-status">◈ 試用環境｜僅使用虛構資料</div>',unsafe_allow_html=True)
     if cloud:
@@ -201,9 +205,10 @@ with st.sidebar:
         st.caption("工作階段資料暫存；未連接雲端總帳，離開前請下載備份。")
     st.download_button("下載 V2 JSON 備份",export_model(m),file_name="wealth_os_v2_demo.json",mime="application/json",use_container_width=True)
     st.caption("備份未加密，請勿上傳真實資料。")
-    if st.checkbox("確認以示範資料取代目前帳本",key="reset_accept_"+epoch):
-        if st.button("重新載入示範資料",use_container_width=True): 
-            attempt(demo_model,"已重新載入虛構示範資料")
+    with st.expander("重置試用帳本（進階）"):
+        if st.checkbox("確認以示範資料取代目前帳本",key="reset_accept_"+epoch):
+            if st.button("重新載入示範資料",use_container_width=True):
+                attempt(demo_model,"已重新載入虛構示範資料")
 if "wo_flash" in st.session_state:st.success(st.session_state.pop("wo_flash"))
 
 def ocr_panel(kind,key):
@@ -383,7 +388,7 @@ def display_months(x):
     return "未確認" if x is None else f"{float(x):.1f} 個月"
 def decision_settings(s):
     v=s["policy"];p=planner(m);pending=p["goals"]
-    with st.expander("設定家庭決策參數與資料完整性"):
+    with st.expander("進階：家庭決策參數"):
         st.caption("此處設定為本家庭的試算政策，不代表法定追繳線或投資標準。金額為 TWD。")
         eligible_positions={(x["account"],x["symbol"]):x for x in s["household"]["investment"]["positions"]}
         selected={(x["account"],x["symbol"]) for x in v["safe_positions"]}
@@ -425,8 +430,7 @@ def decision_settings(s):
                     bank_term_eligible=term,broker_cash_eligible=broker,
                     safe_positions=[{"account":k[0],"symbol":k[1]} for k in safekeys],safe_haircut=str(haircut))
                 attempt(lambda:save_policy(m,changes),"家庭決策參數已儲存")
-        st.divider()
-        st.write("資料完整性覆核")
+    with st.expander("確認整戶盤點（填寫資料後）"):
         st.caption("上次人工整戶核對："+str(v["reviewed_date"] or "尚未核對")+"。帳本、設定或里程碑改動後，盤點確認會失效。")
         confirm=st.checkbox("已核對家庭資產、負債、專款、月收支及防禦資格；登記資料不重複、不遺漏",key="decision_review_"+epoch)
         if st.button("記錄本日盤點",disabled=not confirm,key="decision_review_save"):
@@ -464,26 +468,24 @@ def goal_editor():
 
 def home_decision():
     title("家庭財富與人生總覽","Phase 2.1｜財富階梯・家庭安全底線・人生目標・保險風險")
-    mode=st.radio("檢視方式",["專業量化視角","家庭白話視角"],horizontal=True,key="home_view")
+    mode=st.radio("檢視方式",["家庭白話視角","專業量化視角"],horizontal=True,key="home_view")
     simple=mode=="家庭白話視角"
     st.caption("同一份帳本的兩種呈現方式；白話視角不是權限隔離，請勿用於公開個資。")
-    months=sorted({TODAY.strftime("%Y-%m"),*[b["month"] for b in m["budgets"]+m["actuals"]]},reverse=True)
-    a,b=st.columns([1,1])
-    with a:
-        mo=st.selectbox("收支檢視月份",months,index=months.index(TODAY.strftime("%Y-%m")),key="home_month14")
-    with b:
-        basis=st.radio("收支資料",["budget","actual"],format_func=lambda x:"月度預算" if x=="budget" else "實際月結",horizontal=True,key="home_basis")
-    s=decision_snapshot(m,dstr(TODAY),mo,basis);h=s["household"];r=h["investment"];l=s["ladder"];v=s["policy"]
+    period=navui.period_controls(st,m,dstr(TODAY))
+    s=decision_snapshot(m,dstr(TODAY),period["month"],period["basis"]);h=s["household"];r=h["investment"];l=s["ladder"];v=s["policy"]
     names={"danger":"🔴 需檢視已知缺口","warning":"🟡 有待補強","unknown":"⚪ 資料待確認","ready":"🟢 已登記項目符合自訂門檻"}
     status=s["status"];notice=names[status]
     if status=="danger":st.error(notice)
     elif status=="warning":st.warning(notice)
     elif status=="unknown":st.info(notice)
     else:st.success(notice)
-    st.caption(f"資料時點 {h['oldest'] or '未登記'} ～ {h['newest'] or '未登記'}｜{'已記錄人工盤點' if s['reviewed'] else '尚無有效整戶盤點'}｜非即時風控、非投資安全保證。")
+    navui.source_caption(st,dstr(TODAY),period,h["oldest"],h["newest"],s["reviewed"])
+    st.caption("以上為家庭決策規則狀態；五大構面健檢另含保障及投資檢核。非即時風控、非投資安全保證。")
     level="待估值" if l["level"] is None else f"Level {l['level']} · {l['focus']}"
     metrics([("已登記家庭淨資產",money(h["registered_net"])),("財富階梯" if not simple else "財富成長階段",level),
              ("安全護城河｜未扣除未來缺口",display_months(s["runway"])),("0.01% 單筆參考" if not simple else "日常小額支出參考",money(s["spend_ref"]))])
+    goal_editor()
+    decision_settings(s)
     a,b=st.columns(2)
     with a:
         st.write("下一階進度")
@@ -561,7 +563,6 @@ def home_decision():
                     if g["deadline_risk"]:st.warning("兩年內到期且含非現金投資專款，需確認變現及期限風險。")
                     if g["days_left"]<0 and g["gap"]>0:st.warning("目標期限已過且有缺口")
                 st.caption("進度以人工登記專款計算，不代表專戶已實際轉帳。")
-            goal_editor()
     st.subheader("家庭現金流與診斷")
     if s["flow"] is not None:
         z=s["flow"]
@@ -640,7 +641,6 @@ def home_decision():
             metrics([("當季體驗預算",money(q["target"])),("當季已登記花費",money(q["actual"])),("待安排急迫體驗",str(z["urgent"])+" 項"),("完成體驗",str(z["completed"])+" 項")])
             st.caption(("已人工盤點" if z["verified"] else "資料待核對")+"｜人生里程碑僅唯讀同步，不重複登記專款或扣除淨資產。")
             data([{"近期里程碑":x["name"],"日期":x["date"],"規劃金額":money(x["amount"]),"類型":x["kind"]} for x in z["milestones"]])
-    decision_settings(s)
     with st.expander("資產負債原始構成與券商績效"):
         rows=[{"類別":"券商投資帳戶（含現金）","金額(TWD)":r["nav"]}]
         rows.extend({"類別":a["kind"]+"｜"+a["name"],"金額(TWD)":a["marked_value"]} for a in h["assets"])
@@ -823,7 +823,15 @@ def rotation_page():
 
 
 
-if page=="每月存股與 ETF 輪動":
+# Shared entry for mobile users whose sidebar may be collapsed.
+if page!=nav.HOME:
+    a,b=st.columns([4,1])
+    with a:st.caption(nav.ROUTES[page][1]+" / "+page)
+    with b:navui.navigate(st,nav.HOME,"回首頁","nav9a_return_home")
+
+if page==nav.HOME:
+    navui.home(st,m,dstr(TODAY),metrics)
+elif page=="每月存股與 ETF 輪動":
     research_view=st.radio("輪動研究版本",["原始 V4.3.1 策略還原（歷史）","Phase 2.1 自訂策略與帳本（封測）","Phase 3.2 行情更新與資料品質","Phase 3.3 NRS 與價量轉折","Phase 3.4 NRS 每日資料版本","Phase 3.5 四因子 DOE","Phase 3.6 ETF 智慧輪動"],horizontal=True,key="rot31_version")
     if research_view.startswith("原始"):
         from wealth_os.etf_v43_ui import rotation_page as original_rotation_page
@@ -904,6 +912,7 @@ elif page=="保險與家庭風險":
 
 elif page=="編輯財務資料":
     title("編輯財務資料","所有金額以 TWD（元）、股數以股／基金單位計；目前不支援外幣。")
+    st.caption("依序核對收支、持股、家庭資產與貸款；每個區塊儲存後，再前往健檢。")
     tabs=st.tabs(["01 每月收支","02 帳戶與持股","03 家庭資產","04 貸款與質押","05 套用與備份"])
     with tabs[0]:
         mode=st.radio("收支紀錄",["每月預算","實際月結"],horizontal=True,key="budget_mode")
@@ -1059,6 +1068,7 @@ elif page=="編輯財務資料":
         st.success("目前帳本通過庫存、金額、銀行現金與重複 ID 檢查。每次確認操作才正式套用。")
         st.download_button("下載完整 JSON 備份",export_model(m),"wealth_os_v2_demo.json","application/json",key="finance_backup")
         data(m["audit"][-20:][::-1])
+    navui.navigate(st,nav.CHECKUP,"下一步：查看家庭財務健檢","nav9a_edit_next",primary=True)
 elif page=="投資日誌":
     title("投資日誌","買賣、心情、決策理由與資產變化，共用同一個帳本。")
     scope=st.selectbox("檢視帳戶",["all"]+list(A),format_func=lambda a:"全部券商綜合" if a=="all" else A[a])
@@ -1178,7 +1188,7 @@ elif page=="投資日誌":
             confirm=st.checkbox("確認刪除所選紀錄",key="del_"+selection["id"])
             if st.button("刪除並重新驗證帳本",disabled=not confirm,key="del_btn"):
                 attempt(lambda:remove_event(m,selection["id"]),"紀錄已刪除，保留稽核軌跡")
-else:
+elif page=="匯入與備份":
     title("匯入與備份","兩種版本分離，舊版 JSON 不直接覆蓋新帳本。")
     st.subheader("V2 帳本備份與還原")
     f=st.file_uploader("上傳 V2 虛構資料備份",type=["json"],key="restore_v2")

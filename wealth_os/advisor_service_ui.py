@@ -3,6 +3,7 @@ from datetime import date,timedelta
 from hashlib import sha256
 from . import advisor_service as svc, membership as mem, governance as policy, committee as c
 from .family_advisor import money
+from .navigation_ui import navigate
 from .sandbox_session import ensure_advisor, SandboxInitializationError
 
 OWNER = "家庭授權"
@@ -26,7 +27,7 @@ def render(today, metrics, *, st=None, now=None):
         import streamlit as st
     now=c.utc(now)
     st.title("SaaS 顧問服務整合中心")
-    st.caption("Phase 8｜V0.29.1 · 家庭授權 → 顧問追蹤 → 營運試算")
+    st.caption("Phase 8｜V0.30.0 · 家庭授權 → 顧問追蹤 → 營運試算")
     st.info("僅供虛構服務演練。不是正式登入、個資授權、專業財務顧問、LINE 串接或訂閱收費。請勿輸入任何真實客戶資料。")
     try:
         members, service, member_reset, advisor_reset = ensure_advisor(st.session_state, today)
@@ -84,14 +85,17 @@ def render(today, metrics, *, st=None, now=None):
 def _owner(st,service,members,token,now):
     st.subheader("1. 由家庭決定分享哪些資料")
     if not token:
-        st.info("請先到左側「多會員與個人化管理」，以任一示範家庭的戶長進入，再回此頁。")
+        st.info("請先以任一示範家庭的戶長進入，再回此頁設定虛構授權。")
+        navigate(st,"多會員與個人化管理","前往多會員示範空間","nav9a_advisor_to_member",primary=True)
         return
     try:user=members.whoami(token,now)
     except ValueError:
         st.info("Phase 7 試用身分已失效，請重新進入。")
+        navigate(st,"多會員與個人化管理","重新選擇示範身分","nav9a_advisor_expired",primary=True)
         return
     if user["role"]!="戶長":
-        st.info("目前是 "+user["role"]+"。僅示範戶長能設定本戶授權；請到 Phase 7 切換身分。")
+        st.info("目前是 "+user["role"]+"。僅示範戶長能設定本戶授權。")
+        navigate(st,"多會員與個人化管理","前往切換示範身分","nav9a_advisor_role",primary=True)
         return
     prefix="advisor8_owner_"+sha256(token.encode()).hexdigest()[:16]+"_"
     st.markdown("**"+user["family"]+"｜戶長**")

@@ -1,20 +1,20 @@
 """Streamlit view for the read-only household checkup."""
-from datetime import date,timedelta
 import streamlit as st
 import pandas as pd
 from .checkup import build_checkup,render_html,RISK_QUESTIONS
+from .navigation_ui import period_controls, source_caption, navigate
+from .navigation import CAP_KEY, concentration, EDIT, OVERVIEW
 
 def checkup_page(m,today,metrics):
     st.title("家庭財務健檢報告")
     st.caption("Phase 1.6A｜家庭財務資料聚合、風險檢核與年度改善清單")
     st.warning("只使用虛構資料；報告不改寫帳本，不構成正式保障、投資適合度或退休安全認定。")
-    a,b,c=st.columns([1,1,1])
-    basis=a.radio("收支基準",["budget","actual"],format_func=lambda x:"月度預算" if x=="budget" else "實際月結",horizontal=True,key="checkup_basis")
-    expected=today[:7] if basis=="budget" else (date.fromisoformat(today).replace(day=1)-timedelta(days=1)).strftime("%Y-%m")
-    months=sorted({expected,*[q["month"] for q in m["budgets" if basis=="budget" else "actuals"]]},reverse=True)
-    month=b.selectbox("收支月份",months,index=months.index(expected),key="checkup_month_"+basis)
-    cap=c.number_input("單一代號集中度參考（%）",min_value=1.,max_value=100.,value=40.,step=5.,key="checkup_concentration")
-    with st.expander("風險意願自述（選填，不作適合度判定）"):
+    period=period_controls(st,m,today)
+    month,basis=period["month"],period["basis"]
+    with st.expander("進階：集中度參考與風險意願自述（選填）"):
+        cap=st.number_input("單一代號集中度參考（%）",min_value=1.,max_value=100.,value=concentration(st.session_state.get(CAP_KEY,40)),step=5.,key="checkup_concentration")
+        st.session_state[CAP_KEY]=concentration(cap)
+        st.caption("集中度參考默認 40%；自述不作適合度判定。")
         answers={}
         cols=st.columns(2)
         for i,(k,(label,opts)) in enumerate(RISK_QUESTIONS.items()):
@@ -27,7 +27,8 @@ def checkup_page(m,today,metrics):
     elif state=="warning":st.warning(msg)
     elif state=="unknown":st.info(msg)
     else:st.success(msg)
-    st.caption(f"報告日 {today}｜估值快照 {report['oldest'] or '未登記'} ～ {report['newest'] or '未登記'}｜{'已記錄有效人工盤點' if report['reviewed'] else '尚無有效整戶人工盤點'}。資料盤點比率不是風險或健康分數。")
+    source_caption(st,today,period,report["oldest"],report["newest"],report["reviewed"])
+    st.caption("資料盤點比率不是風險或健康分數。")
     metrics([(x["項目"],x["數值"]) for x in report["headline"]])
     st.subheader("五大構面")
     cols=st.columns(5)
@@ -55,3 +56,7 @@ def checkup_page(m,today,metrics):
     content=render_html(report)
     st.download_button("下載家庭財務健檢報告（HTML，可列印為 PDF）",content,file_name=f"家庭財務健檢報告_{today}.html",mime="text/html",type="primary",key="checkup_download")
     st.caption("下載後用瀏覽器開啟，按 Ctrl+P／列印可另存 PDF。匯出不加密，只限虛構資料。完整退休模擬、契約級風控、正式適合度與稅務評估尚未完成。")
+    st.divider()
+    if state in ("danger","unknown"):
+        navigate(st,EDIT,"回到財務資料頁核對","nav9a_checkup_edit",primary=True)
+    navigate(st,OVERVIEW,"查看財富總覽與人生目標","nav9a_checkup_next",primary=state not in ("danger","unknown"))

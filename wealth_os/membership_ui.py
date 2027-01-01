@@ -3,6 +3,7 @@ from hashlib import sha256
 from . import membership as mem, governance as policy, committee as c
 from .family_advisor import money
 from .sandbox_session import ensure_members, SandboxInitializationError
+from .navigation_ui import navigate
 
 HOME = "家庭空間"
 PROFILE = "我的目標與顧問偏好"
@@ -27,7 +28,7 @@ def render(today, metrics, *, st=None, now=None):
         import streamlit as st
     now = c.utc(now)
     st.title("多會員與個人化管理")
-    st.caption("Phase 7｜V0.29.1 · 選擇示範身分 → 設定自己的目標 → 試用 LINE")
+    st.caption("Phase 7｜V0.30.0 · 選擇示範身分 → 設定自己的目標 → 試用 LINE")
     st.info("此頁為獨立虛構會員沙盒；不是正式登入或全站權限保護。請勿輸入真實客戶資料。其他既有功能仍為原試用環境。")
     try:
         service, reset = ensure_members(st.session_state, today)
@@ -73,6 +74,8 @@ def render(today, metrics, *, st=None, now=None):
         st.write("先了解記帳、儲蓄目標與風險概念；子女示範角色不查看家庭金額、成員私密財務目標或 LINE 私聊。")
         st.markdown("**練習：** 先列出想達成的目標，再思考每月能保留多少零用錢。")
         return
+    if user["role"] == "戶長":
+        navigate(st,"SaaS 顧問服務整合中心","前往家庭虛構授權","nav9a_member_to_advisor")
     options = [HOME, PROFILE, LINE]
     if user["role"] == "戶長" and user["plan"] == "Family":
         options.append(MEMBERS)
