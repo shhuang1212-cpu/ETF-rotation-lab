@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import time,unittest
 from wealth_os.family_cloud import *
-from wealth_os.family_cloud_ui import render,PREFIX,LOGIN,BINDING,SELECTED
+from wealth_os.family_cloud_ui import render,PREFIX,LOGIN,BINDING,SELECTED,DRAFT,STALE
 from contextlib import nullcontext
 from wealth_os.cloud_store import Login,Conflict
 
@@ -167,17 +167,92 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(st.titles,[]);self.assertNotIn(SELECTED,st.session_state)
         self.assertIn("重新連線",st.buttons)
         self.store.get.assert_not_called()
-    def test_editor_sees_snapshot_form_only(self):
-        self.store.get.return_value={"id":B,"label":"A","role":"editor","snapshot":None}
-        st=Recorder(self.state);render(st,self.store,DAY)
+    def _workspace(self,revision=3,role="editor",cash=600000):
+        self.store.list.return_value={"families":[{"id":B,"label":"A","role":role}],"invitations":[]}
+        self.store.get.return_value={"id":B,"label":"A","role":role,"snapshot":
+            dict(VALUES,cash=cash,revision=revision,as_of=DAY.isoformat(),updated_at="2027-01-01T01:00:00Z")}
+    def _start(self,st):
+        st.button=Mock(side_effect=lambda label,**kw:label=="開始編輯目前版本")
+        with self.assertRaises(Rerun):render(st,self.store,DAY)
+        st.button=Mock(return_value=False)
+    def _submit_always(self,st):
+        st.form_submit_button=Mock(return_value=True)
+        st.checkbox=Mock(return_value=True)
+        st.text_input=Mock(side_effect=lambda label,**kw:"800000" if label.startswith(FIELDS["cash"]) else kw.get("value",""))
+    def test_editor_requires_explicit_start(self):
+        self._workspace()
+        st=Recorder(self.state);self._submit_always(st);render(st,self.store,DAY)
+        self.assertEqual(st.forms,[]);self.assertIn("開始編輯目前版本",st.buttons)
+        self.store.save.assert_not_called()
+        self._start(st)
+        st.form_submit_button=Mock(return_value=False)
+        render(st,self.store,DAY)
         self.assertEqual(len(st.forms),1);self.assertTrue(st.forms[0].startswith("wo9b_snapshot_form"))
         self.store.members.assert_not_called()
-    def test_updated_revision_discards_draft(self):
-        self.store.get.return_value={"id":B,"label":"A","role":"editor","snapshot":None}
-        st=Recorder({**self.state,PREFIX+"draft_stamp":B+"_5",PREFIX+"amount_old":"999"})
-        render(st,self.store,DAY)
+    def test_updated_revision_discards_legacy_draft(self):
+        self._workspace()
+        st=Recorder({**self.state,PREFIX+"draft_stamp":B+"_2",PREFIX+"amount_old":"999"})
+        self._submit_always(st);render(st,self.store,DAY)
         self.assertNotIn(PREFIX+"amount_old",st.session_state)
         self.assertTrue(any("版本已更新" in msg for msg in st.notices))
+        self.assertEqual(st.forms,[])
+        self.store.save.assert_not_called()
+    def test_live_stale_submit_never_rebases_to_new_revision(self):
+        self._workspace(3)
+        st=Recorder(self.state);self._start(st);render(st,self.store,DAY)
+        old_form=st.forms[-1]
+        self.assertEqual(st.session_state[DRAFT][:3],(B,"editor",3))
+        # A saves revision 4 before C submits the stale form. Even a submit event
+        # reporting True on any rendered form must not trigger save on this pass.
+        self._workspace(4,cash=700000);st.forms.clear()
+        st.session_state[PREFIX+"amount_old"]="800000"
+        self._submit_always(st);render(st,self.store,DAY)
+        self.assertNotIn(DRAFT,st.session_state)
+        self.assertTrue(st.session_state[STALE])
+        self.assertNotIn(PREFIX+"amount_old",st.session_state)
+        self.assertEqual(st.forms,[]);self.store.save.assert_not_called()
+        render(st,self.store,DAY)
+        self.assertEqual(st.forms,[]);self.store.save.assert_not_called()
+        # Only a new explicit start creates a new form using the latest base.
+        self._start(st);st.form_submit_button=Mock(return_value=False)
+        render(st,self.store,DAY)
+        self.assertNotEqual(st.forms[-1],old_form)
+        self.assertEqual(st.session_state[DRAFT][:3],(B,"editor",4))
+    def test_successful_save_transmits_pinned_revision(self):
+        self._workspace(3)
+        st=Recorder(self.state);self._start(st)
+        self._submit_always(st)
+        with self.assertRaises(Rerun):render(st,self.store,DAY)
+        self.store.save.assert_called_once()
+        self.assertEqual(self.store.save.call_args.args[2],3)
+        self.assertEqual(self.store.save.call_args.args[4]["cash"],800000)
+        self.assertNotIn(DRAFT,st.session_state)
+    def test_race_after_read_remains_database_conflict(self):
+        self._workspace(3)
+        st=Recorder(self.state);self._start(st);self._submit_always(st)
+        self.store.save.side_effect=Conflict("revision conflict")
+        with self.assertRaises(Rerun):render(st,self.store,DAY)
+        self.assertEqual(self.store.save.call_args.args[2],3)
+        self.assertIn("未覆蓋",st.session_state[PREFIX+"notice"])
+        self.assertNotIn(DRAFT,st.session_state)
+    def test_viewer_downgrade_clears_edit_draft(self):
+        self._workspace(3)
+        st=Recorder(self.state);self._start(st)
+        self._workspace(3,role="viewer")
+        self._submit_always(st);render(st,self.store,DAY)
+        self.assertNotIn(DRAFT,st.session_state);self.assertEqual(st.forms,[])
+        self.store.save.assert_not_called()
+    def test_cancel_reopen_new_form_identity_same_revision(self):
+        self._workspace(3)
+        st=Recorder(self.state);self._start(st);render(st,self.store,DAY)
+        old_form=st.forms[-1]
+        st.button=Mock(side_effect=lambda label,**kw:label=="取消編輯")
+        with self.assertRaises(Rerun):render(st,self.store,DAY)
+        self.assertNotIn(DRAFT,st.session_state)
+        self._start(st);render(st,self.store,DAY)
+        self.assertNotEqual(st.forms[-1],old_form)
+        self.store.save.assert_not_called()
+
 
 class ArchitectureTests(unittest.TestCase):
     def test_entry_stops_before_legacy_dispatch(self):

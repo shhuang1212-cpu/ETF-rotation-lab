@@ -3,12 +3,16 @@ from datetime import date
 from .family_cloud import FamilyStore,ROLES,FIELDS,parse_amounts,summary,StoreError,SessionExpired,Conflict
 from .cloud_store import Login
 import time
+from uuid import uuid4
 
 PREFIX="wo9b_"
 LOGIN=PREFIX+"login"
 BINDING=PREFIX+"binding"
 SELECTED=PREFIX+"family"
 NOTICE=PREFIX+"notice"
+DRAFT=PREFIX+"draft_base"
+STALE=PREFIX+"draft_stale"
+VERSION="0.31.1"
 
 def _reset(st,keep_login=False):
     keep={}
@@ -83,6 +87,14 @@ def _select(st,store,login,listing):
             if not confirm: st.warning("請先確認虛構資料。")
             else: _change(st,store.create(login,name),notice="家庭已建立")
 
+def _clear_draft(st):
+    """Never rebase submitted widget values onto a different snapshot."""
+    for key in list(st.session_state):
+        if key in (DRAFT, PREFIX+"draft_stamp") or key.startswith(
+            (PREFIX+"amount_", PREFIX+"date_", PREFIX+"confirm_")
+        ):
+            del st.session_state[key]
+
 def _snapshot_view(st,store,login,workspace,today):
     fid=workspace["id"]; snap=workspace["snapshot"]
     values={k:snap[k] if snap else None for k in FIELDS}
@@ -96,19 +108,41 @@ def _snapshot_view(st,store,login,workspace,today):
     with st.expander("查看金額明細",expanded=False):
         for k,label in FIELDS.items(): st.write(label+"："+_money(values[k]))
     if workspace["role"]=="viewer":
+        _clear_draft(st)
+        st.session_state.pop(STALE,None)
         st.info("你可以查看家庭快照，無權編輯或邀請其他成員。")
         return
     rev=snap["revision"] if snap else 0
-    # Key tied to the read revision; a concurrent revision invalidates all draft widgets.
-    stamp=f"{fid}_{rev}"
-    old=st.session_state.get(PREFIX+"draft_stamp")
-    if old and old!=stamp:
-        for k in list(st.session_state):
-            if k.startswith(PREFIX+"amount_") or k.startswith(PREFIX+"date_") or k.startswith(PREFIX+"confirm_"):
-                del st.session_state[k]
-        st.warning("雲端版本已更新，先前未儲存的輸入已捨棄；請核對新資料再編輯。")
-    st.session_state[PREFIX+"draft_stamp"]=stamp
     st.subheader("更新家庭財務")
+    # Require an explicit user action to open a draft. A form submission triggers
+    # a fresh server read, but MUST NOT adopt that read's revision.
+    identity=(fid,workspace["role"],rev)
+    draft=st.session_state.get(DRAFT)
+    if (draft is not None and (type(draft) is not tuple or len(draft)!=4 or draft[:3]!=identity)
+        or PREFIX+"draft_stamp" in st.session_state):
+        _clear_draft(st)
+        st.session_state[STALE]=True
+        draft=None
+    if draft is None:
+        if st.session_state.get(STALE):
+            st.warning("雲端版本已更新或權限已變更，舊表單未儲存；請核對目前資料後重新開始編輯。")
+        else:
+            st.caption("核對目前快照後開始編輯。編輯期間將鎖定此版本。")
+        if st.button("開始編輯目前版本",key=PREFIX+"start_edit",type="primary"):
+            _clear_draft(st)
+            st.session_state[DRAFT]=(*identity,uuid4().hex)
+            st.session_state.pop(STALE,None)
+            st.rerun()
+        # No form or submit handler exists on this pass; old events cannot save.
+        return
+    base_revision=draft[2]
+    stamp=f"{fid}_{base_revision}_{draft[3]}"
+    st.caption(f"本次編輯基準版本：{base_revision}｜若他人先儲存，必須重新確認。")
+    if st.button("取消編輯",key=PREFIX+"cancel_edit_"+stamp):
+        _clear_draft(st)
+        st.session_state.pop(STALE,None)
+        st.rerun()
+        return
     with st.form(PREFIX+"snapshot_form_"+stamp):
         as_of=st.date_input("資料日期",value=date.fromisoformat(snap["as_of"]) if snap else today,min_value=date(2000,1,1),max_value=today,key=PREFIX+"date_"+stamp)
         st.markdown("**資產與負債**")
@@ -122,7 +156,7 @@ def _snapshot_view(st,store,login,workspace,today):
         if not confirmed: st.warning("請先確認虛構金額。")
         else:
             try:
-                store.save(login,fid,rev,as_of.isoformat(),parse_amounts(amounts),today)
+                store.save(login,fid,base_revision,as_of.isoformat(),parse_amounts(amounts),today)
                 _change(st,fid,"雲端已確認儲存；已重新讀取")
             except Conflict:
                 _change(st,fid,"其他成員已更新，未覆蓋；請重新核對後再儲存。")
@@ -167,7 +201,7 @@ def render(st,store,today):
         _login(st,store);return
     with st.sidebar:
         st.markdown("**◆ AI 家庭財富管理中樞**")
-        st.caption("V0.31.0｜獨立雲端封測")
+        st.caption(f"V{VERSION}｜獨立雲端封測")
         if st.button("我的家庭",key=PREFIX+"home",use_container_width=True):
             _change(st)
         if st.button("登出",key=PREFIX+"logout",use_container_width=True):
@@ -202,6 +236,8 @@ def render(st,store,today):
         pages=["家庭財務","家庭成員"] if workspace["role"]=="owner" else ["家庭財務"]
         choice=st.radio("這次想做什麼？",pages,horizontal=True,key=PREFIX+"page")
         if choice=="家庭成員" and workspace["role"]=="owner":
+            _clear_draft(st)
+            st.session_state.pop(STALE,None)
             _members(st,store,login,workspace)
         else:
             _snapshot_view(st,store,login,workspace,today)
